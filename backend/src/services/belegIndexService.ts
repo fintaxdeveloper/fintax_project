@@ -616,6 +616,21 @@ function isOwnIssuerText(text: string, clientId?: string): boolean {
   return false;
 }
 
+/**
+ * Own dealer SALES contract: the client's own letterhead + dealer seller clauses
+ * ("der Händler garantiert …", "1 Jahr Gewährleistung") that only the SELLING dealer gives,
+ * and no Ankauf / ADAC private-sale form and no explicit "Käufer: <own company>".
+ */
+export function isOwnSellerContract(rawText: string, clientId?: string): boolean {
+  if (!rawText) return false;
+  const lower = rawText.toLowerCase();
+  if (!isOwnIssuerText(rawText, clientId)) return false;
+  if (/ankauf|adac/i.test(lower)) return false;
+  const kaeuferIsOwn = /(?:käufer|kaeufer|kufer)\s*[:.]\s{0,5}(?:qa2[4qc]|oa24)/i.test(lower);
+  if (kaeuferIsOwn) return false;
+  return /h.{1,2}ndler\s+garantiert|\d\s*jahre?\s+gew.{1,2}hrleistung/i.test(lower);
+}
+
 export function isCleanPersonOrCompany(cand: string): boolean {
   if (!cand || cand.length < 3 || cand.length > 48) return false;
   if (/[\uFFFD]|[.]{2,}|[:]{1,}/.test(cand)) return false;
@@ -1121,6 +1136,9 @@ function classifyBelegPage(rawText: string, filename: string, clientId?: string)
     /(?:rechnung\s+für\s+den\s+verkauf|rechnung\s+nr\.?\s*0[1-9]\/2024|rechnungsnummer:\s*0[1-9]\/2024)/i.test(lower) ||
     (isOwnIssuer && !isKaeuferOwn && !/ankauf/i.test(lower) && /kaufve.{1,4}g\s+f.{1,2}r\s+folgendes\s+fahrzeug/i.test(lower));
   if (isExplicitSaleInvoice) {
+    return 'QA24_SALE';
+  }
+  if (isOwnSellerContract(rawText, clientId)) {
     return 'QA24_SALE';
   }
 
@@ -1990,6 +2008,13 @@ export const belegIndexService = {
       }
       if ((r.type === 'QA24_PURCHASE' || r.type === 'QA24_SALE') && r.partner && !isCleanPersonOrCompany(r.partner)) {
         r.partner = '';
+      }
+      // Records indexed before the seller-contract rule existed: own dealer sales contract misread as purchase
+      if (r.type === 'QA24_PURCHASE' && isOwnSellerContract(r.rawText || '', r.client_id)) {
+        r.type = 'QA24_SALE';
+        if (!r.taxClause) r.taxClause = '25a';
+        r.skr03Account = r.taxClause === '19' ? '8400' : '8193';
+        if (r.vatRate === null || r.vatRate === undefined) r.vatRate = 0;
       }
       if (r.type === 'QA24_SALE' && r.skr03Account === '8400' && r.taxClause !== '19') {
         r.skr03Account = '8193';

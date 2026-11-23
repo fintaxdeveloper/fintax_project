@@ -116,7 +116,7 @@ $asTaskGeneric = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-O
 Function Await($WinRtTask, $ResultType) {
   $asTask = $asTaskGeneric.MakeGenericMethod($ResultType)
   $netTask = $asTask.Invoke($null, @($WinRtTask))
-  $netTask.Wait(-1) | Out-Null
+  if (-not $netTask.Wait(10000)) { throw "WinRT async task timed out" }
   $netTask.Result
 }
 [Windows.Graphics.Imaging.BitmapDecoder,Windows.Graphics,ContentType=WindowsRuntime] | Out-Null
@@ -134,32 +134,11 @@ foreach ($fp in $files) {
   $text = ''
   $linesArr = @()
   $imgW = 0
-  $tmpPre = "$fp.pre.png"
   try {
-    $src = [System.Drawing.Bitmap]::FromFile($fp)
-    $scale = if ($src.Width -lt 2200) { [Math]::Min(2.5, 2400.0 / [Math]::Max(1, $src.Width)) } else { 1.0 }
-    $nw = [int]($src.Width * $scale)
-    $nh = [int]($src.Height * $scale)
-    $imgW = $nw
-    $dst = New-Object System.Drawing.Bitmap($nw, $nh)
-    $g = [System.Drawing.Graphics]::FromImage($dst)
-    $g.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
-    $cm = New-Object System.Drawing.Imaging.ColorMatrix
-    $c = 1.15; $t = 0.5 * (1.0 - $c)
-    $cm.Matrix00 = 0.299 * $c; $cm.Matrix01 = 0.299 * $c; $cm.Matrix02 = 0.299 * $c
-    $cm.Matrix10 = 0.587 * $c; $cm.Matrix11 = 0.587 * $c; $cm.Matrix12 = 0.587 * $c
-    $cm.Matrix20 = 0.114 * $c; $cm.Matrix21 = 0.114 * $c; $cm.Matrix22 = 0.114 * $c
-    $cm.Matrix40 = $t; $cm.Matrix41 = $t; $cm.Matrix42 = $t
-    $ia = New-Object System.Drawing.Imaging.ImageAttributes
-    $ia.SetColorMatrix($cm)
-    $g.DrawImage($src, (New-Object System.Drawing.Rectangle(0, 0, $nw, $nh)), 0, 0, $src.Width, $src.Height, [System.Drawing.GraphicsUnit]::Pixel, $ia)
-    $g.Dispose(); $src.Dispose()
-    $dst.Save($tmpPre, [System.Drawing.Imaging.ImageFormat]::Png)
-    $dst.Dispose()
-
-    $fs = [System.IO.File]::OpenRead($tmpPre)
+    $fs = [System.IO.File]::OpenRead($fp)
     $stream = [System.IO.WindowsRuntimeStreamExtensions]::AsRandomAccessStream($fs)
     $decoder = Await ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])
+    $imgW = [int]$decoder.PixelWidth
     $bitmap = Await ($decoder.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
     $result = Await ($engine.RecognizeAsync($bitmap)) ([Windows.Media.Ocr.OcrResult])
     $fs.Dispose()
@@ -183,8 +162,6 @@ foreach ($fp in $files) {
     }
   } catch {
     $text = ''
-  } finally {
-    if (Test-Path $tmpPre) { Remove-Item $tmpPre -Force -ErrorAction SilentlyContinue }
   }
   $out += [PSCustomObject]@{ file = $fp; text = $text; imageWidth = $imgW; lines = $linesArr }
 }
@@ -196,7 +173,7 @@ $out | ConvertTo-Json -Depth 5 -Compress
   try {
     const { stdout } = await execFileAsync(
       'powershell',
-      ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', scriptPath],
+      ['-NoProfile', '-NonInteractive', '-MTA', '-ExecutionPolicy', 'Bypass', '-File', scriptPath],
       { timeout: 120000, maxBuffer: 25 * 1024 * 1024 }
     );
     const trimmed = (stdout || '').trim();

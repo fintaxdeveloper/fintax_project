@@ -141,7 +141,9 @@ export const aiService = {
               bookings: validBookings,
             };
           }
-          extractedText = cpuPages.map((p) => `--- PAGE ${p.page} ---\n${p.text}`).join('\n');
+          if (cpuPages.some((p) => (p.text || '').trim().length > 10)) {
+            extractedText = cpuPages.map((p) => `--- PAGE ${p.page} ---\n${p.text}`).join('\n');
+          }
         }
       } catch (ocrErr: any) {
         console.warn('[CPU OCR] Multi-page scan notice:', ocrErr?.message);

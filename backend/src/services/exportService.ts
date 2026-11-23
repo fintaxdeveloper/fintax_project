@@ -802,8 +802,12 @@ export const exportService = {
       }
       return dp[b.length];
     };
+    // OCR-tolerant name match: 1 edit for tokens >= 5 chars, 2 edits for long tokens >= 8 chars
+    // (e.g. contract OCR "Daemballa" vs bank text "Dziemballa").
     const similarTokenLoc = (a: string, b: string) =>
-      a === b || (a.length >= 5 && b.length >= 5 && levLoc(a, b) <= 1);
+      a === b ||
+      (a.length >= 5 && b.length >= 5 && levLoc(a, b) <= 1) ||
+      (a.length >= 8 && b.length >= 8 && levLoc(a, b) <= 2);
     const stopTokens = /^(gmbh|auto|autohaus|automotive|audi|opel|ford|mercedes|benz|tesla|bmw|vw|motor|cars|handel|systems|assekuranz|service|sale|kauf|bank|stadt|kreis|firma|herr|frau|einfache|fahrt|rechnung|station|sb|jet|aral|shell|esso|freie|tankstelle|straße|strasse)$/;
     const oposStopTokens =
       /^(gmbh|mbh|ug|ag|kg|ohg|gbr|auto|autohaus|automotive|automobile|audi|opel|adam|corsa|ford|mercedes|benz|tesla|model|bmw|volkswagen|vw|fiat|hyundai|cupra|ateca|land|rover|range|evoque|arteon|motor|motors|cars|handel|systems|assekuranz|service|sale|kauf|verkauf|ankauf|kaufvertrag|vertrag|fahrzeug|gebrauchtwagen|bank|volksbank|sparkasse|stadt|kreis|firma|herr|frau|einfache|fahrt|rechnung|rechnungsbetrag|station|sb|jet|aral|shell|esso|freie|tankstelle|straße|strasse|zahlung|anzahlung|restzahlung|schlusszahlung|teilzahlung|barzahlung|überweisung|ueberweisung|erfuellung|erfüllung|inzahlungnahme|offene|posten|debitor|kreditor|privat|privatkunden|kunde|kunden|euro|fuer|für|nicht|oder|aber|sowie|durch|wegen|nach|ohne|sein|wird|wurde|haben|sind|eref|svwz|iban|sepa|lastschrift|gutschrift|storno|entgelt|securego|plus|echtzeit|inhaber|betrag)$/;

@@ -837,8 +837,18 @@ app.post('/api/documents/upload', upload.single('document'), async (req, res) =>
       console.log(`\n=============================================================`);
       console.log(`[Step 1/6 - Upload] PDF/Image received: ${originalname} (${mimetype}, ${size} bytes)`);
 
-      // Step 2: Document Type Detect
-      const classification = await documentClassifier.classify(storedPath, mimetype);
+      // Step 2: Document Type Detect (fast-path when uploadSlot / paymentChannel is already explicit)
+      const isExplicitBelegBundle =
+        paymentChannel === 'bank' ||
+        paymentChannel === 'kasse' ||
+        /(?:kasse|kassen|bank).*(?:beleg|bericht)|belege/i.test(originalname);
+      const isExplicitStatement =
+        paymentChannel === 'statement' || /kontoausz|1200[-_ ]?bank/i.test(originalname);
+      const classification = isExplicitStatement
+        ? { category: 'BANK_STATEMENT' as const, confidence: 0.99, reasoning: 'Explicit Kontoauszug slot/filename', detected_language: 'de' }
+        : isExplicitBelegBundle
+        ? { category: 'INVOICE' as const, confidence: 0.99, reasoning: 'Explicit Belege slot/filename', detected_language: 'de' }
+        : await documentClassifier.classify(storedPath, mimetype);
       console.log(`[Step 2/6 - Document Type Detect] Classified as: ${classification.category} (Confidence: ${classification.confidence})`);
 
       // If document is explicitly uploaded as Correspondence (or non-FiBu classified as Tax Letter), route to correspondenceService
@@ -867,7 +877,16 @@ app.post('/api/documents/upload', upload.single('document'), async (req, res) =>
       console.log(`[Step 3/6 - OCR] Reading text & layout from ${originalname}...`);
       console.log(`[Step 4/6 - Ollama Extraction] Extracting invoice date, supplier, amounts & line items...`);
       // ⚡ Same file uploaded before? Reuse the stored AI result instantly (skips all GPU vision scans)
-      const cachedAi = aiCacheService.get(checksum);
+      const rawCachedAi = aiCacheService.get(checksum);
+      const isCorruptCachedAi = Boolean(
+        rawCachedAi?.extracted &&
+          (/^PAGE 1 ---/i.test(String(rawCachedAi.extracted.supplier_name || '')) ||
+            (isExplicitBelegBundle &&
+              Number(rawCachedAi.extracted.total_amount || 0) === 0 &&
+              Array.isArray(rawCachedAi.extracted.bookings) &&
+              rawCachedAi.extracted.bookings.every((b: any) => Number(b.amount || 0) === 0)))
+      );
+      const cachedAi = isCorruptCachedAi ? null : rawCachedAi;
       if (cachedAi) {
         console.log(`[AI Cache] ⚡ Cache HIT for "${originalname}" — reusing previous AI extraction (no GPU scan needed).`);
       }
@@ -883,7 +902,24 @@ app.post('/api/documents/upload', upload.single('document'), async (req, res) =>
         // ignore
       }
 
-      if (cachedAi) {
+      if (isExplicitBelegBundle && !cachedAi) {
+        console.log(`[Fast-Track] Direct bundle indexing for "${originalname}" (skipping single-doc Ollama scan).`);
+        extracted = {
+          document_type: paymentChannel === 'kasse' ? 'RECEIPT' : 'PURCHASE_INVOICE',
+          supplier_name: `Sammelmappe ${originalname}`,
+          supplier_tax_id: '',
+          invoice_number: originalname,
+          invoice_date: new Date().toISOString().split('T')[0],
+          currency: 'EUR',
+          net_amount: 0,
+          vat_rate_percent: 0,
+          vat_amount: 0,
+          total_amount: 0,
+          confidence_score: 0.99,
+          payment_method: paymentChannel === 'kasse' ? 'cash' : 'bank_transfer',
+          bookings: [],
+        };
+      } else if (cachedAi) {
         extracted = { ...cachedAi.extracted };
       } else if (classification.category === 'BANK_STATEMENT' || paymentChannel === 'statement') {
         console.log(`[Fast-Track] Direct deterministic bank statement parsing for "${originalname}" via aiService.parseGermanBankStatement...`);
@@ -1049,21 +1085,16 @@ app.post('/api/documents/upload', upload.single('document'), async (req, res) =>
         aiCacheService.set(checksum, originalname, extracted, splitBills);
       }
 
-      // Offline CPU OCR Beleg Index (multi-page grouping + cross-month matching)
+      // Offline CPU OCR Beleg Index (index the uploaded Beleg document directly with its resolved period)
       try {
-        await belegIndexService.ensureClientIndexed(clientId, dbService.getAll());
-        if (
-          classification.category !== 'BANK_STATEMENT' &&
-          !bankStmtResult &&
-          !/(?:kasse|kassen|bank).*(?:beleg|bericht)|kontoausz|1200[-_ ]?bank|belege/i.test(originalname)
-        ) {
+        if (classification.category !== 'BANK_STATEMENT' && !bankStmtResult && !isExplicitStatement) {
           const hintYm = googleDriveService.resolveYearAndMonth(
             extracted?.invoice_date,
             originalname,
             req.body?.year,
             req.body?.month
           );
-          await belegIndexService.indexDocumentFile(storedPath, mimetype, {
+          const idxRecords = await belegIndexService.indexDocumentFile(storedPath, mimetype, {
             clientId,
             year: Number(hintYm.year) || new Date().getFullYear(),
             month: Number(hintYm.monthNum) || new Date().getMonth() + 1,
@@ -1071,6 +1102,29 @@ app.post('/api/documents/upload', upload.single('document'), async (req, res) =>
             documentId: docId,
             checksum,
           });
+          if (isExplicitBelegBundle && idxRecords.length > 0) {
+            const validBookings: BookingItem[] = idxRecords
+              .filter((r) => r.amount > 0)
+              .map((r) => ({
+                amount: r.amount,
+                sh: r.type === 'QA24_SALE' ? ('S' as const) : ('H' as const),
+                konto: paymentChannel === 'kasse' ? '1000' : '1200',
+                gegenkonto: r.skr03Account || '4900',
+                buCode: r.buCode || '',
+                belegdatum: r.belegdatum,
+                belegfeld1: (r.invoiceNo || r.vin || '').slice(0, 36),
+                buchungstext: `${r.partner}${r.vin ? ' - ' + r.vin : ''}`.slice(0, 60),
+                currency: 'EUR',
+              }));
+            const totalSum = Math.round(validBookings.reduce((s, b) => s + b.amount, 0) * 100) / 100;
+            extracted.net_amount = totalSum;
+            extracted.total_amount = totalSum;
+            extracted.line_items_summary = idxRecords
+              .map((r) => `${r.partner} (${r.amount.toFixed(2)} EUR${r.vin ? ', VIN ' + r.vin : ''})`)
+              .join('; ');
+            extracted.bookings = validBookings;
+            aiCacheService.set(checksum, originalname, extracted, splitBills);
+          }
         }
       } catch (idxErr) {
         console.warn('[Upload] Beleg index notice:', idxErr);
@@ -1161,7 +1215,7 @@ app.post('/api/documents/upload', upload.single('document'), async (req, res) =>
             }
             // Bankbelege / Kassebelege bundles are filed in the SELECTED month (see upload override above);
             // their single AI date is unreliable, so no "Belegdaten" period warning for these drop zones.
-            if (detectedYms.length > 0 && paymentChannel !== 'bank' && paymentChannel !== 'kasse') {
+            if (detectedYms.length > 0 && !isExplicitBelegBundle) {
               const mismatchCount = detectedYms.filter((d) => d.m !== selMonthNum || (d.y >= 2015 && d.y !== selYearNum)).length;
               if (mismatchCount > detectedYms.length / 2) {
                 const sample = detectedYms.find((d) => d.m !== selMonthNum || d.y !== selYearNum);
