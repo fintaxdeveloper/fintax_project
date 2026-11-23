@@ -89,6 +89,9 @@ export const ollamaClient = {
     if (!this.isEnabled()) {
       throw new Error('[AI Disabled] AI processing is turned off (ENABLE_AI=false).');
     }
+    if (!(await this.isAvailable())) {
+      throw new Error('[OllamaClient] Ollama server is not reachable — skipping AI call.');
+    }
     const hasImages = Boolean(options.images && options.images.length > 0);
     const model = options.model || (hasImages ? await this.resolveVisionModel() : this.getTextModel());
     const url = `${this.getBaseUrl()}/api/generate`;
@@ -124,10 +127,12 @@ export const ollamaClient = {
 
     console.log(`[OllamaClient] Calling ${model} at ${url}...`);
 
+    const timeoutMs = Number(process.env.OLLAMA_TIMEOUT_MS) || 30000;
     const res = await fetch(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
+      signal: AbortSignal.timeout(timeoutMs),
     });
 
     if (!res.ok) {

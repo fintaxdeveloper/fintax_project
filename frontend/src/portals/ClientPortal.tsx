@@ -160,6 +160,9 @@ export const ClientPortal: React.FC<ClientPortalProps> = ({
     warnings: string[];
     filename: string;
   } | null>(null);
+  // Files already saved in this modal session (never upload twice) + the file waiting for "Save anyway"
+  const uploadedFilesRef = useRef<Set<File>>(new Set());
+  const pendingConfirmFileRef = useRef<File | null>(null);
   const slotInputRefs = {
     Kontoauszug: useRef<HTMLInputElement>(null),
     Bankbelege: useRef<HTMLInputElement>(null),
@@ -640,6 +643,8 @@ export const ClientPortal: React.FC<ClientPortalProps> = ({
       Sonstiges: [],
     });
     setUploadWarningState(null);
+    uploadedFilesRef.current = new Set();
+    pendingConfirmFileRef.current = null;
 
     if (cat === 'ACCOUNTING') {
       // Whenever user opens/tabs on Financial Accounting: ensure current year folder is created in Google Drive & Vault
@@ -669,6 +674,8 @@ export const ClientPortal: React.FC<ClientPortalProps> = ({
       Sonstiges: [],
     });
     setUploadWarningState(null);
+    uploadedFilesRef.current = new Set();
+    pendingConfirmFileRef.current = null;
   };
 
   const SLOT_CHANNEL_MAP: Record<UploadSlotKey, 'statement' | 'bank' | 'kasse' | 'unknown'> = {
@@ -771,6 +778,10 @@ export const ClientPortal: React.FC<ClientPortalProps> = ({
 
       for (const item of uploadQueue) {
         const { file, slot, paymentChannel } = item;
+        // Already saved earlier in this modal session (e.g. before a warning) -> do not upload again
+        if (uploadedFilesRef.current.has(file)) continue;
+        // "Save anyway" only skips the check for the ONE file that showed the warning
+        const skipConfirmation = forceSave && pendingConfirmFileRef.current === file;
         const formData = new FormData();
         formData.append('document', file);
         formData.append('category', config.folderCategory);
@@ -785,7 +796,7 @@ export const ClientPortal: React.FC<ClientPortalProps> = ({
           formData.append('month', selectedMonth);
           formData.append('year', selectedYear);
         }
-        formData.append('require_confirmation', forceSave ? 'false' : 'true');
+        formData.append('require_confirmation', skipConfirmation ? 'false' : 'true');
 
         const res = await fetch(`${API_BASE}/documents/upload`, {
           method: 'POST',
@@ -799,6 +810,7 @@ export const ClientPortal: React.FC<ClientPortalProps> = ({
 
         const resData = await res.json();
         if (resData?.requires_confirmation && Array.isArray(resData.warnings) && resData.warnings.length > 0) {
+          pendingConfirmFileRef.current = file;
           setUploadWarningState({
             warnings: resData.warnings,
             filename: resData.filename || file.name,
@@ -806,6 +818,8 @@ export const ClientPortal: React.FC<ClientPortalProps> = ({
           setIsSubmitting(false);
           return;
         }
+        uploadedFilesRef.current.add(file);
+        if (pendingConfirmFileRef.current === file) pendingConfirmFileRef.current = null;
         if (resData?.pipeline_summary) {
           lastPipelineSummary = resData.pipeline_summary;
         }

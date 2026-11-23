@@ -71,18 +71,30 @@ async function hasTesseract(): Promise<boolean> {
 }
 
 async function runTesseractOnImages(imgPaths: string[]): Promise<OcrPage[]> {
-  const pages: OcrPage[] = [];
-  for (let i = 0; i < imgPaths.length; i++) {
-    try {
-      const { stdout } = await execFileAsync('tesseract', [imgPaths[i], 'stdout', '-l', 'deu+eng', '--psm', '6'], {
-        timeout: 30000,
-        maxBuffer: 10 * 1024 * 1024,
-      });
-      pages.push({ page: i + 1, text: (stdout || '').trim(), source: 'tesseract' });
-    } catch {
-      pages.push({ page: i + 1, text: '', source: 'tesseract' });
+  // SPEED: pages are OCR'd in parallel (same Tesseract command and output per page as before, only faster).
+  // Each Tesseract process is limited to 1 thread so several pages can run side by side on the CPU cores.
+  const concurrency = Math.max(1, Math.min(6, Math.floor((os.cpus()?.length || 4) / 4)));
+  const pages: OcrPage[] = new Array(imgPaths.length);
+  let next = 0;
+  const worker = async () => {
+    while (true) {
+      const i = next++;
+      if (i >= imgPaths.length) return;
+      try {
+        const { stdout } = await execFileAsync('tesseract', [imgPaths[i], 'stdout', '-l', 'deu+eng', '--psm', '6'], {
+          timeout: 60000,
+          maxBuffer: 10 * 1024 * 1024,
+          env: { ...process.env, OMP_THREAD_LIMIT: '1' },
+        });
+        pages[i] = { page: i + 1, text: (stdout || '').trim(), source: 'tesseract' };
+      } catch {
+        pages[i] = { page: i + 1, text: '', source: 'tesseract' };
+      }
     }
-  }
+  };
+  const t0 = Date.now();
+  await Promise.all(Array.from({ length: Math.min(concurrency, imgPaths.length) }, () => worker()));
+  console.log(`[OCR Service] Tesseract: ${imgPaths.length} page(s) in ${((Date.now() - t0) / 1000).toFixed(1)} s (parallel x${concurrency})`);
   return pages;
 }
 

@@ -6,7 +6,7 @@ import multer from 'multer';
 import path from 'path';
 import fs from 'fs';
 import { v4 as uuidv4 } from 'uuid';
-import { getVaultDir, getTempDir, getExportsDir, isLocalTestMode, printStartupModeBanner } from './services/envConfig.js';
+import { getVaultDir, getTempDir, getExportsDir, isLocalTestMode, printStartupModeBanner, getStorageDir } from './services/envConfig.js';
 
 import { dbService } from './services/dbService.js';
 import { aiService } from './services/aiService.js';
@@ -33,6 +33,41 @@ import { belegIndexService, extractVinFromText } from './services/belegIndexServ
 import { clientRulesService } from './services/clientRulesService.js';
 import { monthLockService } from './services/monthLockService.js';
 import { DocumentRecord, ExtractedInvoiceData, BookingItem } from './types/document.js';
+
+// ---------- Timing diagnostics (speed analysis) -> storage_local/timing.log + console ----------
+const TIMING_LOG_FILE = path.join(
+  fs.existsSync(path.join(process.cwd(), 'storage_local')) ? path.join(process.cwd(), 'storage_local') : process.cwd(),
+  'timing.log'
+);
+const timingLog = (msg: string) => {
+  const line = `${new Date().toISOString()} ${msg}`;
+  console.log(line);
+  try {
+    fs.appendFileSync(TIMING_LOG_FILE, line + '\n', 'utf-8');
+  } catch {
+    // ignore
+  }
+};
+{
+  const origGen = exportService.generateDocumentAndMonthlySKR03Csv;
+  (exportService as any).generateDocumentAndMonthlySKR03Csv = function (this: any, ...args: any[]) {
+    const t0 = Date.now();
+    try {
+      return (origGen as any).apply(this, args);
+    } finally {
+      timingLog(`[Timing] export ${args[2]}-${String(args[3]).padStart(2, '0')}: ${Date.now() - t0} ms`);
+    }
+  };
+  const origIdx = belegIndexService.ensureClientIndexed;
+  (belegIndexService as any).ensureClientIndexed = async function (this: any, ...args: any[]) {
+    const t0 = Date.now();
+    try {
+      return await (origIdx as any).apply(this, args);
+    } finally {
+      timingLog(`[Timing] ensureClientIndexed ${args[0]}: ${Date.now() - t0} ms`);
+    }
+  };
+}
 
 const app = express();
 const PORT = process.env.PORT || 5000;
@@ -623,6 +658,9 @@ app.post('/api/documents/check-upload-safety', upload.array('documents'), async 
 
 // 2. Upload and Process Document (With Client Folder Tree & Duplicate Detection)
 app.post('/api/documents/upload', upload.single('document'), async (req, res) => {
+  const __tStart = Date.now();
+  const __lap = (label: string) =>
+    timingLog(`[Timing] UPLOAD ${req.file?.originalname || ''} | ${label}: ${((Date.now() - __tStart) / 1000).toFixed(1)} s`);
   try {
     if (!req.file) {
       return res.status(400).json({ error: 'Keine Datei ausgewählt (No file uploaded).' });
@@ -924,6 +962,32 @@ app.post('/api/documents/upload', upload.single('document'), async (req, res) =>
         extracted = await aiService.processInvoice(storedPath, mimetype, clientId);
       }
 
+      __lap('OCR + AI extraction done');
+
+      // Bankbelege / Kassebelege are BUNDLES of many Belege: the single date the AI picks for the whole PDF is
+      // unreliable (e.g. 11/2024 for a July bundle). The month/year the user selected in the upload dialog is
+      // authoritative for these drop zones, so the bundle is filed in the selected month.
+      if (paymentChannel === 'bank' || paymentChannel === 'kasse') {
+        const monthNames: Record<string, number> = {
+          januar: 1, january: 1, jan: 1, februar: 2, february: 2, feb: 2, 'märz': 3, maerz: 3, march: 3, mar: 3,
+          april: 4, apr: 4, mai: 5, may: 5, juni: 6, june: 6, jun: 6, juli: 7, july: 7, jul: 7, august: 8, aug: 8,
+          september: 9, sep: 9, sept: 9, oktober: 10, october: 10, okt: 10, oct: 10, november: 11, nov: 11,
+          dezember: 12, december: 12, dez: 12, dec: 12,
+        };
+        const mRaw = String(req.body.month || '').trim().toLowerCase();
+        const selM = /^\d{1,2}$/.test(mRaw) ? parseInt(mRaw, 10) : monthNames[mRaw] || 0;
+        const selY = parseInt(String(req.body.year || '').trim(), 10) || 0;
+        if (selM >= 1 && selM <= 12 && selY >= 2000) {
+          const ym = `${selY}-${String(selM).padStart(2, '0')}`;
+          if (!String(extracted.invoice_date || '').startsWith(ym)) {
+            console.log(
+              `[Upload] ${originalname}: bundle date "${extracted.invoice_date || ''}" replaced by selected period ${ym} (${paymentChannel} drop zone)`
+            );
+            (extracted as any).ai_detected_invoice_date = extracted.invoice_date;
+            extracted.invoice_date = `${ym}-01`;
+          }
+        }
+      }
       // Enforce paymentChannel from dropzone (Kassebelege -> cash/1000, Bankbelege -> bank_transfer/1200)
       if (paymentChannel === 'kasse') {
         extracted.payment_method = 'cash';
@@ -1012,6 +1076,7 @@ app.post('/api/documents/upload', upload.single('document'), async (req, res) =>
         console.warn('[Upload] Beleg index notice:', idxErr);
       }
 
+      __lap('Beleg index done');
       // Only use the user-selected month/year as a fallback when the document itself has no readable date
       const reqYear = req.body.year;
       const reqMonth = req.body.month;
@@ -1037,10 +1102,12 @@ app.post('/api/documents/upload', upload.single('document'), async (req, res) =>
         const selYearNum = parseInt(String(reqYear || '').trim(), 10) || 0;
 
         if (selMonthNum > 0 && selYearNum > 0) {
+          // The user's drop zone is authoritative: Bankbelege / Kassebelege are never a Kontoauszug
+          const isBelegSlot = paymentChannel === 'bank' || paymentChannel === 'kasse';
           const isStmt =
             paymentChannel === 'statement' ||
-            classification.category === 'BANK_STATEMENT' ||
-            extracted.document_type === 'BANK_STATEMENT';
+            (!isBelegSlot &&
+              (classification.category === 'BANK_STATEMENT' || extracted.document_type === 'BANK_STATEMENT'));
 
           if (isStmt) {
             const ymMatch = String(extracted.invoice_date || '').match(/^(\d{4})-(\d{2})/);
@@ -1092,7 +1159,9 @@ app.post('/api/documents/upload', upload.single('document'), async (req, res) =>
               const m = String(extracted.invoice_date).match(/^(20\d{2})-(\d{2})/);
               if (m) detectedYms.push({ y: parseInt(m[1], 10), m: parseInt(m[2], 10) });
             }
-            if (detectedYms.length > 0) {
+            // Bankbelege / Kassebelege bundles are filed in the SELECTED month (see upload override above);
+            // their single AI date is unreliable, so no "Belegdaten" period warning for these drop zones.
+            if (detectedYms.length > 0 && paymentChannel !== 'bank' && paymentChannel !== 'kasse') {
               const mismatchCount = detectedYms.filter((d) => d.m !== selMonthNum || (d.y >= 2015 && d.y !== selYearNum)).length;
               if (mismatchCount > detectedYms.length / 2) {
                 const sample = detectedYms.find((d) => d.m !== selMonthNum || d.y !== selYearNum);
@@ -1110,7 +1179,10 @@ app.post('/api/documents/upload', upload.single('document'), async (req, res) =>
           warnings.push(
             `Kontoinhaber / Mandantenname im Dokument "${originalname}" stimmt nicht mit dem gewählten Mandanten (${clientName}) überein.`
           );
-        } else if (paymentChannel === 'statement' || extracted.document_type === 'BANK_STATEMENT') {
+        } else if (
+          paymentChannel === 'statement' ||
+          (paymentChannel !== 'bank' && paymentChannel !== 'kasse' && extracted.document_type === 'BANK_STATEMENT')
+        ) {
           const settings = clientRulesService.getClientSettings(clientId);
           const rawClientClean = String(clientName || '')
             .replace(/^[A-Z0-9-]+_/, '')
@@ -1389,7 +1461,9 @@ app.post('/api/documents/upload', upload.single('document'), async (req, res) =>
       }
 
       // ---------- B) SINGLE-BILL UPLOAD (normal flow) ----------
+      __lap('start CSV export');
       const single = routeFinancialDocument(docId, newDoc, extracted, [docId], checksum);
+      __lap('CSV export done (TOTAL)');
       const { updated, isDuplicate, year, monthFolder, driveTargetFolder, finalRelativeFolder, generatedCsvFileName, monthlyCsvFileName, reviewReport } = single;
 
       // NOTE: Qwen review advice is NOT started automatically anymore. Running the text model in the
@@ -1561,8 +1635,50 @@ const belegMatchesDoc = (mb: any, d: DocumentRecord): boolean => {
   return false;
 };
 
+/**
+ * SPEED: GET /api/documents is polled every 8 s by the frontend. Before, every poll re-ran the full DATEV export
+ * for EVERY month (~1 s each), which kept the Node thread 100% busy and made uploads crawl.
+ * The month review result is now cached and only recomputed when one of its input files changed
+ * (database, Beleg index, review resolutions, month locks, client rules, exports folder).
+ */
+const monthGateCache = new Map<string, { sig: string; data: ReturnType<typeof buildReviewReportForScope> | null }>();
+const monthGateInputSignature = (): string => {
+  const parts: string[] = [];
+  const addMtime = (f: string) => {
+    try {
+      parts.push(`${f}:${fs.statSync(f).mtimeMs}`);
+    } catch {
+      parts.push(`${f}:-`);
+    }
+  };
+  const storageDir = getStorageDir();
+  for (const f of ['database.json', 'beleg_index.json', 'review_resolutions.json', 'month_locks.json']) {
+    addMtime(path.join(storageDir, f));
+  }
+  try {
+    addMtime(exportService.getExportDir());
+  } catch {
+    // ignore
+  }
+  const rulesDirs = [
+    path.join(storageDir, 'rules'),
+    path.resolve(process.cwd(), 'storage/rules'),
+    path.resolve(process.cwd(), '../storage/rules'),
+  ];
+  for (const dir of rulesDirs) {
+    try {
+      if (!fs.existsSync(dir)) continue;
+      for (const f of fs.readdirSync(dir)) addMtime(path.join(dir, f));
+    } catch {
+      // ignore
+    }
+  }
+  return parts.join('|');
+};
+
 const enrichDocumentsWithMonthGate = (docs: DocumentRecord[], _allDocs: DocumentRecord[]): DocumentRecord[] => {
   const scopeCache = new Map<string, ReturnType<typeof buildReviewReportForScope> | null>();
+  const inputSig = monthGateInputSignature();
 
   return docs.map((d) => {
     if (!isFiBuDoc(d)) return d;
@@ -1578,10 +1694,16 @@ const enrichDocumentsWithMonthGate = (docs: DocumentRecord[], _allDocs: Document
     const scopeKey = `${clientId}|${yearNum}|${monthNum}`;
     let scopeData = scopeCache.get(scopeKey);
     if (scopeData === undefined) {
-      try {
-        scopeData = buildReviewReportForScope(clientId, yearNum, monthNum);
-      } catch {
-        scopeData = null;
+      const cachedGate = monthGateCache.get(scopeKey);
+      if (cachedGate && cachedGate.sig === inputSig) {
+        scopeData = cachedGate.data;
+      } else {
+        try {
+          scopeData = buildReviewReportForScope(clientId, yearNum, monthNum);
+        } catch {
+          scopeData = null;
+        }
+        monthGateCache.set(scopeKey, { sig: inputSig, data: scopeData });
       }
       scopeCache.set(scopeKey, scopeData);
     }
