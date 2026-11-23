@@ -162,6 +162,7 @@ export function computeMonth(clientId: string, year: number, month: number): Mon
     checks,
     bookingCount: result.bookingCount,
     accuracy: report.accuracy,
+    reviewReport: report,
   };
 }
 

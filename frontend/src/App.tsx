@@ -37,7 +37,7 @@ import { ClientPortal } from './portals/ClientPortal';
 import { AdminPortal } from './portals/AdminPortal';
 import { BankReconciliationModal } from './components/BankReconciliationModal';
 import type { BankStatementItem } from './components/BankReconciliationModal';
-import { openAuthenticatedFileInNewTab, fetchAuthenticatedBlobUrl } from './utils/authFile';
+import { openAuthenticatedFileInNewTab, fetchAuthenticatedBlobUrl, downloadAuthenticatedFile } from './utils/authFile';
 
 interface ExtractedInvoiceData {
   document_type: string;
@@ -486,14 +486,18 @@ function MainAppContent() {
     }
   };
 
-  const handleExportAgenda = () => {
-    window.open(`${API_BASE}/export/agenda-skr03`, '_blank');
-    success(
-      lang === 'de'
-        ? 'Agenda SKR03 CSV erfolgreich generiert und direkt in Google Drive (fintax/CSVs) gespeichert!'
-        : 'Agenda SKR03 CSV generated and automatically synced to Google Drive (fintax/CSVs)!',
-      'Google Drive Sync'
-    );
+  const handleExportAgenda = async () => {
+    try {
+      await downloadAuthenticatedFile(`${API_BASE}/export/agenda-skr03`, 'DATEV_Export.zip');
+      success(
+        lang === 'de'
+          ? 'Agenda SKR03 DATEV-ZIP erfolgreich generiert und direkt in Google Drive (fintax/CSVs) gespeichert!'
+          : 'Agenda SKR03 DATEV ZIP generated and automatically synced to Google Drive (fintax/CSVs)!',
+        'Google Drive Sync'
+      );
+    } catch (err: any) {
+      error(err?.message || (lang === 'de' ? 'DATEV-Export fehlgeschlagen.' : 'DATEV export failed.'));
+    }
   };
 
   const stats = {

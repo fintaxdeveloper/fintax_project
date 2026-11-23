@@ -1684,7 +1684,7 @@ app.get('/api/documents/:id/skr03-csv', (req: AuthenticatedRequest, res) => {
     const allDocs = dbService.getAll();
     const csvData = exportService.generateDocumentAndMonthlySKR03Csv(doc, allDocs, year, monthNum);
 
-    if (csvData.reviewReport.blocked) {
+    if (csvData.reviewReport.blocked || !csvData.zipBuffer) {
       return res.status(409).json({
         error: `DATEV export blocked: ${csvData.reviewReport.block_reasons.join(' • ')}`,
         blocked: true,
@@ -1692,9 +1692,15 @@ app.get('/api/documents/:id/skr03-csv', (req: AuthenticatedRequest, res) => {
       });
     }
 
-    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
-    res.setHeader('Content-Disposition', `attachment; filename="${csvData.singleCsvFileName}"`);
-    return res.send(csvData.singleCsvContent);
+    if (req.query.format === 'csv') {
+      res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+      res.setHeader('Content-Disposition', `attachment; filename="${csvData.singleCsvFileName}"`);
+      return res.send(csvData.singleCsvContent);
+    }
+
+    res.setHeader('Content-Type', 'application/zip');
+    res.setHeader('Content-Disposition', `attachment; filename="${csvData.zipFileName}"`);
+    return res.send(csvData.zipBuffer);
   } catch (err: any) {
     return res.status(500).json({ error: err?.message || 'Fehler beim Generieren der SKR03 CSV.' });
   }
@@ -1898,7 +1904,7 @@ app.get('/api/review/export-csv', async (req: AuthenticatedRequest, res) => {
       writeFiles: true,
     });
 
-    if (csvData.reviewReport.blocked || !csvData.buchungenCsvContent) {
+    if (csvData.reviewReport.blocked || !csvData.buchungenCsvContent || !csvData.zipBuffer) {
       return res.status(409).json({
         error: `DATEV export blocked: ${csvData.reviewReport.block_reasons.join(' • ')}`,
         blocked: true,
@@ -1906,9 +1912,15 @@ app.get('/api/review/export-csv', async (req: AuthenticatedRequest, res) => {
       });
     }
 
-    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
-    res.setHeader('Content-Disposition', `attachment; filename="${csvData.buchungenCsvFileName}"`);
-    return res.send(csvData.buchungenCsvContent);
+    if (req.query.format === 'csv') {
+      res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+      res.setHeader('Content-Disposition', `attachment; filename="${csvData.buchungenCsvFileName}"`);
+      return res.send(csvData.buchungenCsvContent);
+    }
+
+    res.setHeader('Content-Type', 'application/zip');
+    res.setHeader('Content-Disposition', `attachment; filename="${csvData.zipFileName}"`);
+    return res.send(csvData.zipBuffer);
   } catch (err: any) {
     return res.status(500).json({ error: err?.message || 'Fehler beim Generieren der monatlichen SKR03 CSV.' });
   }
@@ -1949,9 +1961,10 @@ app.post('/api/review/resolve', async (req: AuthenticatedRequest, res) => {
       }
     }
 
-    // Never allow confirming a 0,00 EUR booking on an unbooked Beleg
-    if (action !== 'EXCLUDE' && String(lineKey).startsWith('UNUSED_BELEG:')) {
-      const belegId = String(lineKey).slice('UNUSED_BELEG:'.length);
+    // Never allow confirming a 0,00 EUR booking on an unbooked Beleg or unconfirmed price
+    if (action !== 'EXCLUDE' && (String(lineKey).startsWith('UNUSED_BELEG:') || String(lineKey).startsWith('HW_CORRECTION:'))) {
+      const prefix = String(lineKey).startsWith('UNUSED_BELEG:') ? 'UNUSED_BELEG:' : 'HW_CORRECTION:';
+      const belegId = String(lineKey).slice(prefix.length);
       const scopeParts = String(scope).split('|');
       const ymParts = (scopeParts[1] || '').split('-');
       const recs = belegIndexService.getClientIndex(
@@ -2623,7 +2636,7 @@ const handleAgendaExport = (req: AuthenticatedRequest, res: any) => {
     });
   }
 
-  const { csvContent, fileName, count } = exportService.generateAgendaSKR03Csv(exportDocs);
+  const { csvContent, fileName, zipBuffer, zipFileName, count } = exportService.generateAgendaSKR03Csv(exportDocs);
 
   // Sync converted Agenda CSV to Google Drive (fintax/CSVs, data, and Fintax App client folder)
   try {
@@ -2652,6 +2665,13 @@ const handleAgendaExport = (req: AuthenticatedRequest, res: any) => {
       exported_at: new Date().toISOString(),
     });
   });
+
+  if (req.query?.format !== 'csv' && zipBuffer && zipFileName) {
+    console.log(`[Agenda Export] Generated DATEV ZIP (${count} bookings): ${zipFileName}`);
+    res.setHeader('Content-Type', 'application/zip');
+    res.setHeader('Content-Disposition', `attachment; filename="${zipFileName}"`);
+    return res.send(zipBuffer);
+  }
 
   console.log(`[Agenda Export] Generated SKR03 CSV (${count} bookings): ${fileName}`);
   res.setHeader('Content-Type', 'text/csv; charset=utf-8');

@@ -133,6 +133,15 @@ function main() {
   console.log(`extra lines:     ${extraLines.length}`);
   console.log(`open questions:  ${res.openCritical} critical, ${res.openWarnings} warnings`);
 
+  if ((res as any).reviewReport?.issues) {
+    for (const iss of (res as any).reviewReport.issues) {
+      if (!iss.resolved) {
+        console.log(`  QUESTION: [${iss.id}] "${iss.title}" (amount: ${iss.booking?.amount}, reqAmountInput: ${Boolean(iss.requiresAmountInput)}, hasCrop: ${Boolean(iss.cropImageBase64)})`);
+        console.log(`    options: ${iss.options.map((o: any) => o.label).join(' | ')}`);
+      }
+    }
+  }
+
   for (const d of differentLines) console.log('  ' + d);
   for (const mLine of missingLines) console.log('  ' + mLine);
   for (const eLine of extraLines) console.log('  ' + eLine);

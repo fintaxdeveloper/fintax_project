@@ -1,5 +1,6 @@
 import fs from 'fs';
 import path from 'path';
+import zlib from 'zlib';
 import { BookingItem, DocumentRecord } from '../types/document.js';
 import { skr03AccountRules } from './skr03AccountRules.js';
 
@@ -1197,3 +1198,209 @@ export const AUGUST_2026_BOOKINGS: BookingItem[] = [
   { amount: 28, sh: 'S', konto: '1200', gegenkonto: '4510', buCode: '', belegdatum: '3108', belegfeld1: 'gutsch', buchungstext: 'Bundeskasse' },
   { amount: 1078, sh: 'S', konto: '1200', gegenkonto: '1800', buCode: '', belegdatum: '3108', buchungstext: 'Bundesagentur für Arbeit' },
 ];
+
+/**
+ * Sanitizes a DATEV text or reference field to comply with Windows-1252 character set,
+ * stripping U+FFFD, characters outside Windows-1252, and CSV delimiters (; and ").
+ */
+export function sanitizeDatevField(text: string): string {
+  if (!text) return '';
+  // Windows-1252 allowed characters:
+  // Standard ASCII (\x20-\x7E), ISO-8859-1 (\xA0-\xFF), and Windows-1252 extended (0x80-0x9F)
+  const nonWin1252 = /[^\x20-\x7E\xA0-\xFF\u20AC\u201A\u0192\u201E\u2026\u2020\u2021\u02C6\u2030\u0160\u2039\u0152\u017D\u2018\u2019\u201C\u201D\u2022\u2013\u2014\u02DC\u2122\u0161\u203A\u0153\u017E\u0178]/g;
+
+  return text
+    .replace(/\uFFFD/g, '')
+    .replace(nonWin1252, ' ')
+    .replace(/[;"\r\n]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/**
+ * Validates whether a string has the valid shape of a DATEV Belegfeld 1 reference.
+ * Must look like a reference: letters+digits, >=4 chars, at least one digit, <= 36 chars.
+ * Drops OCR junk like "lS1gnaturzahler" or TSE / generic receipt tokens.
+ */
+export function isValidBelegfeld1Reference(val: string): boolean {
+  if (!val) return false;
+  const clean = sanitizeDatevField(val);
+  if (clean.length < 4 || clean.length > 36) return false;
+  // Must contain at least one digit
+  if (!/\d/.test(clean)) return false;
+  // Must be composed of valid reference characters (alphanumeric and standard separators - / . _)
+  if (!/^[A-Za-z0-9\-./_]+$/.test(clean)) return false;
+  // Drop OCR junk like "lS1gnaturzahler", TSE / terminal noise, or generic words
+  if (/signatur|zahler|zähler|terminal|kassenzettel|transaktion|steuernr|steuer-nr|uhrzeit|beleg-?nr|datum|betrag|quittung/i.test(clean)) {
+    return false;
+  }
+  // Drop pure dates (DD.MM.YYYY, YYYY-MM-DD, etc.)
+  if (/^\d{2}[./-]\d{2}[./-]\d{2,4}$/.test(clean) || /^\d{4}[./-]\d{2}[./-]\d{2}$/.test(clean)) {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Verifies that Belegfeld 1 on a bank line (Konto 1200) actually originates from
+ * that bank line's own text/rawText or its genuinely matched receipt.
+ * Never allows copying an unrelated VIN or reference onto a bank line.
+ */
+export function isBelegfeld1ValidForBankLine(ref: string, item: BookingItem): boolean {
+  if (!ref) return false;
+  const refClean = ref.replace(/[^A-Za-z0-9]/g, '').toLowerCase();
+  if (refClean.length < 4) return false;
+
+  // 1. Check in bank line's own text
+  const bText = (item.buchungstext || '').replace(/[^A-Za-z0-9]/g, '').toLowerCase();
+  if (bText.includes(refClean)) return true;
+
+  // 2. Check in genuinely matched receipt
+  if (item.matchedBeleg) {
+    const mb = item.matchedBeleg;
+    if (mb.invoiceNo && mb.invoiceNo.replace(/[^A-Za-z0-9]/g, '').toLowerCase().includes(refClean)) return true;
+    if (mb.vin && mb.vin.replace(/[^A-Za-z0-9]/g, '').toLowerCase().includes(refClean)) return true;
+    const mbText = `${mb.snippet || ''} ${mb.partner || ''}`.replace(/[^A-Za-z0-9]/g, '').toLowerCase();
+    if (mbText.includes(refClean)) return true;
+  }
+
+  return false;
+}
+
+/**
+ * Cleans Kassenbon buchungstext, replacing unreadable or mangled partner names
+ * with the appropriate vendor category text (e.g. "Taxiquittung - Fahrtkosten", "Tankbeleg - Kraftstoff").
+ */
+export function cleanKassenbonBuchungstext(partner: string, rawText: string, defaultDesc: string): string {
+  const isTaxi = /t.?x.?i|quittung.*fahr|freenow|taxi/i.test(`${partner} ${rawText}`);
+  const isFuel = !isTaxi && /diesel|kraftstoff|benzin|super|liter|zapf|oieset|selgros|transgourmet/i.test(`${partner} ${rawText}`);
+
+  const cleanPartner = sanitizeDatevField(partner);
+  const isUnreadable =
+    !cleanPartner ||
+    cleanPartner.length < 3 ||
+    partner.includes('\uFFFD') ||
+    /^(taxiquittung|quittung|txio|kassenbon|kassenzettel|beleg|fahrbeleg)$/i.test(cleanPartner);
+
+  if (isTaxi) {
+    if (isUnreadable) {
+      return 'Taxiquittung - Fahrtkosten';
+    }
+    return `${cleanPartner} - Fahrtkosten / Reise`;
+  }
+
+  if (isFuel) {
+    if (isUnreadable || /^(tankbeleg|tankstelle|beleg)$/i.test(cleanPartner)) {
+      return 'Tankbeleg - Kraftstoff';
+    }
+    return `${cleanPartner} - Diesel`;
+  }
+
+  if (isUnreadable) {
+    return 'Kassenbeleg';
+  }
+
+  return `${cleanPartner} - ${defaultDesc || 'Kassenbeleg'}`;
+}
+
+const CRC32_TABLE = (() => {
+  const table = new Uint32Array(256);
+  for (let i = 0; i < 256; i++) {
+    let c = i;
+    for (let k = 0; k < 8; k++) {
+      c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    }
+    table[i] = c >>> 0;
+  }
+  return table;
+})();
+
+function computeCrc32(buf: Buffer): number {
+  let crc = 0xffffffff;
+  for (let i = 0; i < buf.length; i++) {
+    crc = CRC32_TABLE[(crc ^ buf[i]) & 0xff] ^ (crc >>> 8);
+  }
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
+/**
+ * Bundles multiple files (e.g. EXTF_Buchungen, EXTF_Personenkonten, EXTF_Sachkonten)
+ * into a standard PKZIP archive buffer using Deflate compression.
+ */
+export function buildDatevZipBuffer(
+  files: Array<{ name: string; content: string | Buffer }>,
+  timestamp = new Date()
+): Buffer {
+  const localParts: Buffer[] = [];
+  const centralParts: Buffer[] = [];
+  let offset = 0;
+
+  const dosTime =
+    ((timestamp.getHours() & 0x1f) << 11) |
+    ((timestamp.getMinutes() & 0x3f) << 5) |
+    ((timestamp.getSeconds() >> 1) & 0x1f);
+  const year = Math.max(1980, timestamp.getFullYear());
+  const dosDate =
+    (((year - 1980) & 0x7f) << 9) |
+    (((timestamp.getMonth() + 1) & 0x0f) << 5) |
+    (timestamp.getDate() & 0x1f);
+
+  for (const file of files) {
+    const nameBuf = Buffer.from(file.name, 'utf-8');
+    const rawData = typeof file.content === 'string' ? Buffer.from(file.content, 'utf-8') : file.content;
+    const fileCrc = computeCrc32(rawData);
+    const compressedData = zlib.deflateRawSync(rawData);
+
+    const localHeader = Buffer.alloc(30);
+    localHeader.writeUInt32LE(0x04034b50, 0);
+    localHeader.writeUInt16LE(20, 4);
+    localHeader.writeUInt16LE(0x0800, 6);
+    localHeader.writeUInt16LE(8, 8);
+    localHeader.writeUInt16LE(dosTime, 10);
+    localHeader.writeUInt16LE(dosDate, 12);
+    localHeader.writeUInt32LE(fileCrc, 14);
+    localHeader.writeUInt32LE(compressedData.length, 18);
+    localHeader.writeUInt32LE(rawData.length, 22);
+    localHeader.writeUInt16LE(nameBuf.length, 26);
+    localHeader.writeUInt16LE(0, 28);
+
+    localParts.push(localHeader, nameBuf, compressedData);
+
+    const centralHeader = Buffer.alloc(46);
+    centralHeader.writeUInt32LE(0x02014b50, 0);
+    centralHeader.writeUInt16LE(20, 4);
+    centralHeader.writeUInt16LE(20, 6);
+    centralHeader.writeUInt16LE(0x0800, 8);
+    centralHeader.writeUInt16LE(8, 10);
+    centralHeader.writeUInt16LE(dosTime, 12);
+    centralHeader.writeUInt16LE(dosDate, 14);
+    centralHeader.writeUInt32LE(fileCrc, 16);
+    centralHeader.writeUInt32LE(compressedData.length, 20);
+    centralHeader.writeUInt32LE(rawData.length, 24);
+    centralHeader.writeUInt16LE(nameBuf.length, 28);
+    centralHeader.writeUInt16LE(0, 30);
+    centralHeader.writeUInt16LE(0, 32);
+    centralHeader.writeUInt16LE(0, 34);
+    centralHeader.writeUInt16LE(0, 36);
+    centralHeader.writeUInt32LE(0, 38);
+    centralHeader.writeUInt32LE(offset, 42);
+
+    centralParts.push(centralHeader, nameBuf);
+    offset += localHeader.length + nameBuf.length + compressedData.length;
+  }
+
+  const centralDirBuffer = Buffer.concat(centralParts);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(0, 4);
+  eocd.writeUInt16LE(0, 6);
+  eocd.writeUInt16LE(files.length, 8);
+  eocd.writeUInt16LE(files.length, 10);
+  eocd.writeUInt32LE(centralDirBuffer.length, 12);
+  eocd.writeUInt32LE(offset, 16);
+  eocd.writeUInt16LE(0, 20);
+
+  return Buffer.concat([...localParts, centralDirBuffer, eocd]);
+}
+
+

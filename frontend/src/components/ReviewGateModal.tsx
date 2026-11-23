@@ -52,6 +52,8 @@ export interface ReviewIssue {
     suggested_bu?: string;
   };
   suggest_upload?: string;
+  cropImageBase64?: string;
+  requiresAmountInput?: boolean;
   requiresDateInput?: boolean;
   resolved: boolean;
   resolution?: {
@@ -238,7 +240,7 @@ export const ReviewGateModal: React.FC<ReviewGateModalProps> = ({
           gegenkonto: targetAcc,
           buCode: targetBu,
           ...(enteredDate ? { belegdatum: enteredDate } : {}),
-          ...(isUnusedBeleg && effectiveAmount > 0 ? { amount: effectiveAmount } : {}),
+          ...(effectiveAmount > 0 ? { amount: effectiveAmount } : {}),
           ...(targetSh ? { sh: targetSh } : {}),
           remember_vendor: remember,
           vendor_text: issue.booking.text,
@@ -926,16 +928,16 @@ export const ReviewGateModal: React.FC<ReviewGateModalProps> = ({
                               „{issue.matchedBeleg.snippet}“
                             </div>
                           )}
-                          {(issue.matchedBeleg as any).cropImageBase64 && (
+                          {(issue.cropImageBase64 || (issue.matchedBeleg as any).cropImageBase64) && (
                             <div style={{ marginTop: 8 }}>
                               <div style={{ fontSize: '0.72rem', fontWeight: 700, color: '#fbbf24', marginBottom: 4 }}>
                                 🖼️ {isDe ? 'Beleg-Ausschnitt zur Prüfung:' : 'Document Region Preview:'}
                               </div>
                               <img
                                 src={
-                                  String((issue.matchedBeleg as any).cropImageBase64).startsWith('data:')
-                                    ? (issue.matchedBeleg as any).cropImageBase64
-                                    : `data:image/jpeg;base64,${(issue.matchedBeleg as any).cropImageBase64}`
+                                  String(issue.cropImageBase64 || (issue.matchedBeleg as any).cropImageBase64).startsWith('data:')
+                                    ? (issue.cropImageBase64 || (issue.matchedBeleg as any).cropImageBase64)
+                                    : `data:image/jpeg;base64,${issue.cropImageBase64 || (issue.matchedBeleg as any).cropImageBase64}`
                                 }
                                 alt={issue.matchedBeleg.source_file}
                                 style={{
@@ -949,6 +951,39 @@ export const ReviewGateModal: React.FC<ReviewGateModalProps> = ({
                               />
                             </div>
                           )}
+                        </div>
+                      )}
+
+                      {/* Standalone Crop Image Preview when matchedBeleg is not present */}
+                      {!issue.matchedBeleg && issue.cropImageBase64 && (
+                        <div
+                          style={{
+                            background: 'rgba(255, 255, 255, 0.04)',
+                            border: '1px solid rgba(255, 255, 255, 0.08)',
+                            borderRadius: 8,
+                            padding: '10px 14px',
+                            marginTop: 8,
+                          }}
+                        >
+                          <div style={{ fontSize: '0.72rem', fontWeight: 700, color: '#fbbf24', marginBottom: 4 }}>
+                            🖼️ {isDe ? 'Beleg-Ausschnitt zur Prüfung:' : 'Document Region Preview:'}
+                          </div>
+                          <img
+                            src={
+                              String(issue.cropImageBase64).startsWith('data:')
+                                ? issue.cropImageBase64
+                                : `data:image/jpeg;base64,${issue.cropImageBase64}`
+                            }
+                            alt="Crop Preview"
+                            style={{
+                              maxWidth: '100%',
+                              maxHeight: 240,
+                              borderRadius: 8,
+                              border: '1px solid rgba(148, 163, 184, 0.35)',
+                              objectFit: 'contain',
+                              background: '#0f172a',
+                            }}
+                          />
                         </div>
                       )}
 
@@ -979,108 +1014,135 @@ export const ReviewGateModal: React.FC<ReviewGateModalProps> = ({
                         </div>
                       )}
 
-                      {/* Input fields for Ungebuchter Beleg (Betrag EUR, Datum, Richtung) or unreadable Date */}
-                      {(issue.lineKey.startsWith('UNUSED_BELEG:') ||
-                        issue.title.startsWith('Ungebuchter Beleg') ||
-                        issue.requiresDateInput ||
-                        issue.title.includes('Vertrags-/Zahlungsdatum unleserlich')) && (
-                        <div
-                          style={{
-                            background: 'rgba(245, 158, 11, 0.1)',
-                            border: '1px solid rgba(245, 158, 11, 0.35)',
-                            borderRadius: 10,
-                            padding: '10px 12px',
-                            display: 'flex',
-                            alignItems: 'center',
-                            gap: 12,
-                            flexWrap: 'wrap',
-                          }}
-                        >
-                          {(issue.lineKey.startsWith('UNUSED_BELEG:') || issue.title.startsWith('Ungebuchter Beleg')) && (
-                            <>
-                              <label style={{ fontSize: '0.82rem', fontWeight: 700, color: '#fbbf24' }}>
-                                💶 {isDe ? 'Betrag (EUR):' : 'Amount (EUR):'}
-                              </label>
-                              <input
-                                type="number"
-                                step="0.01"
-                                min="0.01"
-                                placeholder="z.B. 12600.00"
-                                value={
-                                  amountInputMap[issue.lineKey] !== undefined
-                                    ? amountInputMap[issue.lineKey]
-                                    : issue.booking.amount > 0
-                                    ? String(issue.booking.amount)
-                                    : ''
-                                }
-                                onChange={(e) =>
-                                  setAmountInputMap({ ...amountInputMap, [issue.lineKey]: e.target.value })
-                                }
-                                style={{
-                                  background: '#0f172a',
-                                  color: '#ffffff',
-                                  border: '1px solid rgba(251, 191, 36, 0.5)',
-                                  borderRadius: 6,
-                                  padding: '5px 10px',
-                                  fontSize: '0.84rem',
-                                  width: 130,
-                                }}
-                              />
-                              <label style={{ fontSize: '0.82rem', fontWeight: 700, color: '#fbbf24' }}>
-                                ⇄ {isDe ? 'Richtung:' : 'Direction:'}
-                              </label>
-                              <select
-                                value={
-                                  directionInputMap[issue.lineKey] ||
-                                  (issue.booking.sh === 'S' ? 'SALE' : 'PURCHASE')
-                                }
-                                onChange={(e) =>
-                                  setDirectionInputMap({
-                                    ...directionInputMap,
-                                    [issue.lineKey]: e.target.value as 'PURCHASE' | 'SALE',
-                                  })
-                                }
-                                style={{
-                                  background: '#0f172a',
-                                  color: '#ffffff',
-                                  border: '1px solid rgba(251, 191, 36, 0.5)',
-                                  borderRadius: 6,
-                                  padding: '5px 10px',
-                                  fontSize: '0.84rem',
-                                }}
-                              >
-                                <option value="PURCHASE">
-                                  {isDe ? 'Ankauf (3200 an 1000)' : 'Purchase (3200 to 1000)'}
-                                </option>
-                                <option value="SALE">
-                                  {isDe ? 'Verkauf (1000 an 8193)' : 'Sale (1000 to 8193)'}
-                                </option>
-                              </select>
-                            </>
-                          )}
-                          <label style={{ fontSize: '0.82rem', fontWeight: 700, color: '#fbbf24' }}>
-                            📅 {isDe ? 'Vertrags-/Zahlungsdatum:' : 'Contract/Payment Date:'}
-                          </label>
-                          <input
-                            type="date"
-                            value={dateInputMap[issue.lineKey] || ''}
-                            min={`${report.year}-${String(report.month).padStart(2, '0')}-01`}
-                            max={`${report.year}-${String(report.month).padStart(2, '0')}-31`}
-                            onChange={(e) => setDateInputMap({ ...dateInputMap, [issue.lineKey]: e.target.value })}
+                      {/* Input fields for Editable Amount / Date / Direction */}
+                      {(() => {
+                        const showAmount = Boolean(
+                          issue.requiresAmountInput ||
+                          issue.lineKey.startsWith('UNUSED_BELEG:') ||
+                          issue.lineKey.startsWith('HW_CORRECTION:') ||
+                          issue.title.startsWith('Ungebuchter Beleg') ||
+                          /handschriftliche korrektur|unbestätigter betrag|unbestaetigter betrag/i.test(issue.title)
+                        );
+                        const showDirection = Boolean(
+                          issue.lineKey.startsWith('UNUSED_BELEG:') ||
+                          issue.title.startsWith('Ungebuchter Beleg')
+                        );
+                        const showDate = Boolean(
+                          issue.requiresDateInput ||
+                          issue.title.includes('Vertrags-/Zahlungsdatum unleserlich') ||
+                          issue.lineKey.startsWith('UNUSED_BELEG:') ||
+                          issue.title.startsWith('Ungebuchter Beleg')
+                        );
+
+                        if (!showAmount && !showDirection && !showDate) return null;
+
+                        return (
+                          <div
                             style={{
-                              background: '#0f172a',
-                              color: '#ffffff',
-                              border: '1px solid rgba(251, 191, 36, 0.5)',
-                              borderRadius: 6,
-                              padding: '5px 10px',
-                              fontSize: '0.84rem',
+                              background: 'rgba(245, 158, 11, 0.1)',
+                              border: '1px solid rgba(245, 158, 11, 0.35)',
+                              borderRadius: 10,
+                              padding: '10px 12px',
+                              display: 'flex',
+                              alignItems: 'center',
+                              gap: 12,
+                              flexWrap: 'wrap',
                             }}
-                          />
-                          <span style={{ fontSize: '0.75rem', color: '#94a3b8' }}>
-                            {isDe ? 'Wird für die bestätigte Buchung verwendet' : 'Used for the confirmed booking'}
-                          </span>
-                        </div>
-                      )}
+                          >
+                            {showAmount && (
+                              <>
+                                <label style={{ fontSize: '0.82rem', fontWeight: 700, color: '#fbbf24' }}>
+                                  💶 {isDe ? 'Betrag (EUR):' : 'Amount (EUR):'}
+                                </label>
+                                <input
+                                  type="number"
+                                  step="0.01"
+                                  min="0.01"
+                                  placeholder="z.B. 12600.00"
+                                  value={
+                                    amountInputMap[issue.lineKey] !== undefined
+                                      ? amountInputMap[issue.lineKey]
+                                      : issue.booking.amount > 0
+                                      ? String(issue.booking.amount)
+                                      : ''
+                                  }
+                                  onChange={(e) =>
+                                    setAmountInputMap({ ...amountInputMap, [issue.lineKey]: e.target.value })
+                                  }
+                                  style={{
+                                    background: '#0f172a',
+                                    color: '#ffffff',
+                                    border: '1px solid rgba(251, 191, 36, 0.5)',
+                                    borderRadius: 6,
+                                    padding: '5px 10px',
+                                    fontSize: '0.84rem',
+                                    width: 130,
+                                  }}
+                                />
+                              </>
+                            )}
+                            {showDirection && (
+                              <>
+                                <label style={{ fontSize: '0.82rem', fontWeight: 700, color: '#fbbf24' }}>
+                                  ⇄ {isDe ? 'Richtung:' : 'Direction:'}
+                                </label>
+                                <select
+                                  value={
+                                    directionInputMap[issue.lineKey] ||
+                                    (issue.booking.sh === 'S' ? 'SALE' : 'PURCHASE')
+                                  }
+                                  onChange={(e) =>
+                                    setDirectionInputMap({
+                                      ...directionInputMap,
+                                      [issue.lineKey]: e.target.value as 'PURCHASE' | 'SALE',
+                                    })
+                                  }
+                                  style={{
+                                    background: '#0f172a',
+                                    color: '#ffffff',
+                                    border: '1px solid rgba(251, 191, 36, 0.5)',
+                                    borderRadius: 6,
+                                    padding: '5px 8px',
+                                    fontSize: '0.84rem',
+                                  }}
+                                >
+                                  <option value="PURCHASE">
+                                    {isDe ? 'Ankauf (3200 an 1000)' : 'Purchase (3200 to 1000)'}
+                                  </option>
+                                  <option value="SALE">
+                                    {isDe ? 'Verkauf (1000 an 8193)' : 'Sale (1000 to 8193)'}
+                                  </option>
+                                </select>
+                              </>
+                            )}
+                            {showDate && (
+                              <>
+                                <label style={{ fontSize: '0.82rem', fontWeight: 700, color: '#fbbf24' }}>
+                                  📅 {isDe ? 'Vertrags-/Zahlungsdatum:' : 'Contract/Payment Date:'}
+                                </label>
+                                <input
+                                  type="date"
+                                  value={dateInputMap[issue.lineKey] || ''}
+                                  min={`${report.year}-${String(report.month).padStart(2, '0')}-01`}
+                                  max={`${report.year}-${String(report.month).padStart(2, '0')}-31`}
+                                  onChange={(e) => setDateInputMap({ ...dateInputMap, [issue.lineKey]: e.target.value })}
+                                  style={{
+                                    background: '#0f172a',
+                                    color: '#ffffff',
+                                    border: '1px solid rgba(251, 191, 36, 0.5)',
+                                    borderRadius: 6,
+                                    padding: '5px 10px',
+                                    fontSize: '0.84rem',
+                                  }}
+                                />
+                                <span style={{ fontSize: '0.75rem', color: '#94a3b8' }}>
+                                  {isDe ? 'Wird für die bestätigte Buchung verwendet' : 'Used for the confirmed booking'}
+                                </span>
+                              </>
+                            )}
+                          </div>
+                        );
+                      })()}
 
                       {/* Action Choice Buttons */}
                       <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
@@ -1117,7 +1179,18 @@ export const ReviewGateModal: React.FC<ReviewGateModalProps> = ({
                               }}
                             >
                               {opt.recommended && <span>⭐</span>}
-                              <span>{opt.label}</span>
+                              <span>
+                                {(() => {
+                                  const rawAmt = amountInputMap[issue.lineKey];
+                                  if (rawAmt !== undefined && rawAmt.trim() !== '' && opt.label.includes('€)')) {
+                                    const num = Number(rawAmt.trim().replace(',', '.'));
+                                    if (Number.isFinite(num) && num > 0) {
+                                      return opt.label.replace(/\([\d.,]+\s*€\)/, `(${num.toFixed(2)} €)`);
+                                    }
+                                  }
+                                  return opt.label;
+                                })()}
+                              </span>
                             </button>
                           ))}
                         </div>
@@ -1270,12 +1343,17 @@ export const ReviewGateModal: React.FC<ReviewGateModalProps> = ({
                 const url = documentId
                   ? `${apiBase}/documents/${documentId}/skr03-csv`
                   : `${apiBase}/review/export-csv?client_id=${encodeURIComponent(report.client_id || clientId)}&year=${report.year}&month=${report.month}`;
-                const fallback = `EXTF_Buchungen_${report.year}_${String(report.month).padStart(2, '0')}.csv`;
+                const safeMandant =
+                  String(report.client_id || clientId || 'Mandant')
+                    .replace(/^user_/i, '')
+                    .replace(/[^A-Za-z0-9äöüÄÖÜß]+/g, '_')
+                    .replace(/^_+|_+$/g, '') || 'Mandant';
+                const fallback = `DATEV_${safeMandant}_${report.year}_${String(report.month).padStart(2, '0')}.zip`;
                 setExportError(null);
                 try {
                   await downloadAuthenticatedFile(url, fallback);
                 } catch (err: any) {
-                  setExportError(err?.message || (isDe ? 'CSV-Export fehlgeschlagen.' : 'CSV download failed.'));
+                  setExportError(err?.message || (isDe ? 'DATEV-Export fehlgeschlagen.' : 'DATEV download failed.'));
                   await onRefresh();
                 }
               }}

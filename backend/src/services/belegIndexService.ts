@@ -9,6 +9,7 @@ import { clientRulesService } from './clientRulesService.js';
 import { skr03Mapper } from './skr03Mapper.js';
 import { DocumentRecord } from '../types/document.js';
 import { getStorageDir } from './envConfig.js';
+import { isValidBelegfeld1Reference } from './datevExtfTemplates.js';
 
 export type BelegRecordType =
   | 'QA24_SALE'
@@ -441,13 +442,13 @@ function extractInvoiceNumber(text: string): string | null {
     const candidate = /^(\d{2,3}?)1(20\d{2})$/.test(rawInv)
       ? rawInv.replace(/^(\d{2,3}?)1(20\d{2})$/, '$1/$2')
       : rawInv.replace(/^(\d{1,3})(20\d{2})$/, '$1/$2');
-    if (candidate.length >= 2 && !/^(datum|betrag|eur)$/i.test(candidate)) return candidate;
+    if (candidate.length >= 2 && isValidBelegfeld1Reference(candidate) && !/^(datum|betrag|eur)$/i.test(candidate)) return candidate;
   }
   // Priority 2: Standard supplier invoice numbers (iterate all matches so "Rechnung\nArtikel" doesn't shadow "Rechnungs-Nr: 0424-008050")
   const stdInvRe = /(?:Rechnungs-?Nr\.?|Rechnung\s*Nr\.?|Rechnung•?|Beleg-?Nr\.?|Rg\.?-?Nummer|Nummer)\s*[:.#|]*\s*([A-Za-z0-9][A-Za-z0-9./-]{3,24})/gi;
   for (const stdInv of text.matchAll(stdInvRe)) {
     const val = stdInv[1].trim();
-    if (/\d/.test(val) && !/^(bitte|vom|zum|zur|der|die|das|artikel)$/i.test(val)) return val;
+    if (isValidBelegfeld1Reference(val) && !/^(bitte|vom|zum|zur|der|die|das|artikel)$/i.test(val)) return val;
   }
   return null;
 }

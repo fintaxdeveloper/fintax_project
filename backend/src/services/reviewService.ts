@@ -64,6 +64,8 @@ export interface ReviewBookingView {
 }
 
 export interface ReviewIssue {
+  cropImageBase64?: string;
+  requiresAmountInput?: boolean;
   id: string;
   lineKey: string;
   type: ReviewIssueType;
@@ -163,6 +165,8 @@ export interface ReviewReport {
     running_balance: number;
   }>;
   accuracy?: AccuracyReport;
+  prior_opos_cleared?: number;
+  prior_opos_summary?: string;
   csv_ready: boolean;
   locked?: boolean;
   locked_at?: string;
@@ -170,7 +174,7 @@ export interface ReviewReport {
 
 export interface MaterializedDecision {
   resolutionKey: string;
-  kind: 'OPEN_INVOICE' | 'UNUSED_BELEG' | 'NEG_CASH';
+  kind: 'OPEN_INVOICE' | 'UNUSED_BELEG' | 'NEG_CASH' | 'HW_CORRECTION' | 'REST_CASH';
   item: BookingItem;
   resolution: ReviewResolution;
   meta?: {
@@ -226,15 +230,21 @@ export interface AnalyzeContext {
     type: string;
     partner: string;
     vin?: string;
+    debitorKonto?: string;
   }>;
   priorOpenItems?: Array<{
     kind: '1600' | '1400';
+    konto?: string;
+    year?: number;
     month: number;
     amount: number;
+    remaining?: number;
     vin?: string;
     invoiceNo?: string;
     partner: string;
   }>;
+  priorOposClearedCount?: number;
+  priorOposClearedDetails?: string[];
   priorMonth3200Vins?: Map<string, number[]>;
   bankReconciliation?: {
     openingBalance?: number;
@@ -520,7 +530,12 @@ export const reviewService = {
   } {
     const saved = this.getResolutions(scope);
     const isSyntheticKey = (k: string) =>
-      k.startsWith('NEG_CASH:') || k.startsWith('OPEN_INVOICE:') || k.startsWith('UNUSED_BELEG:') || k.startsWith('PARTIAL:');
+      k.startsWith('NEG_CASH:') ||
+      k.startsWith('OPEN_INVOICE:') ||
+      k.startsWith('UNUSED_BELEG:') ||
+      k.startsWith('PARTIAL:') ||
+      k.startsWith('HW_CORRECTION:') ||
+      k.startsWith('REST_CASH:');
     const structuralPrefixOf = (k: string): string => {
       const parts = k.split('|');
       return parts.length >= 5 ? `${parts.slice(0, 4).join('|')}|` : '';
@@ -600,6 +615,9 @@ export const reviewService = {
           it.gegenkonto = res.gegenkonto;
           it.buCode = res.buCode || '';
         }
+        if (typeof res.amount === 'number' && res.amount > 0) {
+          it.amount = round2(res.amount);
+        }
       }
       if (res.belegdatum && /^\d{4}$/.test(res.belegdatum)) {
         it.belegdatum = res.belegdatum;
@@ -620,6 +638,7 @@ export const reviewService = {
    * into concrete BookingItem entries so they appear in the DATEV EXTF CSV export.
    */
   materializeResolvedDecisions(params: {
+    clientId?: string;
     items: BookingItem[];
     lineKeys: Map<BookingItem, string>;
     resolvedKeys: Map<string, ReviewResolution>;
@@ -646,8 +665,29 @@ export const reviewService = {
         continue;
       }
       const isSale = r.type === 'QA24_SALE' || res.gegenkonto === '1400';
-      const konto = isSale ? res.gegenkonto || '1400' : r.skr03Account || '3200';
-      const gegenkonto = isSale ? r.skr03Account || '8193' : res.gegenkonto || '1600';
+      const rawDebOrKred = res.gegenkonto || (isSale ? '1400' : '1600');
+      const resolvedPk =
+        rawDebOrKred === '1400' || rawDebOrKred === '1600'
+          ? skr03AccountRules.resolveOrCreatePersonenkonto(
+              params.clientId,
+              r.partner,
+              isSale ? 'debitor' : 'kreditor'
+            ).konto
+          : rawDebOrKred;
+      const konto = isSale ? resolvedPk : r.skr03Account || '3200';
+      const gegenkonto = isSale ? r.skr03Account || '8193' : resolvedPk;
+      const amtR = round2(Number(r.amount) || 0);
+      const existingAuto = items.find(
+        (it) =>
+          Math.abs(round2(Number(it.amount) || 0) - amtR) < 0.05 &&
+          String(it.konto) === konto &&
+          String(it.gegenkonto) === gegenkonto &&
+          (it.matchedBeleg?.id === r.id || (r.vin && (it.belegfeld1 || '').toUpperCase() === r.vin.toUpperCase()))
+      );
+      if (existingAuto) {
+        materialized.push({ resolutionKey: k, kind: 'OPEN_INVOICE', item: existingAuto, resolution: res });
+        continue;
+      }
       const belegdatum =
         res.belegdatum && /^\d{4}$/.test(res.belegdatum) ? res.belegdatum : r.belegdatum || fallbackMonthDate;
       const ref = (r.vin || r.invoiceNo || '').slice(0, 36);
@@ -749,6 +789,123 @@ export const reviewService = {
       items.push(newItem);
       params.lineKeys.set(newItem, k);
       materialized.push({ resolutionKey: k, kind: 'UNUSED_BELEG', item: newItem, resolution: res });
+    }
+
+    // Phase HW: HW_CORRECTION:<id> -> e.g. confirmed contract price (1000 an 8193 for sale, 3200 an 1000 for purchase)
+    for (const [k, res] of params.resolvedKeys.entries()) {
+      if (!k.startsWith('HW_CORRECTION:') || res.action === 'EXCLUDE') continue;
+      const id = k.slice('HW_CORRECTION:'.length);
+      const r = params.allClientRecords.find((rec) => rec.id === id);
+      if (!r) {
+        missingMaterializations.push(`${k} (Beleg nicht gefunden)`);
+        continue;
+      }
+      const enteredAmt = typeof res.amount === 'number' && res.amount > 0 ? res.amount : Number(r.amount) || 0;
+      const finalAmount = round2(enteredAmt);
+      if (!(finalAmount > 0)) {
+        missingMaterializations.push(`${k} (Betrag 0,00 € unzulässig)`);
+        continue;
+      }
+      const isSale =
+        res.sh === 'S'
+          ? true
+          : res.sh === 'H'
+          ? false
+          : res.gegenkonto === '8193' || res.gegenkonto === '8400' || res.gegenkonto === '8125'
+          ? true
+          : res.gegenkonto === '3200'
+          ? false
+          : r.type === 'QA24_SALE';
+      const defaultGk = isSale ? '8193' : r.skr03Account || '3200';
+      const gegenkonto = res.gegenkonto || defaultGk;
+      const belegdatum =
+        res.belegdatum && /^\d{4}$/.test(res.belegdatum) ? res.belegdatum : r.belegdatum || fallbackMonthDate;
+      const ref = (isSale ? r.invoiceNo || r.vin : r.vin || r.invoiceNo) || '';
+      const partnerClean = (r.partner || '').trim();
+      const buchungstext = (
+        partnerClean
+          ? `${partnerClean} - ${r.vin || r.invoiceNo || (isSale ? 'Fahrzeugverkauf' : 'Fahrzeugeinkauf')}`
+          : `${isSale ? 'Fahrzeugverkauf' : 'Fahrzeugeinkauf'}${r.vin ? ' ' + r.vin : ''}`
+      ).slice(0, 60);
+
+      const newItem: BookingItem = {
+        amount: finalAmount,
+        sh: isSale ? 'S' : 'H',
+        konto: '1000',
+        gegenkonto,
+        buCode: res.buCode || '',
+        belegdatum,
+        belegfeld1: String(ref).slice(0, 36),
+        belegfeld2: '',
+        buchungstext,
+        currency: 'EUR',
+        matchedBeleg: {
+          id: r.id,
+          source_file: r.source_file,
+          pages: r.pages || [1],
+          partner: r.partner,
+          invoiceNo: r.invoiceNo,
+          vin: r.vin,
+          amount: finalAmount,
+          taxClause: r.taxClause,
+          snippet: r.matchedLineSnippet,
+          cropImageBase64: r.cropImageBase64,
+          document_id: r.document_id,
+        },
+      };
+      items.push(newItem);
+      params.lineKeys.set(newItem, k);
+      materialized.push({ resolutionKey: k, kind: 'HW_CORRECTION', item: newItem, resolution: res });
+    }
+
+    // Phase RC: REST_CASH:<id> -> confirmed cash receipt against Debitor (1000 an Debitor)
+    for (const [k, res] of params.resolvedKeys.entries()) {
+      if (!k.startsWith('REST_CASH:') || res.action === 'EXCLUDE') continue;
+      const id = k.slice('REST_CASH:'.length);
+      const r = params.allClientRecords.find((rec) => rec.id === id);
+      if (!r) {
+        missingMaterializations.push(`${k} (Beleg nicht gefunden)`);
+        continue;
+      }
+      const enteredAmt = typeof res.amount === 'number' && res.amount > 0 ? res.amount : Number(r.amount) || 0;
+      const finalAmount = round2(enteredAmt);
+      if (!(finalAmount > 0)) {
+        missingMaterializations.push(`${k} (Betrag 0,00 € unzulässig)`);
+        continue;
+      }
+      const debitorKonto =
+        res.gegenkonto && skr03AccountRules.isDebitor(res.gegenkonto)
+          ? res.gegenkonto
+          : skr03AccountRules.resolveOrCreatePersonenkonto(params.clientId, r.partner, 'debitor').konto;
+      const belegdatum =
+        res.belegdatum && /^\d{4}$/.test(res.belegdatum) ? res.belegdatum : r.belegdatum || fallbackMonthDate;
+      const newItem: BookingItem = {
+        amount: finalAmount,
+        sh: 'S',
+        konto: '1000',
+        gegenkonto: debitorKonto,
+        buCode: '',
+        belegdatum,
+        belegfeld1: debitorKonto,
+        belegfeld2: '',
+        buchungstext: `${r.partner || 'Kunde'} - Restzahlung bar ${r.vin || ''}`.trim().slice(0, 60),
+        currency: 'EUR',
+        matchedBeleg: {
+          id: r.id,
+          source_file: r.source_file,
+          pages: r.pages || [1],
+          partner: r.partner,
+          invoiceNo: r.invoiceNo,
+          vin: r.vin,
+          amount: r.amount,
+          taxClause: r.taxClause,
+          snippet: r.matchedLineSnippet,
+          document_id: r.document_id,
+        },
+      };
+      items.push(newItem);
+      params.lineKeys.set(newItem, k);
+      materialized.push({ resolutionKey: k, kind: 'REST_CASH', item: newItem, resolution: res });
     }
 
     // Phase C: NEG_CASH:<date> -> Privateinlage (1000 an 0730 / 1890), runs AFTER Phase A & B so Kasse reflects any UNUSED_BELEG entries
@@ -934,6 +1091,7 @@ Return ONLY JSON: { "results": [ { "id": 0, "gegenkonto": "....", "confidence": 
   // ───────────────────────── Doubt detection + control checks ─────────────────────────
   analyze(items: BookingItem[], ctx: AnalyzeContext): ReviewReport {
     const issues: ReviewIssue[] = [];
+    const isGmbh = skr03AccountRules.isGmbhOrUg(ctx.clientId);
     const advice = this.getAiAdvice(ctx.scope);
     const vinGroups = new Map<string, BookingItem[]>();
 
@@ -1161,7 +1319,11 @@ Return ONLY JSON: { "results": [ { "id": 0, "gegenkonto": "....", "confidence": 
 
       // 5) Large cash transaction (> 5,000 €) without an attached Kassenbeleg needs evidence confirmation
       const isMaterializedKey =
-        key.startsWith('NEG_CASH:') || key.startsWith('OPEN_INVOICE:') || key.startsWith('UNUSED_BELEG:');
+        key.startsWith('NEG_CASH:') ||
+        key.startsWith('OPEN_INVOICE:') ||
+        key.startsWith('UNUSED_BELEG:') ||
+        key.startsWith('HW_CORRECTION:') ||
+        key.startsWith('REST_CASH:');
       if (!flagged && isCash && !isMaterializedKey && !['1360', '0730', '1890'].includes(it.gegenkonto) && amt > 5000 && !it.matchedBeleg) {
         pushIssue(it, {
           type: 'LARGE_CASH',
@@ -1172,6 +1334,9 @@ Return ONLY JSON: { "results": [ { "id": 0, "gegenkonto": "....", "confidence": 
           details: `Kasse ${sh === 'S' ? '+' : '−'}${amt.toFixed(2)} € • Gegenkonto ${it.gegenkonto}`,
           options: [
             { gegenkonto: it.gegenkonto, buCode: it.buCode || '', label: `Ja, Beleg vorhanden → ${it.gegenkonto} bestätigen`, action: 'ACCEPT' },
+            ...(isGmbh
+              ? [{ gegenkonto: '0730', buCode: '', label: '0730 Verrechnungskonto Gesellschafter' }]
+              : [{ gegenkonto: '1800', buCode: '', label: '1800 Privatentnahme' }]),
             { gegenkonto: it.gegenkonto, buCode: it.buCode || '', label: 'Kein Beleg → aus Export entfernen', action: 'EXCLUDE' },
           ],
           suggest_upload: 'Upload the signed Kassebeleg / Kaufvertrag for this cash amount.',
@@ -1213,7 +1378,9 @@ Return ONLY JSON: { "results": [ { "id": 0, "gegenkonto": "....", "confidence": 
             options: [
               { gegenkonto: '4570', buCode: '9', label: '4570 Kfz-Leasing (geschäftlich)' },
               { gegenkonto: '1705', buCode: '', label: '1705 Darlehen / Finanzierung Tilgung' },
-              { gegenkonto: '1800', buCode: '', label: '1800 Privatentnahme (Privatfahrzeug)' },
+              ...(isGmbh
+                ? [{ gegenkonto: '0730', buCode: '', label: '0730 Verrechnungskonto Gesellschafter (Privatfahrzeug)' }]
+                : [{ gegenkonto: '1800', buCode: '', label: '1800 Privatentnahme (Privatfahrzeug)' }]),
             ],
             suggest_upload: 'Bitte Mercedes-Benz Bank Leasing-/Finanzierungsvertrag hochladen.',
           });
@@ -1230,7 +1397,9 @@ Return ONLY JSON: { "results": [ { "id": 0, "gegenkonto": "....", "confidence": 
             details: `${bTxt} • ${amt.toFixed(2)} €`,
             options: [
               { gegenkonto: it.gegenkonto || '4520', buCode: '', label: `${it.gegenkonto || '4520'} Geschäftsfahrzeug bestätigen` },
-              { gegenkonto: '1800', buCode: '', label: '1800 Privatentnahme (Privatfahrzeug)' },
+              ...(isGmbh
+                ? [{ gegenkonto: '0730', buCode: '', label: '0730 Verrechnungskonto Gesellschafter (Privatfahrzeug)' }]
+                : [{ gegenkonto: '1800', buCode: '', label: '1800 Privatentnahme (Privatfahrzeug)' }]),
             ],
           });
           flagged = true;
@@ -1244,7 +1413,9 @@ Return ONLY JSON: { "results": [ { "id": 0, "gegenkonto": "....", "confidence": 
             details: `Ausgang ${amt.toFixed(2)} € • aktuell ${it.gegenkonto}`,
             options: [
               { gegenkonto: it.gegenkonto || '3300', buCode: it.buCode || '8', label: `${it.gegenkonto || '3300'} Wareneingang Restaurant bestätigen` },
-              { gegenkonto: '1800', buCode: '', label: '1800 Privatentnahme (private Einkäufe)' },
+              ...(isGmbh
+                ? [{ gegenkonto: '0730', buCode: '', label: '0730 Verrechnungskonto Gesellschafter (private Einkäufe)' }]
+                : [{ gegenkonto: '1800', buCode: '', label: '1800 Privatentnahme (private Einkäufe)' }]),
             ],
           });
           flagged = true;
@@ -1258,6 +1429,8 @@ Return ONLY JSON: { "results": [ { "id": 0, "gegenkonto": "....", "confidence": 
           type: 'LARGE_CASH',
           categoryTab: 'DECISION',
           severity: 'CRITICAL',
+          requiresAmountInput: true,
+          cropImageBase64: mbAny.cropImageBase64,
           title: mbAny.handwrittenCorrection
             ? `Handschriftliche Korrektur am Preis: ${mbAny.partner || it.buchungstext}`
             : `Doppelprüfung Abweichung (Betrag/Datum/VIN): ${mbAny.partner || it.buchungstext}`,
@@ -1267,7 +1440,9 @@ Return ONLY JSON: { "results": [ { "id": 0, "gegenkonto": "....", "confidence": 
           details: `${mbAny.partner || it.buchungstext} • ${amt.toFixed(2)} € • ${mbAny.source_file}`,
           options: [
             { gegenkonto: it.gegenkonto || '4900', buCode: it.buCode || '', label: `${it.gegenkonto || '4900'} (${amt.toFixed(2)} €) bestätigen`, action: 'ACCEPT' },
-            { gegenkonto: '1800', buCode: '', label: '1800 Privatentnahme / korrigieren' },
+            ...(isGmbh
+              ? [{ gegenkonto: '0730', buCode: '', label: '0730 Verrechnungskonto Gesellschafter' }]
+              : [{ gegenkonto: '1800', buCode: '', label: '1800 Privatentnahme / korrigieren' }]),
             { gegenkonto: it.gegenkonto || '4900', buCode: '', label: 'Aus Export entfernen', action: 'EXCLUDE' },
           ],
         });
@@ -1277,11 +1452,16 @@ Return ONLY JSON: { "results": [ { "id": 0, "gegenkonto": "....", "confidence": 
           type: 'LARGE_CASH',
           categoryTab: 'DECISION',
           severity: 'CRITICAL',
+          requiresAmountInput: true,
+          cropImageBase64: mbAny.cropImageBase64,
           title: `Unbestätigter Betrag (${amt.toFixed(2)} €): ${mbAny.partner || it.buchungstext}`,
           question: `Der extrahierte Betrag (${amt.toFixed(2)} €) stimmt weder mit einer Bankzeile (±0,80 €) noch mit einer Vertragssumme überein. Bitte prüfen und bestätigen:`,
           details: `${mbAny.partner || it.buchungstext} • ${amt.toFixed(2)} € • ${mbAny.source_file}`,
           options: [
             { gegenkonto: it.gegenkonto || '4900', buCode: it.buCode || '', label: `${it.gegenkonto || '4900'} (${amt.toFixed(2)} €) bestätigen`, action: 'ACCEPT' },
+            ...(isGmbh
+              ? [{ gegenkonto: '0730', buCode: '', label: '0730 Verrechnungskonto Gesellschafter' }]
+              : [{ gegenkonto: '1800', buCode: '', label: '1800 Privatentnahme / korrigieren' }]),
             { gegenkonto: it.gegenkonto || '4900', buCode: '', label: 'Aus Export entfernen', action: 'EXCLUDE' },
           ],
         });
@@ -1401,19 +1581,75 @@ Return ONLY JSON: { "results": [ { "id": 0, "gegenkonto": "....", "confidence": 
       });
     }
 
-    // Partial bank payments (contract/invoice partly paid by bank -> cash rest booking + review question)
+    // Partial bank payments / unclear cash rest on sale contracts -> review question with editable amount
     if (ctx.partialPayments && ctx.partialPayments.length > 0) {
+      const matByKeyLocal = new Map<string, MaterializedDecision>();
+      for (const mat of ctx.materializedDecisions || []) {
+        matByKeyLocal.set(mat.resolutionKey, mat);
+      }
       for (const p of ctx.partialPayments) {
+        const isSale = p.type === 'QA24_SALE';
+        if (isSale && p.debitorKonto && !p.item) {
+          const restKey = `REST_CASH:${p.beleg?.id || p.partner}`;
+          const res = ctx.resolvedKeys.get(restKey);
+          const matRest = matByKeyLocal.get(restKey);
+          issues.push({
+            id: restKey,
+            lineKey: restKey,
+            type: 'CASH_WITHOUT_WITHDRAWAL',
+            categoryTab: 'DECISION',
+            severity: 'CRITICAL',
+            requiresAmountInput: true,
+            title: `Restbetrag bar erhalten? ${p.partner} (${p.restAmount.toFixed(2)} €)`,
+            question:
+              p.bankAmount > 0
+                ? `Kaufpreis ${p.docAmount.toFixed(2)} €, davon ${p.bankAmount.toFixed(2)} € bereits verrechnet/bezahlt. Wurde der Restbetrag (${p.restAmount.toFixed(2)} €) bar erhalten? (Betrag anpassbar; sonst offen auf Debitor ${p.debitorKonto} lassen.)`
+                : `Kaufpreis ${p.docAmount.toFixed(2)} € ist auf Debitor ${p.debitorKonto} gebucht (kein "bar erhalten" / "quittiert" im Vertrag). Wurde der Betrag oder ein Teilbetrag bar erhalten?`,
+            details: `${p.partner} • Kaufpreis ${p.docAmount.toFixed(2)} € • Verrechnet/Bank ${p.bankAmount.toFixed(2)} € • Offen ${p.restAmount.toFixed(2)} € • Debitor ${p.debitorKonto}${p.vin ? ' • VIN ' + p.vin : ''}`,
+            booking: matRest
+              ? view(matRest.item, restKey)
+              : {
+                  lineKey: restKey,
+                  date: fmtDate(p.beleg?.belegdatum || '0101'),
+                  amount: p.restAmount,
+                  sh: 'S',
+                  konto: '1000',
+                  gegenkonto: p.debitorKonto,
+                  buCode: '',
+                  text: `${p.partner} - Restzahlung bar ${p.vin || ''}`.trim().slice(0, 60),
+                  belegfeld1: p.debitorKonto,
+                },
+            matchedBeleg: p.beleg,
+            options: [
+              {
+                gegenkonto: p.debitorKonto,
+                buCode: '',
+                label: `Bar erhalten buchen (1000 an Debitor ${p.debitorKonto}, ${p.restAmount.toFixed(2)} €)`,
+                action: 'SET_ACCOUNT',
+                recommended: true,
+              },
+              {
+                gegenkonto: p.debitorKonto,
+                buCode: '',
+                label: `Offen auf Debitor ${p.debitorKonto} lassen (Überweisung folgt / nicht bar erhalten)`,
+                action: 'EXCLUDE',
+              },
+            ],
+            resolved: !!res,
+            resolution: res,
+          });
+          continue;
+        }
         const itemKey = p.item ? ctx.lineKeys.get(p.item) : undefined;
         const key = itemKey || `PARTIAL:${p.beleg?.id || p.partner}:${p.restAmount.toFixed(2)}`;
         const res = ctx.resolvedKeys.get(key);
-        const isSale = p.type === 'QA24_SALE';
         issues.push({
           id: `PARTIAL:${key}`,
           lineKey: key,
           type: 'CASH_WITHOUT_WITHDRAWAL',
           categoryTab: 'MISSING_BELEG',
           severity: 'CRITICAL',
+          requiresAmountInput: true,
           title: `Restbetrag ${isSale ? 'bar erhalten' : 'bar bezahlt'}? ${p.partner} (${p.restAmount.toFixed(2)} €)`,
           question: isSale
             ? `Rechnungssumme ist ${p.docAmount.toFixed(2)} €, davon gingen ${p.bankAmount.toFixed(2)} € über die Bank ein. Restbetrag (${p.restAmount.toFixed(2)} €) bar erhalten?`
@@ -1427,14 +1663,14 @@ Return ONLY JSON: { "results": [ { "id": 0, "gegenkonto": "....", "confidence": 
                 amount: p.restAmount,
                 sh: isSale ? 'S' : 'H',
                 konto: '1000',
-                gegenkonto: isSale ? '8193' : '3200',
+                gegenkonto: isSale ? p.debitorKonto || '8193' : '3200',
                 buCode: '',
                 text: `Restbetrag ${p.partner}`,
                 belegfeld1: p.vin || p.beleg?.invoiceNo || '',
               },
           matchedBeleg: p.beleg,
           options: [
-            { gegenkonto: isSale ? '8193' : '3200', buCode: '', label: isSale ? 'Bar erhalten in Kasse bestätigen (1000 / 8193)' : 'Bar bezahlt aus Kasse bestätigen (3200 / 1000)', action: 'ACCEPT' },
+            { gegenkonto: isSale ? p.debitorKonto || '8193' : '3200', buCode: '', label: isSale ? `Bar erhalten in Kasse bestätigen (1000 / ${p.debitorKonto || '8193'})` : 'Bar bezahlt aus Kasse bestätigen (3200 / 1000)', action: 'ACCEPT' },
             { gegenkonto: isSale ? '1400' : '1600', buCode: '', label: isSale ? 'Offener Posten (Debitor 1400)' : 'Offener Posten (Kreditor 1600)' },
             { gegenkonto: '', buCode: '', label: 'Keine Kassenbuchung (aus Export entfernen)', action: 'EXCLUDE' },
           ],
@@ -1652,6 +1888,34 @@ Return ONLY JSON: { "results": [ { "id": 0, "gegenkonto": "....", "confidence": 
           const isSaleDoc = r.type === 'QA24_SALE';
           const defaultGegenkonto = isVehicleDoc ? (isSaleDoc ? '8193' : r.skr03Account || '3200') : r.skr03Account || '4900';
           const labelPartner = r.partner || (r.vin ? `Fahrzeug ${r.vin}` : `Seite ${(r.pages || []).join('-') || 1}`);
+
+          const matHw = materializedByKey.get(hwKey);
+          if (matHw) {
+            issues.push({
+              id: matHw.resolutionKey,
+              lineKey: matHw.resolutionKey,
+              type: 'LARGE_CASH',
+              categoryTab: 'DECISION',
+              severity: 'CRITICAL',
+              cropImageBase64: r.cropImageBase64,
+              requiresAmountInput: true,
+              title: r.handwrittenCorrection
+                ? `Handschriftliche Korrektur am Preis: ${labelPartner}`
+                : `Doppelprüfung Abweichung (Betrag/Datum/VIN): ${labelPartner}`,
+              question: `Bestätigter Betrag: ${matHw.item.amount.toFixed(2)} € wird gebucht.`,
+              details: `${labelPartner} • ${matHw.item.amount.toFixed(2)} € • Datei: ${r.source_file}`,
+              booking: view(matHw.item, matHw.resolutionKey),
+              matchedBeleg: matHw.item.matchedBeleg,
+              options: [
+                { gegenkonto: matHw.item.gegenkonto, buCode: matHw.item.buCode || '', label: `${matHw.item.gegenkonto} (${matHw.item.amount.toFixed(2)} €) bestätigt`, action: 'ACCEPT' },
+                { gegenkonto: matHw.item.gegenkonto, buCode: '', label: 'Aus Export entfernen', action: 'EXCLUDE' },
+              ],
+              resolved: true,
+              resolution: matHw.resolution,
+            });
+            continue;
+          }
+
           issues.push({
             id: hwKey,
             lineKey: hwKey,
@@ -1659,6 +1923,7 @@ Return ONLY JSON: { "results": [ { "id": 0, "gegenkonto": "....", "confidence": 
             categoryTab: 'DECISION',
             severity: 'CRITICAL',
             cropImageBase64: r.cropImageBase64,
+            requiresAmountInput: true,
             title: r.handwrittenCorrection
               ? `Handschriftliche Korrektur am Preis: ${labelPartner}`
               : `Doppelprüfung Abweichung (Betrag/Datum/VIN): ${labelPartner}`,
@@ -1677,9 +1942,24 @@ Return ONLY JSON: { "results": [ { "id": 0, "gegenkonto": "....", "confidence": 
               text: `${labelPartner}`,
               belegfeld1: r.vin || r.invoiceNo || '',
             },
+            matchedBeleg: {
+              id: r.id,
+              source_file: r.source_file,
+              pages: r.pages || [1],
+              partner: r.partner,
+              invoiceNo: r.invoiceNo,
+              vin: r.vin,
+              amount: r.amount,
+              taxClause: r.taxClause,
+              snippet: r.matchedLineSnippet,
+              cropImageBase64: r.cropImageBase64,
+              document_id: r.document_id,
+            },
             options: [
               { gegenkonto: defaultGegenkonto, buCode: r.buCode || '', label: `${defaultGegenkonto} (${r.amount.toFixed(2)} €) bestätigen`, action: 'ACCEPT' },
-              { gegenkonto: '1800', buCode: '', label: '1800 Privatentnahme / korrigieren' },
+              ...(isGmbh
+                ? [{ gegenkonto: '0730', buCode: '', label: '0730 Verrechnungskonto Gesellschafter' }]
+                : [{ gegenkonto: '1800', buCode: '', label: '1800 Privatentnahme / korrigieren' }]),
               { gegenkonto: defaultGegenkonto, buCode: '', label: 'Aus Export entfernen', action: 'EXCLUDE' },
             ],
             resolved: false,
@@ -2042,51 +2322,74 @@ Return ONLY JSON: { "results": [ { "id": 0, "gegenkonto": "....", "confidence": 
       });
     }
 
-    // Check 4b: Payment to a supplier with an open 1600 item (or customer with 1400) -> must clear 1600/1400
-    if (ctx.priorOpenItems && ctx.priorOpenItems.length > 0) {
+    // Check 4b: Prior-month open items (Debitor 10000-69999 / Kreditor 70000-99999) cleared by bank/cash payments
+    let priorOposClearedCount = ctx.priorOposClearedCount || 0;
+    {
       const unClearedOpos: string[] = [];
-      let clearedCount = 0;
-      for (const it of items) {
-        if (it.konto !== '1200' && it.konto !== '1000') continue;
-        if (it.gegenkonto === '1360' || it.gegenkonto === '4970' || it.gegenkonto === '0730') continue;
-        const shUp = String(it.sh).toUpperCase();
-        const targetKind: '1600' | '1400' = shUp === 'H' ? '1600' : '1400';
-        const itTxt = `${it.buchungstext || ''} ${it.belegfeld1 || ''} ${it.matchedBeleg?.partner || ''} ${it.matchedBeleg?.vin || ''}`;
-        const itVin = extractVinFromText(itTxt) || it.matchedBeleg?.vin || undefined;
-        const itAmt = Number(it.amount) || 0;
-        const itWords = itTxt
-          .toLowerCase()
-          .split(/[^a-zäöüß]+/)
-          .filter((w) => w.length >= 4 && !/^(gmbh|auto|autohaus|automotive|opel|adam|corsa|audi|tesla|model|bmw|kauf|service|inhaber|zahlung|rechnung|securego|plus|iban|entgelt)$/.test(w));
-
-        for (const op of ctx.priorOpenItems) {
-          if (op.kind !== targetKind) continue;
-          const vinHit = Boolean(op.vin && itVin && (op.vin === itVin || areVinsFuzzyEqual(op.vin, itVin, 2)));
-          const invHit = Boolean(op.invoiceNo && op.invoiceNo.length >= 4 && (it.belegfeld1 || '').toLowerCase() === op.invoiceNo.toLowerCase());
-          const opWords = (op.partner || '')
+      let detectedCleared = 0;
+      if (ctx.priorOpenItems && ctx.priorOpenItems.length > 0) {
+        const oposStop =
+          /^(gmbh|mbh|auto|autohaus|automotive|automobile|opel|adam|corsa|audi|tesla|model|bmw|mercedes|benz|volkswagen|ford|fiat|hyundai|cupra|ateca|kauf|verkauf|ankauf|kaufvertrag|vertrag|fahrzeug|service|inhaber|zahlung|anzahlung|restzahlung|schlusszahlung|teilzahlung|barzahlung|erfuellung|rechnung|offene|securego|plus|iban|entgelt|fuer|euro|privat|handel|bank)$/;
+        for (const it of items) {
+          if (it.konto !== '1200' && it.konto !== '1000') continue;
+          if (it.gegenkonto === '1360' || it.gegenkonto === '4970' || it.gegenkonto === '0730') continue;
+          const shUp = String(it.sh).toUpperCase();
+          const targetKind: '1600' | '1400' = shUp === 'H' ? '1600' : '1400';
+          const isTargetPersonenkonto =
+            targetKind === '1400'
+              ? it.gegenkonto === '1400' || skr03AccountRules.isDebitor(it.gegenkonto || '')
+              : it.gegenkonto === '1600' || skr03AccountRules.isKreditor(it.gegenkonto || '');
+          const itTxt = `${it.buchungstext || ''} ${it.belegfeld1 || ''} ${it.matchedBeleg?.partner || ''} ${it.matchedBeleg?.vin || ''}`;
+          const itVin = extractVinFromText(itTxt) || it.matchedBeleg?.vin || undefined;
+          const itAmt = Number(it.amount) || 0;
+          const itWords = itTxt
             .toLowerCase()
             .split(/[^a-zäöüß]+/)
-            .filter((w) => w.length >= 4 && !/^(gmbh|auto|autohaus|automotive|opel|adam|corsa|audi|tesla|model|bmw|kauf|service|inhaber|offene|rechnung)$/.test(w));
-          const nameAmtHit = opWords.some((ow) => itWords.includes(ow)) && Math.abs(itAmt - op.amount) <= 1.0;
+            .filter((w) => w.length >= 4 && !oposStop.test(w));
 
-          if (vinHit || invHit || nameAmtHit) {
-            if (it.gegenkonto === op.kind) {
-              clearedCount++;
-            } else {
-              unClearedOpos.push(`${it.buchungstext} (${itAmt.toFixed(2)} € gebucht auf ${it.gegenkonto} statt ${op.kind})`);
+          for (const op of ctx.priorOpenItems) {
+            if (op.kind !== targetKind) continue;
+            if (op.vin && itVin && !areVinsFuzzyEqual(op.vin, itVin, 2)) continue;
+            if (itAmt > op.amount + 1.0) continue;
+            const vinHit = Boolean(op.vin && itVin && (op.vin === itVin || areVinsFuzzyEqual(op.vin, itVin, 2)));
+            const invHit = Boolean(op.invoiceNo && op.invoiceNo.length >= 4 && (it.belegfeld1 || '').toLowerCase() === op.invoiceNo.toLowerCase());
+            const opWords = (op.partner || '')
+              .toLowerCase()
+              .split(/[^a-zäöüß]+/)
+              .filter((w) => w.length >= 4 && !oposStop.test(w));
+            const nameHit = opWords.some((ow) => itWords.includes(ow));
+
+            if (vinHit || invHit || nameHit) {
+              if (isTargetPersonenkonto || (op.konto && it.gegenkonto === op.konto)) {
+                detectedCleared++;
+              } else {
+                const expectedAcc = op.konto || op.kind;
+                unClearedOpos.push(`${it.buchungstext} (${itAmt.toFixed(2)} € gebucht auf ${it.gegenkonto} statt ${expectedAcc})`);
+              }
+              break;
             }
-            break;
           }
         }
       }
+      if (priorOposClearedCount === 0 && detectedCleared > 0) {
+        priorOposClearedCount = detectedCleared;
+      }
       checks.push({
         id: 'OPOS_1600_CLEARING',
-        label: 'Offene Posten (1600 Kreditor / 1400 Debitor) aus Vormonaten ausgeglichen',
+        label: `Offene Posten aus Vormonaten ausgeglichen: ${priorOposClearedCount}`,
         status: unClearedOpos.length === 0 ? 'PASS' : 'FAIL',
-        critical: true,
-        value: unClearedOpos.length === 0 ? `OK (${clearedCount} ausgeglichen)` : `${unClearedOpos.length} nicht über 1600/1400 gebucht`,
-        expected: 'Zahlung auf offenen Posten muss 1600/1400 ausgleichen',
-        hint: unClearedOpos.length === 0 ? undefined : unClearedOpos.join('; '),
+        critical: unClearedOpos.length > 0,
+        value:
+          unClearedOpos.length === 0
+            ? `Offene Posten aus Vormonaten ausgeglichen: ${priorOposClearedCount}`
+            : `${unClearedOpos.length} nicht über Debitor/Kreditor gebucht`,
+        expected: 'Zahlung auf offenen Posten muss Debitor/Kreditor ausgleichen',
+        hint:
+          unClearedOpos.length > 0
+            ? unClearedOpos.join('; ')
+            : ctx.priorOposClearedDetails && ctx.priorOposClearedDetails.length > 0
+            ? ctx.priorOposClearedDetails.join('; ')
+            : undefined,
       });
     }
 
@@ -2256,7 +2559,7 @@ Return ONLY JSON: { "results": [ { "id": 0, "gegenkonto": "....", "confidence": 
       }
     }
     for (const mat of ctx.materializedDecisions || []) {
-      if (mat.kind === 'UNUSED_BELEG') {
+      if (mat.kind === 'UNUSED_BELEG' || mat.kind === 'HW_CORRECTION') {
         errorList.push({
           category: 'extraction:unbooked_beleg',
           cause: 'Uploaded Beleg was not auto-booked by Track 3 rules and had to be booked manually',
@@ -2448,6 +2751,8 @@ Return ONLY JSON: { "results": [ { "id": 0, "gegenkonto": "....", "confidence": 
       bookings,
       kasse_items,
       accuracy,
+      prior_opos_cleared: priorOposClearedCount,
+      prior_opos_summary: `Offene Posten aus Vormonaten ausgeglichen: ${priorOposClearedCount}`,
       csv_ready: !blocked,
     };
   },
@@ -2550,12 +2855,12 @@ Return ONLY JSON: { "results": [ { "id": 0, "gegenkonto": "....", "confidence": 
       }
     }
 
-    // Also catch any synthetic decision in resolvedKeys (e.g. OPEN_INVOICE/UNUSED_BELEG/NEG_CASH) that was NOT excluded yet failed to materialize
+    // Also catch any synthetic decision in resolvedKeys (e.g. OPEN_INVOICE/UNUSED_BELEG/HW_CORRECTION/NEG_CASH) that was NOT excluded yet failed to materialize
     for (const [k, res] of ctx.resolvedKeys.entries()) {
       if (res.action === 'EXCLUDE' || materializedKeys.has(k)) continue;
-      if (k.startsWith('OPEN_INVOICE:') || k.startsWith('UNUSED_BELEG:')) {
+      if (k.startsWith('OPEN_INVOICE:') || k.startsWith('UNUSED_BELEG:') || k.startsWith('HW_CORRECTION:') || k.startsWith('REST_CASH:')) {
         missingDecisions.push(`${k} (nicht materialisiert)`);
-      } else if (k.startsWith('NEG_CASH:') && ['0730', '1890'].includes(res.gegenkonto || '')) {
+      } else if (k.startsWith('NEG_CASH:') && ['0730', '1890'].includes(res.gegenkonto || '') && kasseStats.minCash < -0.05) {
         missingDecisions.push(`${k} (Privateinlage ${res.gegenkonto} nicht in CSV)`);
       }
     }
@@ -2657,6 +2962,23 @@ Return ONLY JSON: { "results": [ { "id": 0, "gegenkonto": "....", "confidence": 
       value: skr03RulesOk ? `OK (${parsedRows.length} Zeilen)` : `${skr03Violations.length} Verstoß/Verstöße`,
       expected: '0 Verstöße gegen SKR03-Kontenregeln',
       hint: skr03RulesOk ? undefined : skr03Violations.slice(0, 5).join(' ; '),
+    });
+
+    // 8. DATEV character encoding validation (no U+FFFD replacement characters)
+    const badEncodingRows = parsedRows.filter(
+      (r) =>
+        r.buchungstext.includes('\uFFFD') ||
+        r.belegfeld1.includes('\uFFFD') ||
+        r.belegfeld2.includes('\uFFFD')
+    );
+    checks.push({
+      id: 'CSV_ENCODING_VALID',
+      label: 'CSV-Prüfung: Keine U+FFFD Ersatzzeichen (Windows-1252)',
+      status: badEncodingRows.length === 0 ? 'PASS' : 'FAIL',
+      critical: true,
+      value: badEncodingRows.length === 0 ? 'OK' : `${badEncodingRows.length} Zeilen mit U+FFFD`,
+      expected: '0 Zeilen mit U+FFFD',
+      hint: badEncodingRows.length === 0 ? undefined : `Zeilen mit U+FFFD: ${badEncodingRows.slice(0, 3).map((r) => r.rowNum).join(', ')}`,
     });
 
     return checks;
