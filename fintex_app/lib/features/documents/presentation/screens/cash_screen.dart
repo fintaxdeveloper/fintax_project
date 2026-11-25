@@ -2,10 +2,12 @@ import 'package:flutter/material.dart';
 import '../../../../core/l10n/translations.dart';
 import '../../../../core/theme/app_colors.dart';
 import '../../../../models/document_item.dart';
+import '../../../../services/api_service.dart';
 import '../../../authentication/models/user_model.dart';
 import 'add_cash_entry_screen.dart';
 
 class CashEntry {
+  final String? id;
   final String title;
   final double amount;
   final bool isIncome;
@@ -17,6 +19,7 @@ class CashEntry {
   final String? receiptFilename;
 
   CashEntry({
+    this.id,
     required this.title,
     required this.amount,
     required this.isIncome,
@@ -29,20 +32,25 @@ class CashEntry {
   });
 
   factory CashEntry.fromJson(Map<String, dynamic> json) {
+    final rawAmt = json['amount'];
+    final amt = rawAmt is num
+        ? rawAmt.toDouble()
+        : (double.tryParse(rawAmt?.toString() ?? '0') ?? 0.0);
     return CashEntry(
-      title: json['title'] ?? '',
-      amount: (json['amount'] as num?)?.toDouble() ?? 0.0,
+      id: json['id']?.toString(),
+      title: (json['title'] ?? '').toString(),
+      amount: amt,
       isIncome: json['is_income'] ?? json['isIncome'] ?? false,
-      createdAt: json['created_at'] != null
-          ? DateTime.tryParse(json['created_at']) ?? DateTime.now()
-          : (json['entry_date'] != null
-              ? DateTime.tryParse(json['entry_date']) ?? DateTime.now()
+      createdAt: json['entry_date'] != null
+          ? DateTime.tryParse(json['entry_date'].toString()) ?? DateTime.now()
+          : (json['created_at'] != null
+              ? DateTime.tryParse(json['created_at'].toString()) ?? DateTime.now()
               : DateTime.now()),
-      category: json['category'],
-      description: json['description'],
+      category: json['category']?.toString(),
+      description: json['description']?.toString(),
       isGross: json['is_gross'] ?? json['isGross'],
       vatRate: json['vat_rate']?.toString() ?? json['vatRate']?.toString(),
-      receiptFilename: json['receipt_filename'] ?? json['receiptFilename'],
+      receiptFilename: json['receipt_filename']?.toString() ?? json['receiptFilename']?.toString(),
     );
   }
 }
@@ -81,6 +89,33 @@ class _CashScreenState extends State<CashScreen> {
   @override
   void initState() {
     super.initState();
+    _refreshEntries();
+  }
+
+  Future<void> _refreshEntries() async {
+    final rows = await ApiService.fetchCashEntries(
+      clientId: widget.user.id,
+      month: widget.month + 1,
+      year: widget.year,
+    );
+    if (!mounted || rows.isEmpty) return;
+    final dbEntries = rows.map(CashEntry.fromJson).toList();
+    final localOnly = _entries.where((e) => e.id == null).toList();
+    setState(() {
+      _entries
+        ..clear()
+        ..addAll(localOnly)
+        ..addAll(dbEntries);
+    });
+  }
+
+  Future<void> _deleteEntry(CashEntry entry) async {
+    setState(() {
+      _entries.remove(entry);
+    });
+    if (entry.id != null && entry.id!.isNotEmpty) {
+      await ApiService.deleteCashEntry(entry.id!, clientId: widget.user.id);
+    }
   }
 
   Future<void> _openEntryDialog({required bool isIncome}) async {
@@ -106,202 +141,208 @@ class _CashScreenState extends State<CashScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final isDe = Tr.currentLang == 'de';
-    final monthLabel = isDe ? _monthsDe[widget.month] : _monthsEn[widget.month];
+    return ValueListenableBuilder<String>(
+      valueListenable: Tr.languageNotifier,
+      builder: (context, lang, _) {
+        final isDe = lang == 'de';
+        final monthLabel = isDe ? _monthsDe[widget.month] : _monthsEn[widget.month];
 
-    final incomeEntries = _entries.where((e) => e.isIncome).toList();
-    final expenseEntries = _entries.where((e) => !e.isIncome).toList();
+        final incomeEntries = _entries.where((e) => e.isIncome).toList();
+        final expenseEntries = _entries.where((e) => !e.isIncome).toList();
 
-    final filteredEntries = _filter == 'income'
-        ? incomeEntries
-        : (_filter == 'expense' ? expenseEntries : _entries);
+        final filteredEntries = _filter == 'income'
+            ? incomeEntries
+            : (_filter == 'expense' ? expenseEntries : _entries);
 
-    double totalIncome = 0;
-    double totalExpense = 0;
-    for (var e in _entries) {
-      if (e.isIncome) {
-        totalIncome += e.amount;
-      } else {
-        totalExpense += e.amount;
-      }
-    }
-    const double openingBalance = 500.00;
-    final double closingBalance = openingBalance + totalIncome - totalExpense;
+        double totalIncome = 0;
+        double totalExpense = 0;
+        for (var e in _entries) {
+          if (e.isIncome) {
+            totalIncome += e.amount;
+          } else {
+            totalExpense += e.amount;
+          }
+        }
+        const double openingBalance = 500.00;
+        final double closingBalance = openingBalance + totalIncome - totalExpense;
 
-    return Scaffold(
-      backgroundColor: AppColors.background,
-      body: SafeArea(
-        child: Column(
-          children: [
-            // Compact Header
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-              decoration: BoxDecoration(
-                color: AppColors.surface,
-                border: const Border(bottom: BorderSide(color: AppColors.borderLight)),
-              ),
-              child: Row(
-                children: [
-                  GestureDetector(
-                    onTap: () => Navigator.pop(context),
-                    child: Container(
-                      width: 36,
-                      height: 36,
-                      decoration: BoxDecoration(
-                        color: AppColors.background,
-                        borderRadius: BorderRadius.circular(10),
-                        border: Border.all(color: AppColors.border),
-                      ),
-                      child: const Icon(Icons.arrow_back_rounded, color: AppColors.textPrimary, size: 18),
-                    ),
+        return Scaffold(
+          backgroundColor: AppColors.background,
+          body: SafeArea(
+            child: Column(
+              children: [
+                // Compact Header
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                  decoration: BoxDecoration(
+                    color: AppColors.surface,
+                    border: const Border(bottom: BorderSide(color: AppColors.borderLight)),
                   ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          isDe ? 'Kassenbuch' : 'Cash Book',
-                          style: const TextStyle(
-                            color: AppColors.textPrimary,
-                            fontSize: 16,
-                            fontWeight: FontWeight.w900,
-                          ),
-                        ),
-                        Text(
-                          '$monthLabel ${widget.year}',
-                          style: const TextStyle(
-                            color: AppColors.textSecondary,
-                            fontSize: 11,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            // Content
-            Expanded(
-              child: ListView(
-                physics: const BouncingScrollPhysics(),
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                children: [
-                  // Compact Summary Card
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                    decoration: BoxDecoration(
-                      color: AppColors.surface,
-                      borderRadius: BorderRadius.circular(12),
-                      border: Border.all(color: AppColors.border),
-                    ),
-                    child: Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceAround,
-                      children: [
-                        _summaryItem(
-                          label: isDe ? 'Anfang' : 'Opening',
-                          value: '${openingBalance.toStringAsFixed(2)} €',
-                          color: AppColors.textPrimary,
-                        ),
-                        Container(width: 1, height: 20, color: AppColors.border),
-                        _summaryItem(
-                          label: isDe ? 'Einnahmen' : 'Income',
-                          value: '+${totalIncome.toStringAsFixed(2)} €',
-                          color: const Color(0xFF10B981),
-                        ),
-                        Container(width: 1, height: 20, color: AppColors.border),
-                        _summaryItem(
-                          label: isDe ? 'Ausgaben' : 'Expense',
-                          value: '-${totalExpense.toStringAsFixed(2)} €',
-                          color: const Color(0xFFEF4444),
-                        ),
-                        Container(width: 1, height: 20, color: AppColors.border),
-                        _summaryItem(
-                          label: isDe ? 'Bestand' : 'Balance',
-                          value: '${closingBalance.toStringAsFixed(2)} €',
-                          color: AppColors.primary,
-                        ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(height: 10),
-                  // Compact Action Buttons
-                  Row(
+                  child: Row(
                     children: [
-                      Expanded(
-                        child: ElevatedButton.icon(
-                          onPressed: () => _openEntryDialog(isIncome: true),
-                          style: ElevatedButton.styleFrom(
-                            backgroundColor: AppColors.emeraldBox,
-                            foregroundColor: AppColors.emeraldIcon,
-                            elevation: 0,
-                            padding: const EdgeInsets.symmetric(vertical: 8),
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(10),
-                              side: BorderSide(color: AppColors.emeraldIcon.withOpacity(0.3)),
-                            ),
+                      GestureDetector(
+                        onTap: () => Navigator.pop(context),
+                        child: Container(
+                          width: 36,
+                          height: 36,
+                          decoration: BoxDecoration(
+                            color: AppColors.background,
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(color: AppColors.border),
                           ),
-                          icon: const Icon(Icons.add_circle_rounded, size: 15),
-                          label: Text(
-                            isDe ? 'Einnahme' : 'Income',
-                            style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 12),
-                          ),
+                          child: const Icon(Icons.arrow_back_rounded, color: AppColors.textPrimary, size: 18),
                         ),
                       ),
-                      const SizedBox(width: 8),
+                      const SizedBox(width: 10),
                       Expanded(
-                        child: ElevatedButton.icon(
-                          onPressed: () => _openEntryDialog(isIncome: false),
-                          style: ElevatedButton.styleFrom(
-                            backgroundColor: AppColors.redBox,
-                            foregroundColor: AppColors.error,
-                            elevation: 0,
-                            padding: const EdgeInsets.symmetric(vertical: 8),
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(10),
-                              side: BorderSide(color: AppColors.error.withOpacity(0.3)),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              isDe ? 'Kassenbuch' : 'Cash Book',
+                              style: const TextStyle(
+                                color: AppColors.textPrimary,
+                                fontSize: 16,
+                                fontWeight: FontWeight.w900,
+                              ),
                             ),
-                          ),
-                          icon: const Icon(Icons.remove_circle_rounded, size: 15),
-                          label: Text(
-                            isDe ? 'Ausgabe' : 'Expense',
-                            style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 12),
-                          ),
+                            Text(
+                              '$monthLabel ${widget.year}',
+                              style: const TextStyle(
+                                color: AppColors.textSecondary,
+                                fontSize: 11,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ],
                         ),
                       ),
                     ],
                   ),
-                  const SizedBox(height: 10),
-                  // Compact Filter Tabs
-                  Row(
-                    children: [
-                      _filterTab('all', isDe ? 'Alle (${_entries.length})' : 'All (${_entries.length})'),
-                      const SizedBox(width: 6),
-                      _filterTab('income', isDe ? 'Einnahmen (${incomeEntries.length})' : 'Income (${incomeEntries.length})'),
-                      const SizedBox(width: 6),
-                      _filterTab('expense', isDe ? 'Ausgaben (${expenseEntries.length})' : 'Expenses (${expenseEntries.length})'),
-                    ],
+                ),
+                // Content
+                Expanded(
+                  child: RefreshIndicator(
+                    onRefresh: _refreshEntries,
+                    child: ListView(
+                      physics: const AlwaysScrollableScrollPhysics(
+                        parent: BouncingScrollPhysics(),
+                      ),
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                      children: [
+                        // Compact Summary Card
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                          decoration: BoxDecoration(
+                            color: AppColors.surface,
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(color: AppColors.border),
+                          ),
+                          child: Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceAround,
+                            children: [
+                              _summaryItem(
+                                label: isDe ? 'Anfang' : 'Opening',
+                                value: '${openingBalance.toStringAsFixed(2)} €',
+                                color: AppColors.textPrimary,
+                              ),
+                              Container(width: 1, height: 20, color: AppColors.border),
+                              _summaryItem(
+                                label: isDe ? 'Einnahmen' : 'Income',
+                                value: '+${totalIncome.toStringAsFixed(2)} €',
+                                color: const Color(0xFF10B981),
+                              ),
+                              Container(width: 1, height: 20, color: AppColors.border),
+                              _summaryItem(
+                                label: isDe ? 'Ausgaben' : 'Expense',
+                                value: '-${totalExpense.toStringAsFixed(2)} €',
+                                color: const Color(0xFFEF4444),
+                              ),
+                              Container(width: 1, height: 20, color: AppColors.border),
+                              _summaryItem(
+                                label: isDe ? 'Bestand' : 'Balance',
+                                value: '${closingBalance.toStringAsFixed(2)} €',
+                                color: AppColors.primary,
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(height: 10),
+                        // Compact Action Buttons
+                        Row(
+                          children: [
+                            Expanded(
+                              child: ElevatedButton.icon(
+                                onPressed: () => _openEntryDialog(isIncome: true),
+                                style: ElevatedButton.styleFrom(
+                                  backgroundColor: AppColors.emeraldBox,
+                                  foregroundColor: AppColors.emeraldIcon,
+                                  elevation: 0,
+                                  padding: const EdgeInsets.symmetric(vertical: 8),
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(10),
+                                    side: BorderSide(color: AppColors.emeraldIcon.withOpacity(0.3)),
+                                  ),
+                                ),
+                                icon: const Icon(Icons.add_circle_rounded, size: 15),
+                                label: Text(
+                                  isDe ? 'Einnahme' : 'Income',
+                                  style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 12),
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: ElevatedButton.icon(
+                                onPressed: () => _openEntryDialog(isIncome: false),
+                                style: ElevatedButton.styleFrom(
+                                  backgroundColor: AppColors.redBox,
+                                  foregroundColor: AppColors.error,
+                                  elevation: 0,
+                                  padding: const EdgeInsets.symmetric(vertical: 8),
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(10),
+                                    side: BorderSide(color: AppColors.error.withOpacity(0.3)),
+                                  ),
+                                ),
+                                icon: const Icon(Icons.remove_circle_rounded, size: 15),
+                                label: Text(
+                                  isDe ? 'Ausgabe' : 'Expense',
+                                  style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 12),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 10),
+                        // Compact Filter Tabs
+                        Row(
+                          children: [
+                            _filterTab('all', isDe ? 'Alle (${_entries.length})' : 'All (${_entries.length})'),
+                            const SizedBox(width: 6),
+                            _filterTab('income', isDe ? 'Einnahmen (${incomeEntries.length})' : 'Income (${incomeEntries.length})'),
+                            const SizedBox(width: 6),
+                            _filterTab('expense', isDe ? 'Ausgaben (${expenseEntries.length})' : 'Expenses (${expenseEntries.length})'),
+                          ],
+                        ),
+                        const SizedBox(height: 10),
+                        // Compact Ledger Table
+                        _CashLedgerTable(
+                          entries: filteredEntries,
+                          isDe: isDe,
+                          monthLabel: monthLabel,
+                          year: widget.year,
+                          onDelete: _deleteEntry,
+                        ),
+                      ],
+                    ),
                   ),
-                  const SizedBox(height: 10),
-                  // Compact Ledger Table
-                  _CashLedgerTable(
-                    entries: filteredEntries,
-                    isDe: isDe,
-                    monthLabel: monthLabel,
-                    year: widget.year,
-                    onDelete: (e) {
-                      setState(() {
-                        _entries.remove(e);
-                      });
-                    },
-                  ),
-                ],
-              ),
+                ),
+              ],
             ),
-          ],
-        ),
-      ),
+          ),
+        );
+      },
     );
   }
 
