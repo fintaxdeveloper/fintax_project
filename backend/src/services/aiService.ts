@@ -83,7 +83,7 @@ export const aiService = {
       // Handles Volksbank, Sparkasse, VR-Bank, Commerzbank statements
       const parsedBankStatement = this.parseGermanBankStatement(extractedText, filename, clientId, bankOcrPages);
       if (parsedBankStatement) {
-        if (AI_PROVIDER === 'ollama' && parsedBankStatement.bookings?.length) {
+        if (isAiEnabled() && AI_PROVIDER === 'ollama' && parsedBankStatement.bookings?.length) {
           await this.enrichUnknownBankLinesWithOllama(parsedBankStatement.bookings, clientId);
         }
         console.log(
@@ -382,7 +382,7 @@ Return strictly JSON, no markdown:
 
     const runVision = async (imageB64: string): Promise<any[]> => {
       // Local Ollama vision first
-      if (AI_PROVIDER === 'ollama') {
+      if (isAiEnabled() && AI_PROVIDER === 'ollama') {
         try {
           const json = await ollamaClient.generateJson<any>({ prompt: multiPrompt, images: [imageB64] });
           if (json && Array.isArray(json.bills)) return json.bills;
@@ -558,7 +558,7 @@ Return strictly JSON, no markdown:
 
     console.log(
       `[Multi-Bill AI] Detected ${results.length} separate bills: ` +
-        results.map((r) => `${r.supplier_name} (${r.invoice_date}, ${r.total_amount} ${r.currency})`).join(' | ')
+      results.map((r) => `${r.supplier_name} (${r.invoice_date}, ${r.total_amount} ${r.currency})`).join(' | ')
     );
     return results;
   },
@@ -796,8 +796,8 @@ Return strictly JSON, no markdown:
     const rawItems: any[] = Array.isArray(parsed.line_items)
       ? parsed.line_items
       : Array.isArray(parsed.line_items_summary)
-      ? parsed.line_items_summary
-      : [];
+        ? parsed.line_items_summary
+        : [];
 
     if (typeof parsed.line_items_summary === 'string') {
       const s = parsed.line_items_summary.trim();
@@ -1116,7 +1116,7 @@ Return strictly JSON, no markdown:
     } else if (mimeType.includes('text') || filePath.endsWith('.txt')) {
       try {
         extractedText = fs.readFileSync(filePath, 'utf8');
-      } catch {}
+      } catch { }
     }
 
     let base64Data = '';
@@ -2043,8 +2043,8 @@ Return ONLY valid JSON: { "results": [ { "id": 0, "category": "...", "confidence
       const mainAmount = hasAtmFee
         ? atmCashAmt
         : hasInstantFee
-        ? Math.round((tx.amount - 0.80) * 100) / 100
-        : tx.amount;
+          ? Math.round((tx.amount - 0.80) * 100) / 100
+          : tx.amount;
 
       // ONE PLACE FOR RULES: every account decision is made by ruleEngine.decideAccount()
       const txIndex = txs.indexOf(tx);
@@ -2074,8 +2074,8 @@ Return ONLY valid JSON: { "results": [ { "id": 0, "category": "...", "confidence
         decision.reviewKind === 'STAMMKAPITAL'
           ? { type: 'STAMMKAPITAL_UNCLEAR' as const, question: decision.question || '' }
           : decision.reviewKind === 'MISSING_BELEG_INCOMING'
-          ? { type: 'MISSING_BELEG_INCOMING' as const, question: decision.question || '' }
-          : undefined;
+            ? { type: 'MISSING_BELEG_INCOMING' as const, question: decision.question || '' }
+            : undefined;
       if (decision.account === '1360' && /kontostand/i.test(counterparty)) {
         counterparty = tx.type;
       }
@@ -2178,13 +2178,13 @@ Return ONLY valid JSON: { "results": [ { "id": 0, "category": "...", "confidence
     const bankReconciliation =
       spkPageRecs.length > 0 || (openingBalance !== undefined && closingBalance !== undefined)
         ? {
-            openingBalance,
-            closingBalance,
-            calculatedClosing: calcClosing,
-            diff: bankDiff,
-            balanced: Math.abs(bankDiff) <= 0.01,
-            pages: spkPageRecs,
-          }
+          openingBalance,
+          closingBalance,
+          calculatedClosing: calcClosing,
+          diff: bankDiff,
+          balanced: Math.abs(bankDiff) <= 0.01,
+          pages: spkPageRecs,
+        }
         : undefined;
 
 

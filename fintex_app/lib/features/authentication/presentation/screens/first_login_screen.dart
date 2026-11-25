@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../../../../core/l10n/translations.dart';
 import '../../../../core/theme/app_colors.dart';
 import '../../../../core/widgets/app_snackbar.dart';
 import '../../../../core/widgets/primary_action_button.dart';
@@ -40,19 +41,19 @@ class _FirstLoginScreenState extends State<FirstLoginScreen> {
 
   Future<void> _submit() async {
     if (!_acceptedPrivacy) {
-      setState(() => _error = 'Bitte Datenschutzerklärung bestätigen.');
+      setState(() => _error = Tr.get('errAcceptPrivacy'));
       return;
     }
     if (_currentPwController.text.trim().isEmpty) {
-      setState(() => _error = 'Bitte aktuelles Passwort eingeben.');
+      setState(() => _error = Tr.get('errEnterCurrentPw'));
       return;
     }
     if (_newPwController.text.length < 6) {
-      setState(() => _error = 'Das Passwort muss mindestens 6 Zeichen lang sein.');
+      setState(() => _error = Tr.get('errPwMin6'));
       return;
     }
     if (_newPwController.text != _confirmPwController.text) {
-      setState(() => _error = 'Die Passwörter stimmen nicht überein.');
+      setState(() => _error = Tr.get('errPwMismatch'));
       return;
     }
 
@@ -71,7 +72,7 @@ class _FirstLoginScreenState extends State<FirstLoginScreen> {
     if (pwRes['success'] != true) {
       setState(() {
         _submitting = false;
-        _error = pwRes['error'] ?? 'Passwort konnte nicht geändert werden.';
+        _error = pwRes['error'] ?? Tr.get('errPwChangeFailed');
       });
       return;
     }
@@ -81,11 +82,11 @@ class _FirstLoginScreenState extends State<FirstLoginScreen> {
     setState(() => _submitting = false);
 
     if (privacyRes['success'] != true) {
-      setState(() => _error = privacyRes['error'] ?? 'Datenschutzbestätigung fehlgeschlagen.');
+      setState(() => _error = privacyRes['error'] ?? Tr.get('errPrivacyFailed'));
       return;
     }
 
-    AppSnackbar.success(context, 'Passwort erfolgreich geändert!');
+    AppSnackbar.success(context, Tr.get('pwChangedSuccess'));
     Navigator.pushReplacement(
       context,
       MaterialPageRoute(builder: (_) => MainShell(user: widget.user)),
@@ -102,65 +103,70 @@ class _FirstLoginScreenState extends State<FirstLoginScreen> {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: AppColors.background,
-      appBar: AppBar(title: const Text('Erstanmeldung & Datenschutz')),
-      body: SingleChildScrollView(
-        padding: const EdgeInsets.all(20),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            const PrivacyNoticeCard(),
-            const SizedBox(height: 24),
-
-            if (_error != null) ...[
-              AuthErrorBanner(message: _error!, bordered: true),
-              const SizedBox(height: 16),
-            ],
-
-            if (widget.initialPassword == null || widget.initialPassword!.isEmpty) ...[
-              LabeledPasswordField(
-                label: 'Aktuelles Passwort',
-                hintText: 'Ihr bisheriges Passwort',
-                controller: _currentPwController,
-                obscured: _obscureCurrent,
-                onToggleVisibility: () => setState(() => _obscureCurrent = !_obscureCurrent),
-              ),
-              const SizedBox(height: 16),
-            ],
-
-            LabeledPasswordField(
-              label: 'Neues Passwort',
-              hintText: 'Mindestens 6 Zeichen',
-              controller: _newPwController,
-              obscured: _obscure1,
-              onToggleVisibility: () => setState(() => _obscure1 = !_obscure1),
+    return ValueListenableBuilder<String>(
+      valueListenable: Tr.languageNotifier,
+      builder: (context, _, _) {
+        return Scaffold(
+          backgroundColor: AppColors.background,
+          appBar: AppBar(title: Text(Tr.get('firstLoginTitle'))),
+          body: SingleChildScrollView(
+            padding: const EdgeInsets.all(20),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                const PrivacyNoticeCard(),
+                const SizedBox(height: 24),
+                if (_error != null) ...[
+                  AuthErrorBanner(message: _error!, bordered: true),
+                  const SizedBox(height: 16),
+                ],
+                if (widget.initialPassword == null ||
+                    widget.initialPassword!.isEmpty) ...[
+                  LabeledPasswordField(
+                    label: Tr.get('currentPassword'),
+                    hintText: Tr.get('currentPasswordHint'),
+                    controller: _currentPwController,
+                    obscured: _obscureCurrent,
+                    onToggleVisibility: () =>
+                        setState(() => _obscureCurrent = !_obscureCurrent),
+                  ),
+                  const SizedBox(height: 16),
+                ],
+                LabeledPasswordField(
+                  label: Tr.get('newPassword'),
+                  hintText: Tr.get('newPasswordHint'),
+                  controller: _newPwController,
+                  obscured: _obscure1,
+                  onToggleVisibility: () =>
+                      setState(() => _obscure1 = !_obscure1),
+                ),
+                const SizedBox(height: 16),
+                LabeledPasswordField(
+                  label: Tr.get('confirmPassword'),
+                  hintText: Tr.get('confirmPasswordHint'),
+                  controller: _confirmPwController,
+                  obscured: _obscure2,
+                  onToggleVisibility: () =>
+                      setState(() => _obscure2 = !_obscure2),
+                ),
+                const SizedBox(height: 20),
+                PrivacyConsentTile(
+                  accepted: _acceptedPrivacy,
+                  onChanged: (val) => setState(() => _acceptedPrivacy = val),
+                ),
+                const SizedBox(height: 28),
+                PrimaryActionButton(
+                  label: _submitting
+                      ? Tr.get('saving')
+                      : Tr.get('saveAndContinue'),
+                  onPressed: _submitting ? () {} : _submit,
+                  backgroundColor: AppColors.success,
+                ),
+              ],
             ),
-            const SizedBox(height: 16),
-
-            LabeledPasswordField(
-              label: 'Passwort bestätigen',
-              hintText: 'Passwort wiederholen',
-              controller: _confirmPwController,
-              obscured: _obscure2,
-              onToggleVisibility: () => setState(() => _obscure2 = !_obscure2),
-            ),
-            const SizedBox(height: 20),
-
-            PrivacyConsentTile(
-              accepted: _acceptedPrivacy,
-              onChanged: (val) => setState(() => _acceptedPrivacy = val),
-            ),
-            const SizedBox(height: 28),
-
-            PrimaryActionButton(
-              label: _submitting ? 'Wird gespeichert...' : 'Speichern & Fortfahren',
-              onPressed: _submitting ? () {} : _submit,
-              backgroundColor: AppColors.success,
-            ),
-          ],
-        ),
-      ),
+          ),
+        );
+      },
     );
   }
 }

@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../../../../core/l10n/translations.dart';
 import '../../../../core/theme/app_colors.dart';
 import '../../../../core/widgets/status_badge.dart';
 import '../../../../models/todo_task.dart';
@@ -43,26 +44,41 @@ class EmployeeDetailsSheet extends StatelessWidget {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(employee.name, style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 17, color: AppColors.textPrimary)),
+                    Text(
+                      employee.name,
+                      style: const TextStyle(
+                        fontWeight: FontWeight.w800,
+                        fontSize: 17,
+                        color: AppColors.textPrimary,
+                      ),
+                    ),
                     const SizedBox(height: 2),
-                    Text('${employee.position} • ${employee.employeeId}', style: const TextStyle(color: AppColors.textSecondary, fontSize: 13)),
+                    Text(
+                      '${employee.position} • ${employee.employeeId}',
+                      style: const TextStyle(
+                        color: AppColors.textSecondary,
+                        fontSize: 13,
+                      ),
+                    ),
                   ],
                 ),
               ),
-              StatusBadge(
-                label: employee.isActive ? 'Aktiv' : 'Inaktiv',
-                color: employee.isActive ? AppColors.success : AppColors.textTertiary,
-                backgroundColor: employee.isActive ? AppColors.successLight : AppColors.borderLight,
-              ),
+              employee.isActive ? StatusBadge.active() : StatusBadge.inactive(),
             ],
           ),
           const SizedBox(height: 20),
           const Divider(),
           const SizedBox(height: 12),
-          _InfoRow(label: 'E-Mail', value: employee.email ?? '—'),
-          _InfoRow(label: 'Eintrittsdatum', value: employee.startDate),
-          const _InfoRow(label: 'Lohnsteuerabzug', value: 'Klasse 1 (Elektronisch via ELStAM)'),
-          const _InfoRow(label: 'Krankenkasse', value: 'Techniker Krankenkasse (TK)'),
+          _InfoRow(label: Tr.get('email'), value: employee.email ?? '—'),
+          _InfoRow(label: Tr.get('startDate'), value: employee.startDate),
+          _InfoRow(
+            label: Tr.get('taxClassLabel'),
+            value: Tr.get('taxClassVal'),
+          ),
+          _InfoRow(
+            label: Tr.get('healthInsurance'),
+            value: 'Techniker Krankenkasse (TK)',
+          ),
           const SizedBox(height: 20),
           Row(
             children: [
@@ -70,7 +86,7 @@ class EmployeeDetailsSheet extends StatelessWidget {
                 child: OutlinedButton.icon(
                   onPressed: onSickNote,
                   icon: const Icon(Icons.sick_rounded, size: 18),
-                  label: const Text('Krankmeldung'),
+                  label: Text(Tr.get('sickNote')),
                 ),
               ),
               const SizedBox(width: 10),
@@ -78,7 +94,7 @@ class EmployeeDetailsSheet extends StatelessWidget {
                 child: ElevatedButton.icon(
                   onPressed: onTimesheet,
                   icon: const Icon(Icons.upload_file_rounded, size: 18),
-                  label: const Text('Stundenzettel'),
+                  label: Text(Tr.get('timesheet')),
                 ),
               ),
             ],
@@ -102,8 +118,21 @@ class _InfoRow extends StatelessWidget {
       child: Row(
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
-          Text(label, style: const TextStyle(color: AppColors.textSecondary, fontSize: 13)),
-          Text(value, style: const TextStyle(color: AppColors.textPrimary, fontWeight: FontWeight.w600, fontSize: 13)),
+          Text(
+            label,
+            style: const TextStyle(color: AppColors.textSecondary, fontSize: 13),
+          ),
+          Flexible(
+            child: Text(
+              value,
+              textAlign: TextAlign.end,
+              style: const TextStyle(
+                color: AppColors.textPrimary,
+                fontWeight: FontWeight.w600,
+                fontSize: 13,
+              ),
+            ),
+          ),
         ],
       ),
     );

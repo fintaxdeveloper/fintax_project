@@ -1,5 +1,6 @@
 import 'dart:math';
 import 'package:flutter/material.dart';
+import '../../../../core/l10n/translations.dart';
 import '../../../../core/theme/app_colors.dart';
 import '../../../../core/widgets/app_snackbar.dart';
 import '../../../../core/widgets/section_title.dart';
@@ -23,20 +24,24 @@ class _WhatsAppImportScreenState extends State<WhatsAppImportScreen> {
   bool _uploading = false;
   int _selectedFileIndex = 0;
 
-  final List<Map<String, dynamic>> _simulatedWhatsAppFiles = [
+  List<Map<String, dynamic>> _whatsappFiles(bool isDe) => [
     {
       'title': 'Rechnung_Hotel_Muenchen_120.pdf',
-      'sender': 'WhatsApp Chat: Reisekosten 2026',
+      'sender': isDe
+          ? 'WhatsApp Chat: Reisekosten 2026'
+          : 'WhatsApp Chat: Travel Expenses 2026',
       'size': '412 KB',
-      'date': 'Heute, 14:15 Uhr',
+      'date': '${Tr.get('today')}, 14:15',
       'icon': Icons.picture_as_pdf_rounded,
       'color': Colors.red,
     },
     {
       'title': 'Foto_Tankquittung_Aral.jpg',
-      'sender': 'WhatsApp Chat: Buchhaltung Belege',
+      'sender': isDe
+          ? 'WhatsApp Chat: Buchhaltung Belege'
+          : 'WhatsApp Chat: Accounting Receipts',
       'size': '1.8 MB',
-      'date': 'Gestern, 18:30 Uhr',
+      'date': '${Tr.get('yesterday')}, 18:30',
       'icon': Icons.image_rounded,
       'color': Colors.blue,
     },
@@ -44,7 +49,7 @@ class _WhatsAppImportScreenState extends State<WhatsAppImportScreen> {
       'title': 'Kontoauszug_EmiratesNBD_Dubai.pdf',
       'sender': 'WhatsApp Chat: UAE Subsidiary',
       'size': '850 KB',
-      'date': '24. Okt, 09:12 Uhr',
+      'date': '24 Oct, 09:12',
       'icon': Icons.account_balance_rounded,
       'color': Colors.amber,
     },
@@ -53,7 +58,8 @@ class _WhatsAppImportScreenState extends State<WhatsAppImportScreen> {
   Future<void> _importFile() async {
     setState(() => _uploading = true);
 
-    final selected = _simulatedWhatsAppFiles[_selectedFileIndex];
+    final files = _whatsappFiles(Tr.currentLang == 'de');
+    final selected = files[_selectedFileIndex];
     final dummyBytes = List<int>.generate(2048, (i) => Random().nextInt(256));
 
     final res = await ApiService.uploadSimulatedDocument(
@@ -67,61 +73,66 @@ class _WhatsAppImportScreenState extends State<WhatsAppImportScreen> {
     if (!mounted) return;
 
     if (res['success'] == true) {
-      AppSnackbar.success(context, '✓ "${selected['title']}" via WhatsApp erfolgreich importiert!');
+      AppSnackbar.success(
+        context,
+        '✓ "${selected['title']}" ${Tr.get('whatsappImportSuccess')}',
+      );
       Navigator.pop(context, true);
     } else {
-      AppSnackbar.error(context, res['error']?.toString() ?? 'Upload fehlgeschlagen');
+      AppSnackbar.error(
+        context,
+        res['error']?.toString() ?? Tr.get('uploadFailed'),
+      );
     }
   }
 
-
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: AppColors.background,
-      appBar: AppBar(
-        title: const Text('WhatsApp Beleg-Import'),
-      ),
-      body: SingleChildScrollView(
-        padding: const EdgeInsets.all(20),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            const WhatsAppInfoBanner(),
-            const SizedBox(height: 24),
-
-            const SectionTitle('Gefundene WhatsApp-Anhänge'),
-            const SizedBox(height: 10),
-
-            ...List.generate(_simulatedWhatsAppFiles.length, (index) {
-              final file = _simulatedWhatsAppFiles[index];
-              return WhatsAppFileTile(
-                title: file['title'],
-                details: '${file['sender']} • ${file['size']} • ${file['date']}',
-                icon: file['icon'],
-                color: file['color'] as Color,
-                isSelected: _selectedFileIndex == index,
-                onTap: () => setState(() => _selectedFileIndex = index),
-              );
-            }),
-            const SizedBox(height: 20),
-
-            const SectionTitle('Zielordner in FinTax wählen'),
-            const SizedBox(height: 8),
-
-            TargetFolderDropdown(
-              value: _selectedSection,
-              onChanged: (val) => setState(() => _selectedSection = val),
+    return ValueListenableBuilder<String>(
+      valueListenable: Tr.languageNotifier,
+      builder: (context, lang, _) {
+        final files = _whatsappFiles(lang == 'de');
+        return Scaffold(
+          backgroundColor: AppColors.background,
+          appBar: AppBar(title: Text(Tr.get('whatsappImportTitle'))),
+          body: SingleChildScrollView(
+            padding: const EdgeInsets.all(20),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                const WhatsAppInfoBanner(),
+                const SizedBox(height: 24),
+                SectionTitle(Tr.get('whatsappFoundAttachments')),
+                const SizedBox(height: 10),
+                ...List.generate(files.length, (index) {
+                  final file = files[index];
+                  return WhatsAppFileTile(
+                    title: file['title'],
+                    details:
+                        '${file['sender']} • ${file['size']} • ${file['date']}',
+                    icon: file['icon'],
+                    color: file['color'] as Color,
+                    isSelected: _selectedFileIndex == index,
+                    onTap: () => setState(() => _selectedFileIndex = index),
+                  );
+                }),
+                const SizedBox(height: 20),
+                SectionTitle(Tr.get('whatsappChooseFolder')),
+                const SizedBox(height: 8),
+                TargetFolderDropdown(
+                  value: _selectedSection,
+                  onChanged: (val) => setState(() => _selectedSection = val),
+                ),
+                const SizedBox(height: 32),
+                WhatsAppImportButton(
+                  isLoading: _uploading,
+                  onPressed: _importFile,
+                ),
+              ],
             ),
-            const SizedBox(height: 32),
-
-            WhatsAppImportButton(
-              isLoading: _uploading,
-              onPressed: _importFile,
-            ),
-          ],
-        ),
-      ),
+          ),
+        );
+      },
     );
   }
 }

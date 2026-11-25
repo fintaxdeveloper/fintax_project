@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../../../../core/l10n/translations.dart';
 import '../../../../core/theme/app_colors.dart';
 
 /// Checkbox row for accepting the privacy policy. Tapping the text toggles too.
@@ -30,9 +31,9 @@ class PrivacyConsentTile extends StatelessWidget {
           Expanded(
             child: GestureDetector(
               onTap: () => onChanged(!accepted),
-              child: const Text(
-                'Ich bestätige die Kenntnisnahme der Datenschutzerklärung von FinTax Consulting.',
-                style: TextStyle(color: AppColors.textPrimary, fontSize: 13),
+              child: Text(
+                Tr.get('privacyConsentText'),
+                style: const TextStyle(color: AppColors.textPrimary, fontSize: 13),
               ),
             ),
           ),

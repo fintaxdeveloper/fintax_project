@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../../../../core/l10n/translations.dart';
 import '../../../../core/theme/app_colors.dart';
 import '../../../../core/widgets/empty_state.dart';
 import '../../../../models/document_item.dart';
@@ -32,7 +33,7 @@ class SectionDetailScreen extends StatefulWidget {
 class _SectionDetailScreenState extends State<SectionDetailScreen> {
   List<DocumentItem> _documents = [];
   bool _loading = true;
-  String _selectedMonth = '10_Oktober 2026';
+  String _selectedMonth = '10_2026';
 
   @override
   void initState() {
@@ -54,7 +55,10 @@ class _SectionDetailScreenState extends State<SectionDetailScreen> {
     final res = await Navigator.push(
       context,
       MaterialPageRoute(
-        builder: (_) => CameraScanScreen(user: widget.user, initialCategory: widget.categoryKey),
+        builder: (_) => CameraScanScreen(
+          user: widget.user,
+          initialCategory: widget.categoryKey,
+        ),
       ),
     );
     if (res == true) _loadDocs();
@@ -62,66 +66,80 @@ class _SectionDetailScreenState extends State<SectionDetailScreen> {
 
   Widget _buildDocumentList() {
     if (_loading) {
-      return const Center(child: Padding(padding: EdgeInsets.all(40), child: CircularProgressIndicator(color: AppColors.primary)));
+      return const Center(
+        child: Padding(
+          padding: EdgeInsets.all(40),
+          child: CircularProgressIndicator(color: AppColors.primary),
+        ),
+      );
     }
     if (_documents.isEmpty) {
       return EmptyState(
         icon: Icons.folder_open_rounded,
-        title: 'Noch keine Belege in diesem Ordner',
-        subtitle: 'Tippen Sie unten auf "Beleg scannen", um Dokumente einzureichen.',
+        title: Tr.get('noDocsInFolder'),
+        subtitle: Tr.get('noDocsInFolderSub'),
       );
     }
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: _documents
-          .map((doc) => DocumentListTile(document: doc, themeColor: widget.themeColor))
+          .map(
+            (doc) =>
+                DocumentListTile(document: doc, themeColor: widget.themeColor),
+          )
           .toList(),
     );
   }
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: AppColors.background,
-      appBar: AppBar(
-        title: Text(widget.title),
-        actions: [
-          IconButton(
-            icon: const Icon(Icons.refresh_rounded),
-            onPressed: _loadDocs,
+    return ValueListenableBuilder<String>(
+      valueListenable: Tr.languageNotifier,
+      builder: (context, _, _) {
+        return Scaffold(
+          backgroundColor: AppColors.background,
+          appBar: AppBar(
+            title: Text(widget.title),
+            actions: [
+              IconButton(
+                icon: const Icon(Icons.refresh_rounded),
+                onPressed: _loadDocs,
+              ),
+            ],
           ),
-        ],
-      ),
-      body: SingleChildScrollView(
-        padding: const EdgeInsets.all(20),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            SectionInfoCard(
-              title: widget.title,
-              subtitle: widget.subtitle,
-              themeColor: widget.themeColor,
-              documentCount: _documents.length,
+          body: SingleChildScrollView(
+            padding: const EdgeInsets.all(20),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                SectionInfoCard(
+                  title: widget.title,
+                  subtitle: widget.subtitle,
+                  themeColor: widget.themeColor,
+                  documentCount: _documents.length,
+                ),
+                const SizedBox(height: 20),
+                PeriodSelector(
+                  value: _selectedMonth,
+                  onChanged: (val) => setState(() => _selectedMonth = val),
+                ),
+                const SizedBox(height: 16),
+                _buildDocumentList(),
+              ],
             ),
-            const SizedBox(height: 20),
-
-            PeriodSelector(
-              value: _selectedMonth,
-              onChanged: (val) => setState(() => _selectedMonth = val),
+          ),
+          floatingActionButton: FloatingActionButton.extended(
+            backgroundColor: widget.themeColor,
+            foregroundColor: Colors.white,
+            onPressed: _openScanner,
+            icon: const Icon(Icons.camera_alt_rounded),
+            label: Text(
+              Tr.get('scanReceipt'),
+              style: const TextStyle(fontWeight: FontWeight.w700),
             ),
-            const SizedBox(height: 16),
-
-            _buildDocumentList(),
-          ],
-        ),
-      ),
-      floatingActionButton: FloatingActionButton.extended(
-        backgroundColor: widget.themeColor,
-        foregroundColor: Colors.white,
-        onPressed: _openScanner,
-        icon: const Icon(Icons.camera_alt_rounded),
-        label: const Text('Beleg Scannen', style: TextStyle(fontWeight: FontWeight.w700)),
-      ),
+          ),
+        );
+      },
     );
   }
 }

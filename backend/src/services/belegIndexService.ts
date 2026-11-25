@@ -631,6 +631,29 @@ export function isOwnSellerContract(rawText: string, clientId?: string): boolean
   return /h.{1,2}ndler\s+garantiert|\d\s*jahre?\s+gew.{1,2}hrleistung/i.test(lower);
 }
 
+/**
+ * Independent 3rd read: the CPU OCR text confirms the booked gross amount, either directly ("119,95" / "103.30")
+ * or as net + VAT printed on the receipt (e.g. 418,74 + 79,56 = 498,30).
+ */
+export function amountConfirmedByText(rawText: string, amount: number): boolean {
+  if (!rawText || !(amount > 0)) return false;
+  const vals: number[] = [];
+  const re = /(\d{1,3}(?:[.\s]\d{3})*|\d+)[.,]\s?(\d{2})(?!\d)/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(rawText)) !== null) {
+    const v = parseFloat(`${m[1].replace(/[.\s]/g, '')}.${m[2]}`);
+    if (Number.isFinite(v) && v > 0 && v < 1000000) vals.push(v);
+    if (vals.length > 400) break;
+  }
+  if (vals.some((v) => Math.abs(v - amount) <= 0.01)) return true;
+  for (let i = 0; i < vals.length; i++) {
+    for (let j = i + 1; j < vals.length; j++) {
+      if (Math.abs(vals[i] + vals[j] - amount) <= 0.02) return true;
+    }
+  }
+  return false;
+}
+
 export function isCleanPersonOrCompany(cand: string): boolean {
   if (!cand || cand.length < 3 || cand.length > 48) return false;
   if (/[\uFFFD]|[.]{2,}|[:]{1,}/.test(cand)) return false;
@@ -1338,8 +1361,17 @@ export async function extractStrictReceiptWithOllama(
         passA.grossAmount !== null &&
         passB.grossAmount !== null &&
         Math.abs(Number(passA.grossAmount) - Number(passB.grossAmount)) > 0.02;
-      const dateDiff = passA.date && passB.date && passA.date !== passB.date;
-      const vinDiff = passA.vin && passB.vin && passA.vin.toUpperCase() !== passB.vin.toUpperCase();
+      const normDate = (d: any): string => {
+        const t = String(d || '').trim();
+        let mm = t.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
+        if (mm) return `${mm[1]}-${mm[2].padStart(2, '0')}-${mm[3].padStart(2, '0')}`;
+        mm = t.match(/^(\d{1,2})[.\/-](\d{1,2})[.\/-](\d{2,4})/);
+        if (mm) return `${mm[3].length === 2 ? '20' + mm[3] : mm[3]}-${mm[2].padStart(2, '0')}-${mm[1].padStart(2, '0')}`;
+        return t;
+      };
+      const dateDiff = passA.date && passB.date && normDate(passA.date) !== normDate(passB.date);
+      // A handwritten VIN on a fuel/travel receipt is not part of the booking -> VIN differences never block a receipt
+      const vinDiff = false;
       if (amtDiff || dateDiff || vinDiff) {
         passA.doubleReadMismatch = true;
         passA.needsReview = true;
@@ -1590,11 +1622,15 @@ export const belegIndexService = {
         r.client_id === meta.clientId &&
         (r.source_checksum === fileChecksum || r.source_file.toLowerCase() === meta.filename.toLowerCase())
     );
-    if (!opts?.force && data.indexedFiles[fileKey] && existing.length > 0) {
+    const hasIndexedKey = Boolean(
+      data.indexedFiles[fileKey] ||
+        Object.keys(data.indexedFiles).some((k) => k.toLowerCase() === fileKey.toLowerCase() || (fileChecksum && k.endsWith(`|${fileChecksum}`)))
+    );
+    if (!opts?.force && hasIndexedKey && existing.length > 0) {
       return deduplicateBelegRecords(existing);
     }
 
-    const pages = await ocrService.extractPages(filePath, mimeType, fileChecksum);
+    const pages = await ocrService.extractPages(filePath, mimeType, fileChecksum, opts?.force ? { forceRefresh: true } : undefined);
     if (pages.length === 0) return [];
 
     // Preserve previous record IDs by page list so existing review resolutions (e.g. OPEN_INVOICE:<id>) never break
@@ -1963,7 +1999,13 @@ export const belegIndexService = {
       if (!d.file_path || !fs.existsSync(d.file_path)) continue;
 
       const fileKey = `${d.client_id || clientId}|${fn}|${d.file_checksum || d.size_bytes || 0}`;
-      if (data.indexedFiles[fileKey]) continue;
+      const alreadyIndexed = Boolean(
+        data.indexedFiles[fileKey] ||
+          Object.keys(data.indexedFiles).some(
+            (k) => k.toLowerCase() === fileKey.toLowerCase() || (d.file_checksum && k.startsWith(`${d.client_id || clientId}|`) && k.endsWith(`|${d.file_checksum}`))
+          )
+      );
+      if (alreadyIndexed) continue;
 
       const dateStr = d.extracted_data?.invoice_date || '';
       const ym = dateStr.match(/^(\d{4})-(\d{2})/);
@@ -2008,6 +2050,30 @@ export const belegIndexService = {
       }
       if ((r.type === 'QA24_PURCHASE' || r.type === 'QA24_SALE') && r.partner && !isCleanPersonOrCompany(r.partner)) {
         r.partner = '';
+      }
+      // Vision double-read flagged a mismatch (often only date format or a handwritten VIN on a receipt),
+      // but the CPU OCR text independently confirms the gross amount -> no extra question.
+      if (
+        (r.type === 'RECEIPT' || r.type === 'SUPPLIER_INVOICE') &&
+        r.doubleReadMismatch &&
+        !r.handwrittenCorrection &&
+        amountConfirmedByText(r.rawText || '', Number(r.amount) || 0)
+      ) {
+        r.doubleReadMismatch = false;
+      }
+      // A third-party invoice/receipt for >= 3000 EUR that carries a real vehicle VIN is a VEHICLE PURCHASE (3200),
+      // never an operating expense (e.g. dealer invoice "ACS Trade GmbH 53.000 € SALYA2BN7PA359511").
+      // Real VIN = 17 chars, no I/O/Q, at least 3 letters (meter / customer numbers like "V5500000100721772" are excluded).
+      if (
+        (r.type === 'SUPPLIER_INVOICE' || r.type === 'RECEIPT') &&
+        (Number(r.amount) || 0) >= 3000 &&
+        r.vin &&
+        /^[A-HJ-NPR-Z0-9]{17}$/i.test(r.vin) &&
+        (r.vin.match(/[A-Z]/gi) || []).length >= 3
+      ) {
+        r.type = 'QA24_PURCHASE';
+        r.skr03Account = '3200';
+        r.buCode = '';
       }
       // Records indexed before the seller-contract rule existed: own dealer sales contract misread as purchase
       if (r.type === 'QA24_PURCHASE' && isOwnSellerContract(r.rawText || '', r.client_id)) {

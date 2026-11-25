@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../../../../core/l10n/translations.dart';
 import '../../../../core/theme/app_colors.dart';
 
 /// Header card for a document folder: icon, name, description and count.
@@ -25,7 +26,11 @@ class SectionInfoCard extends StatelessWidget {
         borderRadius: BorderRadius.circular(18),
         border: Border.all(color: themeColor.withValues(alpha: 0.3)),
         boxShadow: const [
-          BoxShadow(color: AppColors.shadowLight, blurRadius: 10, offset: Offset(0, 4)),
+          BoxShadow(
+            color: AppColors.shadowLight,
+            blurRadius: 10,
+            offset: Offset(0, 4),
+          ),
         ],
       ),
       child: Row(
@@ -55,17 +60,23 @@ class SectionInfoCard extends StatelessWidget {
                 const SizedBox(height: 4),
                 Text(
                   subtitle,
-                  style: const TextStyle(color: AppColors.textSecondary, fontSize: 12),
+                  style: const TextStyle(
+                    color: AppColors.textSecondary,
+                    fontSize: 12,
+                  ),
                 ),
                 const SizedBox(height: 10),
                 Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 4,
+                  ),
                   decoration: BoxDecoration(
                     color: AppColors.borderLight,
                     borderRadius: BorderRadius.circular(8),
                   ),
                   child: Text(
-                    '$documentCount Dokumente archiviert',
+                    '$documentCount ${Tr.get('docsArchivedSuffix')}',
                     style: const TextStyle(
                       color: AppColors.textPrimary,
                       fontSize: 11,

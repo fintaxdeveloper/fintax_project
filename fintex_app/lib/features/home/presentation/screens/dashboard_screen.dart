@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../../../../core/l10n/translations.dart';
 import '../../../../core/theme/app_colors.dart';
 import '../../../authentication/models/user_model.dart';
 import '../widgets/home_app_bar.dart';
@@ -11,43 +12,55 @@ class DashboardScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: AppColors.background,
-      body: SafeArea(
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.all(20),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              HomeAppBar(user: user, greeting: 'Übersicht'),
-              const SizedBox(height: 24),
-              const Text('Dashboard Key Metrics', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: AppColors.textPrimary)),
-              const SizedBox(height: 16),
-              HomeFolderGrid(
-                tileHeight: 110, // these cards have no subtitle/action
+    return ValueListenableBuilder<String>(
+      valueListenable: Tr.languageNotifier,
+      builder: (context, _, _) {
+        return Scaffold(
+          backgroundColor: AppColors.background,
+          body: SafeArea(
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.all(20),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  HomeFolderCard(
-                    icon: Icons.receipt_long_rounded,
-                    iconBoxColor: AppColors.greenBox,
-                    iconColor: AppColors.greenIcon,
-                    title: 'Buchhaltung',
-                    badgeText: '12',
-                    onTap: () {},
+                  HomeAppBar(user: user, greeting: Tr.get('overview')),
+                  const SizedBox(height: 24),
+                  const Text(
+                    'Dashboard Key Metrics',
+                    style: TextStyle(
+                      fontSize: 18,
+                      fontWeight: FontWeight.bold,
+                      color: AppColors.textPrimary,
+                    ),
                   ),
-                  HomeFolderCard(
-                    icon: Icons.people_alt_rounded,
-                    iconBoxColor: AppColors.yellowBox,
-                    iconColor: AppColors.yellowIcon,
-                    title: 'Lohnabrechnung',
-                    badgeText: '5',
-                    onTap: () {},
+                  const SizedBox(height: 16),
+                  HomeFolderGrid(
+                    tileHeight: 110,
+                    children: [
+                      HomeFolderCard(
+                        icon: Icons.receipt_long_rounded,
+                        iconBoxColor: AppColors.greenBox,
+                        iconColor: AppColors.greenIcon,
+                        title: Tr.get('accounting'),
+                        badgeText: '12',
+                        onTap: () {},
+                      ),
+                      HomeFolderCard(
+                        icon: Icons.people_alt_rounded,
+                        iconBoxColor: AppColors.yellowBox,
+                        iconColor: AppColors.yellowIcon,
+                        title: Tr.get('payroll'),
+                        badgeText: '5',
+                        onTap: () {},
+                      ),
+                    ],
                   ),
                 ],
               ),
-            ],
+            ),
           ),
-        ),
-      ),
+        );
+      },
     );
   }
 }

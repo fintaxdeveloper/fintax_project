@@ -6,7 +6,13 @@ import '../../../../services/api_service.dart';
 import '../../../authentication/models/user_model.dart';
 import '../../../documents/models/folder_config.dart';
 import '../../../documents/presentation/screens/document_viewer_screen.dart';
+import '../../../documents/presentation/screens/financial_accounting_screen.dart';
 import '../../../documents/presentation/screens/folder_submit_screen.dart';
+import '../../../documents/presentation/screens/master_records_screen.dart';
+import '../../../documents/presentation/screens/correspondence_screen.dart';
+import '../../../documents/presentation/screens/invoices_from_fintax_screen.dart';
+import '../../../documents/presentation/screens/contracts_screen.dart';
+import '../../../payroll/presentation/screens/payroll_screen.dart';
 import '../widgets/home_card.dart';
 import '../widgets/home_folder_grid.dart';
 import '../widgets/home_header.dart';
@@ -39,7 +45,7 @@ class _HomeScreenState extends State<HomeScreen> {
     super.initState();
     _loadDocuments();
   }
-
+ 
   Future<void> _loadDocuments() async {
     setState(() => _loading = true);
     final docs = await ApiService.fetchClientDocuments(clientId: widget.user.id);
@@ -51,11 +57,24 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Future<void> _openFolder(FolderConfig folder) async {
+    Widget targetScreen;
+    if (folder.categoryKey == FolderConfig.financialAccounting.categoryKey) {
+      targetScreen = FinancialAccountingScreen(user: widget.user);
+    } else if (folder.categoryKey == FolderConfig.payroll.categoryKey) {
+      // NOTE: To revert back to standard FolderSubmitScreen for payroll, 
+      // comment out or remove this branch.
+      targetScreen = PayrollScreen(user: widget.user);
+    } else if (folder.categoryKey == FolderConfig.masterRecords.categoryKey) {
+      targetScreen = MasterRecordsScreen(user: widget.user);
+    } else if (folder.categoryKey == FolderConfig.correspondence.categoryKey) {
+      targetScreen = CorrespondenceScreen(user: widget.user);
+    } else {
+      targetScreen = FolderSubmitScreen(user: widget.user, folder: folder);
+    }
+
     await Navigator.push(
       context,
-      MaterialPageRoute(
-        builder: (_) => FolderSubmitScreen(user: widget.user, folder: folder),
-      ),
+      MaterialPageRoute(builder: (_) => targetScreen),
     );
     _loadDocuments();
   }
@@ -149,6 +168,7 @@ class _HomeScreenState extends State<HomeScreen> {
                           ),
                           const SizedBox(height: 14),
                           HomeFolderGrid(
+                            tileHeight: 135,
                             children: [
                               HomeFolderCard(
                                 icon: Icons.bar_chart_rounded,
@@ -191,6 +211,32 @@ class _HomeScreenState extends State<HomeScreen> {
                                     : '$masterCount gespeichert',
                                 actionLabel: Tr.get('actionManage'),
                                 onTap: () => _openFolder(FolderConfig.masterRecords),
+                              ),
+                              HomeFolderCard(
+                                icon: Icons.receipt_long_rounded,
+                                iconBoxColor: AppColors.blueBox,
+                                iconColor: AppColors.blueIcon,
+                                title: Tr.get('invoicesFromFinTax'),
+                                subtitle: currentLang == 'de' ? '2.284,80 € offen' : '€2,284.80 open',
+                                badgeText: '2',
+                                actionLabel: Tr.get('view'),
+                                onTap: () => Navigator.push(
+                                  context,
+                                  MaterialPageRoute(builder: (_) => InvoicesFromFinTaxScreen(user: widget.user)),
+                                ),
+                              ),
+                              HomeFolderCard(
+                                icon: Icons.description_outlined,
+                                iconBoxColor: AppColors.pinkBox,
+                                iconColor: AppColors.pinkIcon,
+                                title: Tr.get('contracts'),
+                                subtitle: currentLang == 'de' ? '4 Verträge • 2.190,90 € / Monat' : '4 contracts • €2,190.90 / month',
+                                badgeText: '1',
+                                actionLabel: Tr.get('actionManage'),
+                                onTap: () => Navigator.push(
+                                  context,
+                                  MaterialPageRoute(builder: (_) => ContractsScreen(user: widget.user)),
+                                ),
                               ),
                             ],
                           ),

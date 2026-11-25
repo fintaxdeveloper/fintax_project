@@ -1,3 +1,5 @@
+import '../core/l10n/translations.dart';
+
 class DocumentItem {
   final String id;
   final String originalFilename;
@@ -64,13 +66,13 @@ class DocumentItem {
   static String _sectionNameFor(String cat) {
     switch (cat) {
       case '00_Gruendung':
-        return 'Stammdaten';
+        return Tr.get('masterRecords');
       case '02_LoBu':
-        return 'Lohnbuchhaltung';
+        return Tr.get('payroll');
       case '00_Schriftverkehr':
-        return 'Schriftverkehr';
+        return Tr.get('correspondence');
       default:
-        return 'Finanzbuchhaltung';
+        return Tr.get('financialAccounting');
     }
   }
 

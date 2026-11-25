@@ -145,10 +145,13 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final isDe = Tr.currentLang == 'de';
-    final existingUrl = widget.user.resolvedAvatarUrl;
+    return ValueListenableBuilder<String>(
+      valueListenable: Tr.languageNotifier,
+      builder: (context, lang, _) {
+        final isDe = lang == 'de';
+        final existingUrl = widget.user.resolvedAvatarUrl;
 
-    return Scaffold(
+        return Scaffold(
       backgroundColor: AppColors.background,
       appBar: AppBar(
         title: Text(isDe ? 'Profil bearbeiten' : 'Edit Profile'),
@@ -257,6 +260,8 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
           ],
         ),
       ),
+    );
+      },
     );
   }
 

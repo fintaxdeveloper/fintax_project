@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../../../../core/l10n/translations.dart';
 import '../../../../core/theme/app_colors.dart';
 import '../../../authentication/models/user_model.dart';
 
@@ -125,7 +126,7 @@ class ProfileHeader extends StatelessWidget {
                           children: [
                             _InfoChip(
                               icon: Icons.badge_outlined,
-                              label: 'Mandant ${user.clientNumber}',
+                              label: '${Tr.get('clientBadge')} ${user.clientNumber}',
                               color: AppColors.primary,
                               background: AppColors.surface,
                             ),
@@ -150,9 +151,9 @@ class ProfileHeader extends StatelessWidget {
                                 color: AppColors.indigoIcon,
                                 background: AppColors.indigoBox,
                               ),
-                            const _InfoChip(
+                            _InfoChip(
                               icon: Icons.verified_rounded,
-                              label: 'Verified',
+                              label: Tr.get('verified'),
                               color: AppColors.success,
                               background: AppColors.successLight,
                             ),

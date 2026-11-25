@@ -1,8 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
 import 'core/theme/app_theme.dart';
-import 'core/l10n/translations.dart';
 import 'features/splash/presentation/screens/splash_screen.dart';
+import 'localization.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -14,21 +15,62 @@ void main() {
   );
   runApp(const FinTaxApp());
 }
-class FinTaxApp extends StatelessWidget {
+
+class FinTaxApp extends StatefulWidget {
   const FinTaxApp({super.key});
 
   @override
+  State<FinTaxApp> createState() => _FinTaxAppState();
+}
+
+class _FinTaxAppState extends State<FinTaxApp> {
+  Locale _locale = const Locale('en');
+
+  @override
+  void initState() {
+    super.initState();
+    AppTranslations.languageNotifier.addListener(_onLanguageChanged);
+  }
+
+  @override
+  void dispose() {
+    AppTranslations.languageNotifier.removeListener(_onLanguageChanged);
+    super.dispose();
+  }
+
+  void _onLanguageChanged() {
+    final code = AppTranslations.currentLang;
+    if (_locale.languageCode != code) {
+      setState(() {
+        _locale = Locale(code);
+      });
+    }
+  }
+
+  void changeLanguage(String languageCode) {
+    AppTranslations.changeLanguage(languageCode);
+    setState(() {
+      _locale = Locale(languageCode);
+    });
+  }
+
+  @override
   Widget build(BuildContext context) {
-    return ValueListenableBuilder<String>(
-      valueListenable: Tr.languageNotifier,
-      builder: (context, currentLang, child) {
-        return MaterialApp(
-          title: Tr.get('appTitle'),
-          debugShowCheckedModeBanner: false,
-          theme: AppTheme.light,
-          home: const SplashScreen(),
-        );
-      },
+    return MaterialApp(
+      title: AppTranslations.translate('appTitle', _locale.languageCode),
+      debugShowCheckedModeBanner: false,
+      theme: AppTheme.light,
+      locale: _locale,
+      supportedLocales: const [
+        Locale('en'),
+        Locale('de'),
+      ],
+      localizationsDelegates: const [
+        GlobalMaterialLocalizations.delegate,
+        GlobalWidgetsLocalizations.delegate,
+        GlobalCupertinoLocalizations.delegate,
+      ],
+      home: const SplashScreen(),
     );
   }
 }

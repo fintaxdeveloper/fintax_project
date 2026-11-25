@@ -106,13 +106,13 @@ class _LoginScreenState extends State<LoginScreen> {
           builder: (ctx, setDialogState) {
             return AlertDialog(
               shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-              title: const Text('2FA Security Code', style: TextStyle(fontWeight: FontWeight.w800)),
+              title: Text(Tr.get('twoFactorTitle'), style: const TextStyle(fontWeight: FontWeight.w800)),
               content: Column(
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   Text(
-                    'Code sent to $maskedEmail',
+                    Tr.get('codeSentTo').replaceAll('{email}', maskedEmail),
                     style: const TextStyle(color: AppColors.textSecondary, fontSize: 13),
                   ),
                   const SizedBox(height: 12),
@@ -204,7 +204,7 @@ class _LoginScreenState extends State<LoginScreen> {
                             });
                           }
                         },
-                  child: Text(verifying ? '...' : 'Verify'),
+                  child: Text(verifying ? '...' : Tr.get('verify')),
                 ),
               ],
             );
@@ -213,11 +213,6 @@ class _LoginScreenState extends State<LoginScreen> {
       },
     );
     otpController.dispose();
-  }
-
-  void _toggleLanguage() {
-    final nextLang = Tr.currentLang == 'en' ? 'de' : 'en';
-    Tr.setLanguage(nextLang);
   }
 
   @override
@@ -244,8 +239,6 @@ class _LoginScreenState extends State<LoginScreen> {
                     child: LoginHeader(
                       title: Tr.get('yourFinancesTitle'),
                       subtitle: Tr.get('loginSubtitle'),
-                      currentLang: currentLang,
-                      onToggleLanguage: _toggleLanguage,
                     ),
                   ),
                   SliverFillRemaining(
@@ -278,7 +271,7 @@ class _LoginScreenState extends State<LoginScreen> {
 
                         AuthTextField(
                           controller: _identifierController,
-                          labelText: '${Tr.get('clientNumber')} / E-Mail',
+                          labelText: '${Tr.get('clientNumber')} / ${Tr.get('email')}',
                           hintText: 'qa24@fintax.de / 726',
                           prefixIcon: Icons.badge_outlined,
                           keyboardType: TextInputType.emailAddress,

@@ -17,6 +17,8 @@ import { googleDriveService } from './services/googleDriveService.js';
 import { testDbConnection, pool } from './services/pgClient.js';
 import { authService, requireAuth, requireRole, AuthenticatedRequest } from './services/authService.js';
 import { bankStatementService } from './services/bankStatementService.js';
+import { bankAccountService } from './services/bankAccountService.js';
+import { cashEntryService } from './services/cashEntryService.js';
 import { correspondenceService } from './services/correspondenceService.js';
 import { payrollService } from './services/payrollService.js';
 import { adminService } from './services/adminService.js';
@@ -519,6 +521,185 @@ app.post('/api/bank-statements/sample-demo', async (_req, res) => {
     res.json({ message: 'Sample Deutsche Bank statement initialized successfully.', id: statementId });
   } catch (err: any) {
     res.status(500).json({ error: err.message });
+  }
+});
+
+// --- BANK ACCOUNTS & CARD IBAN SCANNER ENDPOINTS ---
+// GET /api/bank-accounts - List saved bank accounts for a client
+app.get('/api/bank-accounts', async (req: AuthenticatedRequest, res) => {
+  try {
+    const clientId = String(req.query.client_id || req.user?.id || '').trim();
+    if (!clientId) {
+      return res.status(400).json({ error: 'client_id is required.' });
+    }
+    if (!canAccessClient(req, clientId)) {
+      return res.status(403).json({ error: 'Zugriff verweigert (Access denied).' });
+    }
+    const accounts = await bankAccountService.listAccounts(clientId);
+    return res.json(accounts);
+  } catch (err: any) {
+    console.error('List bank accounts error:', err);
+    return res.status(500).json({ error: err.message });
+  }
+});
+
+// POST /api/bank-accounts - Save bank account (IBAN + optional label) to PostgreSQL
+app.post('/api/bank-accounts', async (req: AuthenticatedRequest, res) => {
+  try {
+    const body = req.body || {};
+    const clientId = String(body.client_id || req.user?.id || '').trim();
+    const iban = String(body.iban || '').trim();
+    const label = String(body.label || body.account_name || '').trim();
+    const bankName = String(body.bank_name || '').trim();
+    const bic = String(body.bic || '').trim();
+
+    if (!clientId) {
+      return res.status(400).json({ error: 'client_id is required.' });
+    }
+    if (!canAccessClient(req, clientId)) {
+      return res.status(403).json({ error: 'Zugriff verweigert (Access denied).' });
+    }
+    if (!iban || iban.replace(/[^A-Za-z0-9]/g, '').length < 8) {
+      return res.status(400).json({ error: 'Valid IBAN is required.' });
+    }
+
+    const account = await bankAccountService.createAccount({
+      client_id: clientId,
+      iban,
+      label,
+      bank_name: bankName,
+      bic,
+    });
+
+    return res.status(201).json({
+      success: true,
+      message: 'Bank account saved successfully.',
+      account,
+    });
+  } catch (err: any) {
+    console.error('Create bank account error:', err);
+    return res.status(500).json({ error: err.message });
+  }
+});
+
+// DELETE /api/bank-accounts/:id - Delete a saved bank account
+app.delete('/api/bank-accounts/:id', async (req: AuthenticatedRequest, res) => {
+  try {
+    const accountId = String(req.params.id || '').trim();
+    const clientId = req.user?.role === 'CLIENT' ? req.user.id : (req.query.client_id as string | undefined);
+    const deleted = await bankAccountService.deleteAccount(accountId, clientId);
+    if (!deleted) {
+      return res.status(404).json({ error: 'Bank account not found.' });
+    }
+    return res.json({ success: true });
+  } catch (err: any) {
+    console.error('Delete bank account error:', err);
+    return res.status(500).json({ error: err.message });
+  }
+});
+
+// POST /api/bank-accounts/scan-card - Extract IBAN from photographed bank card image
+app.post('/api/bank-accounts/scan-card', upload.single('card'), async (req, res) => {
+  const filePath = req.file?.path;
+  try {
+    if (!req.file || !filePath) {
+      return res.status(400).json({ error: 'No bank card image uploaded.' });
+    }
+    const result = await bankAccountService.scanBankCard(filePath, req.file.mimetype || 'image/jpeg');
+    return res.json(result);
+  } catch (err: any) {
+    console.error('Scan bank card error:', err);
+    return res.status(500).json({ success: false, error: err.message });
+  } finally {
+    if (filePath && fs.existsSync(filePath)) {
+      try {
+        fs.unlinkSync(filePath);
+      } catch {
+        // ignore cleanup error
+      }
+    }
+  }
+});
+
+// --- CASH REGISTER (KASSE) ENTRIES ENDPOINTS ---
+// GET /api/cash-entries - List cash income/expense entries for a client & period
+app.get('/api/cash-entries', async (req: AuthenticatedRequest, res) => {
+  try {
+    const clientId = String(req.query.client_id || req.user?.id || '').trim();
+    if (!clientId) {
+      return res.status(400).json({ error: 'client_id is required.' });
+    }
+    if (!canAccessClient(req, clientId)) {
+      return res.status(403).json({ error: 'Zugriff verweigert (Access denied).' });
+    }
+    const month = req.query.month !== undefined ? Number(req.query.month) : undefined;
+    const year = req.query.year !== undefined ? Number(req.query.year) : undefined;
+    const entries = await cashEntryService.listEntries(clientId, month, year);
+    return res.json(entries);
+  } catch (err: any) {
+    console.error('List cash entries error:', err);
+    return res.status(500).json({ error: err.message });
+  }
+});
+
+// POST /api/cash-entries - Create a cash income/expense entry in PostgreSQL
+app.post('/api/cash-entries', async (req: AuthenticatedRequest, res) => {
+  try {
+    const body = req.body || {};
+    const clientId = String(body.client_id || req.user?.id || '').trim();
+    const title = String(body.title || '').trim();
+    const amount = Number(body.amount);
+
+    if (!clientId) {
+      return res.status(400).json({ error: 'client_id is required.' });
+    }
+    if (!canAccessClient(req, clientId)) {
+      return res.status(403).json({ error: 'Zugriff verweigert (Access denied).' });
+    }
+    if (!title || !Number.isFinite(amount) || amount <= 0) {
+      return res.status(400).json({ error: 'Valid title and positive amount are required.' });
+    }
+
+    const entry = await cashEntryService.createEntry({
+      client_id: clientId,
+      title,
+      category: body.category,
+      description: body.description,
+      amount,
+      is_income: body.is_income !== false,
+      is_gross: body.is_gross !== false,
+      vat_rate: body.vat_rate,
+      entry_date: body.entry_date,
+      month: body.month !== undefined ? Number(body.month) : undefined,
+      year: body.year !== undefined ? Number(body.year) : undefined,
+      receipt_document_id: body.receipt_document_id,
+      receipt_filename: body.receipt_filename,
+    });
+
+    return res.status(201).json({
+      success: true,
+      message: 'Cash entry saved successfully.',
+      entry,
+    });
+  } catch (err: any) {
+    console.error('Create cash entry error:', err);
+    return res.status(500).json({ error: err.message });
+  }
+});
+
+// DELETE /api/cash-entries/:id - Delete a cash entry from PostgreSQL
+app.delete('/api/cash-entries/:id', async (req: AuthenticatedRequest, res) => {
+  try {
+    const entryId = String(req.params.id || '').trim();
+    const clientId = req.user?.role === 'CLIENT' ? req.user.id : (req.query.client_id as string | undefined);
+    const deleted = await cashEntryService.deleteEntry(entryId, clientId);
+    if (!deleted) {
+      return res.status(404).json({ error: 'Cash entry not found.' });
+    }
+    return res.json({ success: true });
+  } catch (err: any) {
+    console.error('Delete cash entry error:', err);
+    return res.status(500).json({ error: err.message });
   }
 });
 
@@ -3178,6 +3359,102 @@ app.get('/api/tasks', async (req, res) => {
 });
 
 // --- PAYROLL & LOHNABRECHNUNG (PDF PAGE 9) ---
+// POST /api/payroll/employees - Create a new employee in PostgreSQL
+app.post('/api/payroll/employees', async (req, res) => {
+  try {
+    const body = req.body || {};
+    const clientId = String(body.client_id || '').trim();
+    const firstName = String(body.first_name || '').trim();
+    const lastName = String(body.last_name || '').trim();
+
+    if (!clientId || !firstName || !lastName) {
+      return res.status(400).json({ error: 'client_id, first_name and last_name are required.' });
+    }
+
+    const employee = await payrollService.createEmployee({
+      ...body,
+      client_id: clientId,
+      first_name: firstName,
+      last_name: lastName,
+    });
+
+    return res.status(201).json({
+      success: true,
+      message: 'Employee created successfully.',
+      employee,
+    });
+  } catch (err: any) {
+    console.error('Payroll create employee error:', err);
+    return res.status(500).json({ error: err.message });
+  }
+});
+
+// GET /api/payroll/employees - List employees for a client
+app.get('/api/payroll/employees', async (req, res) => {
+  try {
+    const clientId = req.query.client_id as string | undefined;
+    const status = req.query.status as string | undefined;
+    const employees = await payrollService.listEmployees(clientId, status);
+    return res.json(employees);
+  } catch (err: any) {
+    console.error('Payroll list employees error:', err);
+    return res.status(500).json({ error: err.message });
+  }
+});
+
+// GET /api/payroll/employees/:id - Get full employee details
+app.get('/api/payroll/employees/:id', async (req, res) => {
+  try {
+    const employee = await payrollService.getEmployeeById(req.params.id);
+    if (!employee) {
+      return res.status(404).json({ error: 'Employee not found.' });
+    }
+    return res.json({ success: true, employee });
+  } catch (err: any) {
+    console.error('Payroll get employee error:', err);
+    return res.status(500).json({ error: err.message });
+  }
+});
+
+// PUT /api/payroll/employees/:id - Update employee details
+app.put('/api/payroll/employees/:id', async (req, res) => {
+  try {
+    const employee = await payrollService.updateEmployee(req.params.id, req.body || {});
+    if (!employee) {
+      return res.status(404).json({ error: 'Employee not found.' });
+    }
+    return res.json({ success: true, employee });
+  } catch (err: any) {
+    console.error('Payroll update employee error:', err);
+    return res.status(500).json({ error: err.message });
+  }
+});
+
+// POST /api/payroll/employees/:id/events - Report sick note, pay/hours change, or leaving
+app.post('/api/payroll/employees/:id/events', async (req, res) => {
+  try {
+    const { type, date, details, wage_amount, hours_per_week, pay_type, leaving_date } = req.body || {};
+    if (!type || !['SICK_NOTE', 'PAY_CHANGE', 'LEAVING'].includes(type)) {
+      return res.status(400).json({ error: 'Valid event type (SICK_NOTE, PAY_CHANGE, LEAVING) is required.' });
+    }
+    const employee = await payrollService.addEmployeeEvent(req.params.id, type, {
+      date,
+      details,
+      wage_amount,
+      hours_per_week,
+      pay_type,
+      leaving_date,
+    });
+    if (!employee) {
+      return res.status(404).json({ error: 'Employee not found.' });
+    }
+    return res.json({ success: true, employee });
+  } catch (err: any) {
+    console.error('Payroll employee event error:', err);
+    return res.status(500).json({ error: err.message });
+  }
+});
+
 // POST /api/payroll/submit - Client submits new employee or monthly variable hours/bonuses
 app.post('/api/payroll/submit', async (req, res) => {
   try {
@@ -3421,11 +3698,42 @@ app.listen(PORT, async () => {
   await testDbConnection();
   await payrollService.initTables();
   await adminService.initTables();
+  await bankAccountService.initTables();
+  await cashEntryService.initTables();
   try {
     const allDocsOnStartup = dbService.getAll();
     const clientIds = Array.from(new Set(allDocsOnStartup.map((d) => d.client_id).filter(Boolean))) as string[];
     for (const cid of clientIds) {
       await belegIndexService.ensureClientIndexed(cid, allDocsOnStartup);
+    }
+    // Optional one-time re-index (fresh OCR + Beleg records) for named files, e.g. after an OCR improvement:
+    //   FINTAX_REINDEX_FILES=072026_Bankbelege.pdf,072026_Kassebelege.pdf
+    const reindexNames = String(process.env.FINTAX_REINDEX_FILES || '')
+      .split(',')
+      .map((x) => x.trim().toLowerCase())
+      .filter(Boolean);
+    if (reindexNames.length > 0) {
+      for (const d of allDocsOnStartup) {
+        if (d.is_duplicate || !d.file_path || !fs.existsSync(d.file_path)) continue;
+        if (!reindexNames.includes(String(d.original_filename || '').toLowerCase())) continue;
+        const ym = String(d.extracted_data?.invoice_date || '').match(/^(\d{4})-(\d{2})/);
+        if (!ym) continue;
+        const t0 = Date.now();
+        const recs = await belegIndexService.indexDocumentFile(
+          d.file_path,
+          d.mime_type || 'application/pdf',
+          {
+            clientId: d.client_id || 'user_client_1',
+            year: parseInt(ym[1], 10),
+            month: parseInt(ym[2], 10),
+            filename: d.original_filename,
+            documentId: d.id,
+            checksum: d.file_checksum,
+          },
+          { force: true }
+        );
+        console.log(`[Re-Index] ${d.original_filename}: ${recs.length} Beleg record(s) in ${((Date.now() - t0) / 1000).toFixed(1)} s`);
+      }
     }
     const count = await syncAllDocumentsToInboxStructure();
     console.log(`[Startup Sync] Synced ${count} documents into Shared with me > _INBOX > 01_Clients hierarchy.`);

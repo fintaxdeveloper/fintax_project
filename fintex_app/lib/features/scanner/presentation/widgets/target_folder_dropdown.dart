@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../../../../core/l10n/translations.dart';
 import '../../../../core/theme/app_colors.dart';
 
 /// Bordered dropdown for choosing the FinTax folder to import into.
@@ -25,12 +26,28 @@ class TargetFolderDropdown extends StatelessWidget {
         child: DropdownButton<String>(
           value: value,
           isExpanded: true,
-          style: const TextStyle(color: AppColors.textPrimary, fontSize: 14, fontWeight: FontWeight.w700),
-          items: const [
-            DropdownMenuItem(value: '01_FiBu', child: Text('📁 01_FiBu (Finanzbuchhaltung)')),
-            DropdownMenuItem(value: '02_LoBu', child: Text('👥 02_LoBu (Lohn & Personal)')),
-            DropdownMenuItem(value: '00_Schriftverkehr', child: Text('🏛️ 00_Schriftverkehr (Finanzamt)')),
-            DropdownMenuItem(value: '00_Gruendung', child: Text('📑 00_Gründung (Verträge)')),
+          style: const TextStyle(
+            color: AppColors.textPrimary,
+            fontSize: 14,
+            fontWeight: FontWeight.w700,
+          ),
+          items: [
+            DropdownMenuItem(
+              value: '01_FiBu',
+              child: Text('📁 01_FiBu (${Tr.get('financialAccounting')})'),
+            ),
+            DropdownMenuItem(
+              value: '02_LoBu',
+              child: Text('👥 02_LoBu (${Tr.get('payrollTeam')})'),
+            ),
+            DropdownMenuItem(
+              value: '00_Schriftverkehr',
+              child: Text('🏛️ 00_Schriftverkehr (${Tr.get('correspondence')})'),
+            ),
+            DropdownMenuItem(
+              value: '00_Gruendung',
+              child: Text('📑 00_Gründung (${Tr.get('masterRecords')})'),
+            ),
           ],
           onChanged: (val) {
             if (val != null) onChanged(val);

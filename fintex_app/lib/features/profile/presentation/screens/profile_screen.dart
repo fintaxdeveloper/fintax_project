@@ -2,10 +2,12 @@ import 'package:flutter/material.dart';
 import '../../../../core/l10n/translations.dart';
 import '../../../../core/theme/app_colors.dart';
 import '../../../../core/widgets/app_snackbar.dart';
+import '../../../../localization.dart';
 import '../../../../services/api_service.dart';
 import '../../../../services/auth_service.dart';
 import '../../../authentication/models/user_model.dart';
 import '../../../authentication/presentation/screens/login_screen.dart';
+import '../widgets/language_settings.dart';
 import '../widgets/logout_button.dart';
 import '../widgets/logout_confirm_dialog.dart';
 import '../widgets/profile_header.dart';
@@ -67,15 +69,6 @@ class _ProfileScreenState extends State<ProfileScreen> {
           );
         },
       ),
-    );
-  }
-
-  void _toggleLanguage() {
-    final nextLang = Tr.currentLang == 'en' ? 'de' : 'en';
-    Tr.setLanguage(nextLang);
-    AppSnackbar.info(
-      context,
-      nextLang == 'en' ? 'Language set to English' : 'Sprache auf Deutsch gewechselt',
     );
   }
 
@@ -195,8 +188,6 @@ class _ProfileScreenState extends State<ProfileScreen> {
     return ValueListenableBuilder<String>(
       valueListenable: Tr.languageNotifier,
       builder: (context, currentLang, child) {
-        final currentLanguageName = currentLang == 'en' ? 'English' : 'Deutsch';
-
         return Scaffold(
           backgroundColor: AppColors.background,
           appBar: AppBar(
@@ -214,10 +205,8 @@ class _ProfileScreenState extends State<ProfileScreen> {
                   children: [
                     SettingsTile(
                       icon: Icons.person_outline_rounded,
-                      title: currentLang == 'en' ? 'Edit Profile' : 'Profil bearbeiten',
-                      subtitle: currentLang == 'en'
-                          ? 'Name, photo, phone & city'
-                          : 'Name, Foto, Telefon & Stadt',
+                      title: Tr.get('editProfile'),
+                      subtitle: Tr.get('editProfileSub'),
                       onTap: _openEditProfile,
                     ),
                     const Divider(),
@@ -252,14 +241,14 @@ class _ProfileScreenState extends State<ProfileScreen> {
                         onChanged: (val) => _onPushNotificationsChanged(val, currentLang),
                       ),
                     ),
-                    const Divider(),
-                    SettingsTile(
-                      icon: Icons.language_rounded,
-                      title: Tr.get('language'),
-                      subtitle: currentLanguageName,
-                      trailing: LanguageValueTrailing(languageName: currentLanguageName),
-                      onTap: _toggleLanguage,
-                    ),
+                  ],
+                ),
+                const SizedBox(height: 20),
+
+                SettingsSection(
+                  title: AppTranslations.translate('language'),
+                  children: const [
+                    LanguageSettings(),
                   ],
                 ),
                 const SizedBox(height: 20),

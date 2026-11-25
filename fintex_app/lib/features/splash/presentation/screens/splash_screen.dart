@@ -1,6 +1,8 @@
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import '../../../../core/l10n/translations.dart';
+import '../../../../localization.dart';
 import '../../../../services/auth_service.dart';
 import '../../../authentication/presentation/screens/login_screen.dart';
 import '../../../home/presentation/screens/main_shell.dart';
@@ -481,13 +483,18 @@ class _SplashScreenState extends State<SplashScreen> with TickerProviderStateMix
                                     size: 14,
                                   ),
                                   const SizedBox(width: 6),
-                                  Text(
-                                    'GoBD & DSGVO Zertifiziert • Frankfurt (DE)',
-                                    style: TextStyle(
-                                      color: Colors.white.withValues(alpha: 0.8),
-                                      fontSize: 11,
-                                      fontWeight: FontWeight.w600,
-                                    ),
+                                  ValueListenableBuilder<String>(
+                                    valueListenable: AppTranslations.languageNotifier,
+                                    builder: (context, _, _) {
+                                      return Text(
+                                        AppTranslations.translate('splashCompliance'),
+                                        style: TextStyle(
+                                          color: Colors.white.withValues(alpha: 0.8),
+                                          fontSize: 11,
+                                          fontWeight: FontWeight.w600,
+                                        ),
+                                      );
+                                    },
                                   ),
                                 ],
                               ),

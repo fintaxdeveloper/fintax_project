@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../l10n/translations.dart';
 import '../theme/app_colors.dart';
 
 class StatusBadge extends StatelessWidget {
@@ -15,42 +16,42 @@ class StatusBadge extends StatelessWidget {
     this.icon,
   });
 
-  factory StatusBadge.processing() => const StatusBadge(
-        label: 'Verarbeitung',
+  factory StatusBadge.processing() => StatusBadge(
+        label: Tr.get('statusProcessing'),
         color: AppColors.primary,
         backgroundColor: AppColors.primaryLight,
         icon: Icons.hourglass_top_rounded,
       );
 
-  factory StatusBadge.approved() => const StatusBadge(
-        label: 'Genehmigt',
+  factory StatusBadge.approved() => StatusBadge(
+        label: Tr.get('statusApproved'),
         color: AppColors.success,
         backgroundColor: AppColors.successLight,
         icon: Icons.check_circle_rounded,
       );
 
-  factory StatusBadge.needsAttention() => const StatusBadge(
-        label: 'Prüfung nötig',
+  factory StatusBadge.needsAttention() => StatusBadge(
+        label: Tr.get('statusNeedsAttention'),
         color: AppColors.warning,
         backgroundColor: AppColors.warningLight,
         icon: Icons.warning_rounded,
       );
 
-  factory StatusBadge.exported() => const StatusBadge(
-        label: 'Exportiert',
+  factory StatusBadge.exported() => StatusBadge(
+        label: Tr.get('statusExported'),
         color: AppColors.success,
         backgroundColor: AppColors.successLight,
         icon: Icons.cloud_done_rounded,
       );
 
-  factory StatusBadge.active() => const StatusBadge(
-        label: 'Aktiv',
+  factory StatusBadge.active() => StatusBadge(
+        label: Tr.get('statusActive'),
         color: AppColors.success,
         backgroundColor: AppColors.successLight,
       );
 
-  factory StatusBadge.inactive() => const StatusBadge(
-        label: 'Inaktiv',
+  factory StatusBadge.inactive() => StatusBadge(
+        label: Tr.get('statusInactive'),
         color: AppColors.textTertiary,
         backgroundColor: AppColors.borderLight,
       );
@@ -96,4 +97,3 @@ class StatusBadge extends StatelessWidget {
     );
   }
 }
-

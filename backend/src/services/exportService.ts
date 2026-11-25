@@ -1950,9 +1950,22 @@ export const exportService = {
 
               const isTaxi = /t.?x.?i|quittung.*fahr|freenow|taxi/i.test(`${r.partner} ${r.rawText}`);
               const isFuel = !isTaxi && /diesel|kraftstoff|benzin|super|liter|zapf|oieset|selgros|transgourmet/i.test(`${r.partner} ${r.rawText}`);
-              const acc = isTaxi ? '4673' : isFuel ? '4530' : r.skr03Account && r.skr03Account !== '4900' ? r.skr03Account : '4530';
-              const bu = isTaxi ? '8' : isFuel ? '9' : r.buCode || '9';
-              const desc = isTaxi ? 'Fahrtkosten / Reise' : isFuel ? 'Diesel' : 'Kassenbeleg';
+              // Restaurant / Bewirtung receipt -> 4650 Bewirtungskosten (never the fuel default 4530)
+              const isBewirtung =
+                !isTaxi &&
+                !isFuel &&
+                /restaurant|gastst.{1,2}tte|bewirtung|ristorante|pizzeria|tisch[-\s]?(?:nr|ur)|bedienung|speisen|getr.{1,2}nke/i.test(`${r.partner} ${r.rawText}`);
+              const acc = isTaxi
+                ? '4673'
+                : isFuel
+                  ? '4530'
+                  : isBewirtung
+                    ? '4650'
+                    : r.skr03Account && r.skr03Account !== '4900'
+                      ? r.skr03Account
+                      : '4530';
+              const bu = isTaxi ? '8' : isFuel ? '9' : isBewirtung ? '9' : r.buCode || '9';
+              const desc = isTaxi ? 'Fahrtkosten / Reise' : isFuel ? 'Diesel' : isBewirtung ? 'Bewirtung' : 'Kassenbeleg';
               const buchungstext = cleanKassenbonBuchungstext(r.partner, r.rawText, desc);
               const cleanInvoiceNo = isValidBelegfeld1Reference(r.invoiceNo || '') ? (r.invoiceNo || '') : '';
 
@@ -2978,6 +2991,11 @@ export const exportService = {
       allMonthlyItems = matRes.items;
       materializedDecisions = matRes.materialized;
       missingMaterializations = matRes.missingMaterializations;
+
+      // SKR03 export rules were defined (skr03AccountRules.applyExportRules) but never called:
+      // merge bank VAT line (1576, S-account) into its fee line as gross 4970 / BU 9, map 1400/1600 to
+      // Personenkonten, legal-form rule, no BU key on AM/AV accounts.
+      allMonthlyItems = skr03AccountRules.applyExportRules(allMonthlyItems, { clientId: doc.client_id });
     } // end if (!activeLock)
 
     const reviewReport = reviewService.analyze(allMonthlyItems, {

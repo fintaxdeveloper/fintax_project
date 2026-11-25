@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../../../../core/l10n/translations.dart';
 import '../../../../core/theme/app_colors.dart';
 import '../../../../models/todo_task.dart';
 import 'employee_avatar.dart';
@@ -22,7 +23,13 @@ class EmployeeListTile extends StatelessWidget {
         color: AppColors.surface,
         borderRadius: BorderRadius.circular(16),
         border: Border.all(color: AppColors.border),
-        boxShadow: const [BoxShadow(color: AppColors.shadowLight, blurRadius: 8, offset: Offset(0, 2))],
+        boxShadow: const [
+          BoxShadow(
+            color: AppColors.shadowLight,
+            blurRadius: 8,
+            offset: Offset(0, 2),
+          ),
+        ],
       ),
       child: ListTile(
         contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
@@ -30,13 +37,20 @@ class EmployeeListTile extends StatelessWidget {
         leading: EmployeeAvatar(initials: employee.initials),
         title: Text(
           employee.name,
-          style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14, color: AppColors.textPrimary),
+          style: const TextStyle(
+            fontWeight: FontWeight.w700,
+            fontSize: 14,
+            color: AppColors.textPrimary,
+          ),
         ),
         subtitle: Text(
-          '${employee.position} • Eintritt: ${employee.startDate}',
+          '${employee.position} • ${Tr.get('joinedPrefix')}: ${employee.startDate}',
           style: const TextStyle(color: AppColors.textSecondary, fontSize: 12),
         ),
-        trailing: const Icon(Icons.chevron_right_rounded, color: AppColors.textTertiary),
+        trailing: const Icon(
+          Icons.chevron_right_rounded,
+          color: AppColors.textTertiary,
+        ),
       ),
     );
   }

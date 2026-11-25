@@ -3,7 +3,9 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:open_filex/open_filex.dart';
 import 'package:path_provider/path_provider.dart';
+import '../../../../core/l10n/translations.dart';
 import '../../../../core/theme/app_colors.dart';
+import '../../../../localization.dart';
 import '../../../../core/widgets/app_snackbar.dart';
 import '../../../../core/widgets/status_badge.dart';
 import '../../../../models/document_item.dart';
@@ -111,41 +113,46 @@ class _DocumentViewerScreenState extends State<DocumentViewerScreen> {
   @override
   Widget build(BuildContext context) {
     final doc = widget.document;
-    return Scaffold(
-      backgroundColor: AppColors.background,
-      appBar: AppBar(
-        backgroundColor: AppColors.surface,
-        surfaceTintColor: Colors.transparent,
-        title: Text(
-          doc.originalFilename,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
-        ),
-        actions: [
-          if (_savedPath != null)
-            IconButton(
-              tooltip: 'Open PDF / File',
-              icon: const Icon(Icons.open_in_new_rounded),
-              onPressed: _openExternally,
+    return ValueListenableBuilder<String>(
+      valueListenable: AppTranslations.languageNotifier,
+      builder: (context, _, _) {
+        return Scaffold(
+          backgroundColor: AppColors.background,
+          appBar: AppBar(
+            backgroundColor: AppColors.surface,
+            surfaceTintColor: Colors.transparent,
+            title: Text(
+              doc.originalFilename,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
             ),
-        ],
-      ),
-      body: _buildBody(doc),
+            actions: [
+              if (_savedPath != null)
+                IconButton(
+                  tooltip: 'Open PDF / File',
+                  icon: const Icon(Icons.open_in_new_rounded),
+                  onPressed: _openExternally,
+                ),
+            ],
+          ),
+          body: _buildBody(doc),
+        );
+      },
     );
   }
 
   Widget _buildBody(DocumentItem doc) {
     if (_loading) {
-      return const Center(
+      return Center(
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            CircularProgressIndicator(color: AppColors.primary),
-            SizedBox(height: 16),
+            const CircularProgressIndicator(color: AppColors.primary),
+            const SizedBox(height: 16),
             Text(
-              'Dokument wird geladen...',
-              style: TextStyle(color: AppColors.textSecondary, fontWeight: FontWeight.w600),
+              Tr.get('loadingDocument'),
+              style: const TextStyle(color: AppColors.textSecondary, fontWeight: FontWeight.w600),
             ),
           ],
         ),
@@ -170,7 +177,7 @@ class _DocumentViewerScreenState extends State<DocumentViewerScreen> {
               ElevatedButton.icon(
                 onPressed: _loadAndOpen,
                 icon: const Icon(Icons.refresh_rounded),
-                label: const Text('Erneut versuchen'),
+                label: Text(Tr.get('tryAgain')),
               ),
             ],
           ),
@@ -243,7 +250,7 @@ class _DocumentViewerScreenState extends State<DocumentViewerScreen> {
                   ),
                   icon: const Icon(Icons.picture_as_pdf_rounded),
                   label: Text(
-                    _openingExternal ? 'Wird geöffnet...' : 'PDF öffnen',
+                    _openingExternal ? Tr.get('opening') : Tr.get('openPdf'),
                     style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 15),
                   ),
                 ),

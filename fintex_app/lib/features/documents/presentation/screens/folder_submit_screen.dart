@@ -22,8 +22,18 @@ import '../widgets/submit/upload_drop_zone.dart';
 class FolderSubmitScreen extends StatefulWidget {
   final UserModel user;
   final FolderConfig folder;
+  final int? initialMonth;
+  final int? initialYear;
+  final Set<int>? initialSelectedTypes;
 
-  const FolderSubmitScreen({super.key, required this.user, required this.folder});
+  const FolderSubmitScreen({
+    super.key,
+    required this.user,
+    required this.folder,
+    this.initialMonth,
+    this.initialYear,
+    this.initialSelectedTypes,
+  });
 
   @override
   State<FolderSubmitScreen> createState() => _FolderSubmitScreenState();
@@ -67,8 +77,11 @@ class _FolderSubmitScreenState extends State<FolderSubmitScreen> {
   void initState() {
     super.initState();
     final now = DateTime.now();
-    _month = now.month - 1;
-    _year = now.year;
+    _month = widget.initialMonth ?? (now.month - 1);
+    _year = widget.initialYear ?? now.year;
+    if (widget.initialSelectedTypes != null) {
+      _selectedTypes.addAll(widget.initialSelectedTypes!);
+    }
     _searchController.addListener(() => setState(() {}));
     _loadDocs();
   }

@@ -1,20 +1,16 @@
 import 'package:flutter/material.dart';
 import '../../../../core/theme/app_colors.dart';
 
-/// Top section of the login screen: language switch, FinTax logo card,
+/// Top section of the login screen: FinTax logo card,
 /// title and subtitle on the teal gradient.
 class LoginHeader extends StatelessWidget {
   final String title;
   final String subtitle;
-  final String currentLang;
-  final VoidCallback onToggleLanguage;
 
   const LoginHeader({
     super.key,
     required this.title,
     required this.subtitle,
-    required this.currentLang,
-    required this.onToggleLanguage,
   });
 
   @override
@@ -24,14 +20,9 @@ class LoginHeader extends StatelessWidget {
       children: [
         const Positioned.fill(child: _DecorativeShapes()),
         Padding(
-          padding: const EdgeInsets.fromLTRB(24, 12, 24, 36),
+          padding: const EdgeInsets.fromLTRB(24, 28, 24, 36),
           child: Column(
             children: [
-              Align(
-                alignment: Alignment.centerRight,
-                child: _LanguagePill(currentLang: currentLang, onTap: onToggleLanguage),
-              ),
-              const SizedBox(height: 20),
               const _AppLogoCard(),
               const SizedBox(height: 28),
               Text(
@@ -118,9 +109,12 @@ class _AppLogoCard extends StatelessWidget {
       height: 92,
       padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
       decoration: BoxDecoration(
-        color: const Color(0xFFF6F6F6), // matches the logo's background
+        color: const Color(0xFFF6F6F6),
         borderRadius: BorderRadius.circular(24),
-        border: Border.all(color: AppColors.accentGold.withValues(alpha: 0.6), width: 1.5),
+        border: Border.all(
+          color: AppColors.accentGold.withValues(alpha: 0.6),
+          width: 1.5,
+        ),
         boxShadow: [
           BoxShadow(
             color: Colors.black.withValues(alpha: 0.25),
@@ -140,45 +134,6 @@ class _AppLogoCard extends StatelessWidget {
               fontWeight: FontWeight.w900,
               fontSize: 22,
             ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-/// Translucent DE/EN switch shown in the top-right corner.
-class _LanguagePill extends StatelessWidget {
-  final String currentLang;
-  final VoidCallback onTap;
-
-  const _LanguagePill({required this.currentLang, required this.onTap});
-
-  @override
-  Widget build(BuildContext context) {
-    return Material(
-      color: Colors.white.withValues(alpha: 0.12),
-      shape: StadiumBorder(side: BorderSide(color: Colors.white.withValues(alpha: 0.25))),
-      child: InkWell(
-        customBorder: const StadiumBorder(),
-        onTap: onTap,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const Icon(Icons.language_rounded, color: Colors.white, size: 16),
-              const SizedBox(width: 6),
-              Text(
-                currentLang.toUpperCase(),
-                style: const TextStyle(
-                  color: Colors.white,
-                  fontSize: 12,
-                  fontWeight: FontWeight.w800,
-                  letterSpacing: 0.8,
-                ),
-              ),
-            ],
           ),
         ),
       ),

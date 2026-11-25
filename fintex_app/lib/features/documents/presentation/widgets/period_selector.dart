@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../../../../core/l10n/translations.dart';
 import '../../../../core/theme/app_colors.dart';
 
 /// "Billing period" label with a month dropdown.
@@ -14,12 +15,17 @@ class PeriodSelector extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final isDe = Tr.currentLang == 'de';
     return Row(
       mainAxisAlignment: MainAxisAlignment.spaceBetween,
       children: [
-        const Text(
-          'Abrechnungszeitraum:',
-          style: TextStyle(color: AppColors.textPrimary, fontSize: 14, fontWeight: FontWeight.w700),
+        Text(
+          Tr.get('billingPeriod'),
+          style: const TextStyle(
+            color: AppColors.textPrimary,
+            fontSize: 14,
+            fontWeight: FontWeight.w700,
+          ),
         ),
         Container(
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 2),
@@ -31,11 +37,24 @@ class PeriodSelector extends StatelessWidget {
           child: DropdownButtonHideUnderline(
             child: DropdownButton<String>(
               value: value,
-              style: const TextStyle(color: AppColors.textPrimary, fontSize: 13, fontWeight: FontWeight.w700),
-              items: const [
-                DropdownMenuItem(value: '10_Oktober 2026', child: Text('10_Oktober 2026')),
-                DropdownMenuItem(value: '09_September 2026', child: Text('09_September 2026')),
-                DropdownMenuItem(value: '08_August 2026', child: Text('08_August 2026')),
+              style: const TextStyle(
+                color: AppColors.textPrimary,
+                fontSize: 13,
+                fontWeight: FontWeight.w700,
+              ),
+              items: [
+                DropdownMenuItem(
+                  value: '10_2026',
+                  child: Text(isDe ? 'Oktober 2026' : 'October 2026'),
+                ),
+                DropdownMenuItem(
+                  value: '09_2026',
+                  child: Text('September 2026'),
+                ),
+                DropdownMenuItem(
+                  value: '08_2026',
+                  child: Text('August 2026'),
+                ),
               ],
               onChanged: (val) {
                 if (val != null) onChanged(val);

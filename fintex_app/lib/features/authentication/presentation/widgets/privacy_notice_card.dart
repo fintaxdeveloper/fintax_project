@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../../../../core/l10n/translations.dart';
 import '../../../../core/theme/app_colors.dart';
 
 /// Info card explaining GoBD/GDPR data handling on the first-login screen.
@@ -25,21 +26,33 @@ class PrivacyNoticeCard extends StatelessWidget {
                   color: AppColors.primaryLight,
                   borderRadius: BorderRadius.circular(10),
                 ),
-                child: const Icon(Icons.privacy_tip_outlined, color: AppColors.primary, size: 22),
+                child: const Icon(
+                  Icons.privacy_tip_outlined,
+                  color: AppColors.primary,
+                  size: 22,
+                ),
               ),
               const SizedBox(width: 12),
-              const Expanded(
+              Expanded(
                 child: Text(
-                  'Datenschutzhinweis (GoBD & DSGVO)',
-                  style: TextStyle(color: AppColors.textPrimary, fontWeight: FontWeight.w700, fontSize: 15),
+                  Tr.get('privacyNoticeTitle'),
+                  style: const TextStyle(
+                    color: AppColors.textPrimary,
+                    fontWeight: FontWeight.w700,
+                    fontSize: 15,
+                  ),
                 ),
               ),
             ],
           ),
           const SizedBox(height: 12),
-          const Text(
-            'Ihre Daten und Belege werden verschlüsselt auf zertifizierten Servern in Deutschland gespeichert. Es erfolgt kein Training externer KI-Modelle mit Ihren Daten. Bitte vergeben Sie ein neues persönliches Passwort für Ihr Mandantenkonto.',
-            style: TextStyle(color: AppColors.textSecondary, fontSize: 13, height: 1.5),
+          Text(
+            Tr.get('privacyNoticeBody'),
+            style: const TextStyle(
+              color: AppColors.textSecondary,
+              fontSize: 13,
+              height: 1.5,
+            ),
           ),
         ],
       ),

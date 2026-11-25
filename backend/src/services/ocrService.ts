@@ -98,11 +98,11 @@ async function runTesseractOnImages(imgPaths: string[]): Promise<OcrPage[]> {
   return pages;
 }
 
-async function runWinRtOcrBatch(imgPaths: string[]): Promise<OcrPage[]> {
+async function runWinRtOcrBatch(imgPaths: string[], tag = ''): Promise<OcrPage[]> {
   if (imgPaths.length === 0) return [];
   const tmpDir = path.dirname(imgPaths[0]);
-  const listPath = path.join(tmpDir, 'files.json');
-  const scriptPath = path.join(tmpDir, 'run_ocr.ps1');
+  const listPath = path.join(tmpDir, `files${tag}.json`);
+  const scriptPath = path.join(tmpDir, `run_ocr${tag}.ps1`);
   fs.writeFileSync(listPath, JSON.stringify(imgPaths), 'utf-8');
 
   // Batch WinRT OCR script with 300-dpi upscale + grayscale contrast preprocessing + spatial line boxes
@@ -174,7 +174,7 @@ $out | ConvertTo-Json -Depth 5 -Compress
     const { stdout } = await execFileAsync(
       'powershell',
       ['-NoProfile', '-NonInteractive', '-MTA', '-ExecutionPolicy', 'Bypass', '-File', scriptPath],
-      { timeout: 120000, maxBuffer: 25 * 1024 * 1024 }
+      { timeout: 300000, maxBuffer: 25 * 1024 * 1024 }
     );
     const trimmed = (stdout || '').trim();
     if (!trimmed) return imgPaths.map((_, idx) => ({ page: idx + 1, text: '', source: 'winrt_ocr' }));
@@ -192,6 +192,85 @@ $out | ConvertTo-Json -Depth 5 -Compress
     console.warn('[OCR Service] WinRT batch OCR error:', err?.message);
     return imgPaths.map((_, idx) => ({ page: idx + 1, text: '', source: 'winrt_ocr' }));
   }
+}
+
+/**
+ * Large scanned PDFs (e.g. a 20-40 page Bankbelege bundle) used to run as ONE PowerShell batch with a 2-minute
+ * timeout: the batch was killed, every page came back empty and the bundle produced 0 Beleg records.
+ * Now pages are OCR'd in chunks of 6, 3 chunks in parallel, each with its own timeout.
+ */
+async function runWinRtOcrChunked(imgPaths: string[]): Promise<OcrPage[]> {
+  const CHUNK = 6;
+  const PARALLEL = 3;
+  const chunks: Array<{ start: number; paths: string[] }> = [];
+  for (let i = 0; i < imgPaths.length; i += CHUNK) chunks.push({ start: i, paths: imgPaths.slice(i, i + CHUNK) });
+  const out: OcrPage[] = new Array(imgPaths.length);
+  let next = 0;
+  const t0 = Date.now();
+  const worker = async () => {
+    while (true) {
+      const ci = next++;
+      if (ci >= chunks.length) return;
+      const { start, paths } = chunks[ci];
+      const res = await runWinRtOcrBatch(paths, `_c${ci}`);
+      for (let j = 0; j < paths.length; j++) {
+        const r = res[j] || { page: 0, text: '', source: 'winrt_ocr' as const };
+        out[start + j] = { ...r, page: start + j + 1 };
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(PARALLEL, chunks.length) }, () => worker()));
+  const emptyPages = out.filter((p) => !p.text).length;
+  console.log(
+    `[OCR Service] WinRT OCR: ${imgPaths.length} page(s) in ${((Date.now() - t0) / 1000).toFixed(1)} s (${chunks.length} chunk(s), ${emptyPages} empty)`
+  );
+  return out;
+}
+
+/** Readability score: how many common German/receipt words the OCR text contains. */
+function readableWordScore(text: string): number {
+  const m = (text || '')
+    .toLowerCase()
+    .match(/\b(?:der|die|das|und|mit|für|fur|von|zum|zur|ein|eine|eur|euro|gmbh|datum|rechnung|betrag|summe|gesamt|netto|brutto|mwst|ust|straße|strasse|str|tel|fax|kauf|vertrag|fahrzeug|käufer|verkäufer|preis|bar|kasse|beleg|nr)\b/g);
+  return m ? m.length : 0;
+}
+
+/** Page OCR text that is long but contains (almost) no real words -> likely scanned upside down. */
+function looksGarbled(text: string): boolean {
+  const t = (text || '').trim();
+  return t.length >= 60 && readableWordScore(t) < 2;
+}
+
+/** Writes 180°-rotated copies of the page images (Windows System.Drawing) and returns their paths. */
+async function rotateImages180(imgPaths: string[]): Promise<string[]> {
+  if (imgPaths.length === 0 || process.platform !== 'win32') return [];
+  const tmpDir = path.dirname(imgPaths[0]);
+  const pairs = imgPaths.map((p) => ({ src: p, dst: `${p}.r180.png` }));
+  const listPath = path.join(tmpDir, 'rotate_files.json');
+  const scriptPath = path.join(tmpDir, 'rotate180.ps1');
+  fs.writeFileSync(listPath, JSON.stringify(pairs), 'utf-8');
+  const ps = `
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Drawing
+$pairs = Get-Content -Raw -Encoding UTF8 '${listPath.replace(/\\/g, '\\\\')}' | ConvertFrom-Json
+foreach ($p in $pairs) {
+  try {
+    $img = [System.Drawing.Image]::FromFile($p.src)
+    $img.RotateFlip([System.Drawing.RotateFlipType]::Rotate180FlipNone)
+    $img.Save($p.dst, [System.Drawing.Imaging.ImageFormat]::Png)
+    $img.Dispose()
+  } catch { }
+}
+`.trim();
+  fs.writeFileSync(scriptPath, ps, 'utf-8');
+  try {
+    await execFileAsync('powershell', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', scriptPath], {
+      timeout: 120000,
+    });
+  } catch (e: any) {
+    console.warn('[OCR Service] rotate180 notice:', e?.message);
+  }
+  return pairs.map((p) => (fs.existsSync(p.dst) ? p.dst : ''));
 }
 
 export const ocrService = {
@@ -274,7 +353,30 @@ export const ocrService = {
         pages = await runTesseractOnImages(imgPaths);
       } else if (process.platform === 'win32') {
         console.log(`[OCR Service] Running offline CPU WinRT OCR on ${imgPaths.length} page(s) of ${path.basename(filePath)}...`);
-        pages = await runWinRtOcrBatch(imgPaths);
+        pages = await runWinRtOcrChunked(imgPaths);
+      }
+
+      // Upside-down scans: OCR text is garbage (e.g. "nz jnu ueump wetuujnwe") -> rotate 180° and read again,
+      // keep whichever version contains more real words.
+      if (process.platform === 'win32') {
+        const garbledIdx = pages.map((p, i) => (p && looksGarbled(p.text) ? i : -1)).filter((i) => i >= 0);
+        if (garbledIdx.length > 0) {
+          const rotated = await rotateImages180(garbledIdx.map((i) => imgPaths[i]));
+          const okIdx = garbledIdx.filter((_, k) => rotated[k]);
+          const okPaths = rotated.filter(Boolean);
+          if (okPaths.length > 0) {
+            const reread = await runWinRtOcrChunked(okPaths);
+            let fixed = 0;
+            okIdx.forEach((pageIdx, k) => {
+              const r = reread[k];
+              if (r && readableWordScore(r.text) > readableWordScore(pages[pageIdx].text)) {
+                pages[pageIdx] = { ...r, page: pageIdx + 1 };
+                fixed++;
+              }
+            });
+            console.log(`[OCR Service] Upside-down check: ${garbledIdx.length} garbled page(s), ${fixed} fixed by 180° rotation`);
+          }
+        }
       }
 
       if (pages.some((p) => p.text.length > 0)) {

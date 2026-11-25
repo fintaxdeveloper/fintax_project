@@ -1113,6 +1113,9 @@ Return ONLY JSON: { "results": [ { "id": 0, "gegenkonto": "....", "confidence": 
       .map((it) => Number(it.amount) || 0);
     const usedWithdrawal = new Array(withdrawalAmounts.length).fill(false);
 
+    // Beleg records that already got a booking-level "Doppelprüfung / handwritten correction" question (5d),
+    // so the record-level loop below does not ask the SAME question a second time.
+    const doubleReadAskedRecordIds = new Set<string>();
     const pushIssue = (it: BookingItem, issue: Omit<ReviewIssue, 'id' | 'lineKey' | 'booking' | 'resolved' | 'resolution'>) => {
       const key = ctx.lineKeys.get(it) || '';
       const res = ctx.resolvedKeys.get(key);
@@ -1424,7 +1427,12 @@ Return ONLY JSON: { "results": [ { "id": 0, "gegenkonto": "....", "confidence": 
 
       // 5d) Double-read mismatch, handwritten price correction, or unconfirmed amount -> CRITICAL Question (never auto-book silently)
       const mbAny: any = it.matchedBeleg;
+      // Item already has another question (e.g. unreadable date) -> that question covers this receipt; no 2nd record-level question
+      if (flagged && mbAny?.id && (mbAny.doubleReadMismatch || mbAny.handwrittenCorrection)) {
+        doubleReadAskedRecordIds.add(String(mbAny.id));
+      }
       if (!flagged && mbAny && (mbAny.doubleReadMismatch || mbAny.handwrittenCorrection)) {
+        if (mbAny.id) doubleReadAskedRecordIds.add(String(mbAny.id));
         pushIssue(it, {
           type: 'LARGE_CASH',
           categoryTab: 'DECISION',
@@ -1890,6 +1898,10 @@ Return ONLY JSON: { "results": [ { "id": 0, "gegenkonto": "....", "confidence": 
           const labelPartner = r.partner || (r.vin ? `Fahrzeug ${r.vin}` : `Seite ${(r.pages || []).join('-') || 1}`);
 
           const matHw = materializedByKey.get(hwKey);
+          if (!matHw && doubleReadAskedRecordIds.has(String(r.id))) {
+            // Same receipt already has the booking-level question -> no duplicate question
+            continue;
+          }
           if (matHw) {
             issues.push({
               id: matHw.resolutionKey,

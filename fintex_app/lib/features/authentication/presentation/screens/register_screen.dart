@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../../../../core/l10n/translations.dart';
 import '../../../../core/theme/app_colors.dart';
 import '../../../../core/widgets/app_snackbar.dart';
 import '../../../../core/widgets/primary_action_button.dart';
@@ -21,15 +22,17 @@ class _RegisterScreenState extends State<RegisterScreen> {
   bool _obscurePassword = true;
 
   void _handleRegister() {
-    if (_nameController.text.isEmpty || _emailController.text.isEmpty || _passwordController.text.isEmpty) {
-      AppSnackbar.error(context, 'Bitte alle erforderlichen Felder ausfüllen.');
+    if (_nameController.text.isEmpty ||
+        _emailController.text.isEmpty ||
+        _passwordController.text.isEmpty) {
+      AppSnackbar.error(context, Tr.get('errFillRequired'));
       return;
     }
     setState(() => _isLoading = true);
     Future.delayed(const Duration(seconds: 1), () {
       if (mounted) {
         setState(() => _isLoading = false);
-        AppSnackbar.success(context, 'Registrierung erfolgreich! Bitte melden Sie sich an.');
+        AppSnackbar.success(context, Tr.get('registerSuccess'));
         Navigator.pop(context);
       }
     });
@@ -46,58 +49,64 @@ class _RegisterScreenState extends State<RegisterScreen> {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: AppColors.background,
-      appBar: AppBar(title: const Text('Registrieren')),
-      body: SafeArea(
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.all(24),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              AuthTextField(
-                controller: _nameController,
-                labelText: 'Vollständiger Name',
-                hintText: 'Max Mustermann',
-                prefixIcon: Icons.person_outline,
+    return ValueListenableBuilder<String>(
+      valueListenable: Tr.languageNotifier,
+      builder: (context, _, _) {
+        return Scaffold(
+          backgroundColor: AppColors.background,
+          appBar: AppBar(title: Text(Tr.get('registerTitle'))),
+          body: SafeArea(
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.all(24),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  AuthTextField(
+                    controller: _nameController,
+                    labelText: Tr.get('fullName'),
+                    hintText: 'Max Mustermann',
+                    prefixIcon: Icons.person_outline,
+                  ),
+                  const SizedBox(height: 16),
+                  AuthTextField(
+                    controller: _emailController,
+                    labelText: Tr.get('email'),
+                    hintText: 'name@example.com',
+                    prefixIcon: Icons.email_outlined,
+                    keyboardType: TextInputType.emailAddress,
+                  ),
+                  const SizedBox(height: 16),
+                  AuthTextField(
+                    controller: _companyController,
+                    labelText: Tr.get('companyOptional'),
+                    hintText: 'Mustermann GmbH',
+                    prefixIcon: Icons.business_outlined,
+                  ),
+                  const SizedBox(height: 16),
+                  AuthTextField(
+                    controller: _passwordController,
+                    labelText: Tr.get('password'),
+                    hintText: '••••••••',
+                    prefixIcon: Icons.lock_outline,
+                    obscureText: _obscurePassword,
+                    suffixIcon: PasswordVisibilityToggle(
+                      obscured: _obscurePassword,
+                      onPressed: () =>
+                          setState(() => _obscurePassword = !_obscurePassword),
+                    ),
+                  ),
+                  const SizedBox(height: 28),
+                  PrimaryActionButton(
+                    label: Tr.get('createAccount'),
+                    isLoading: _isLoading,
+                    onPressed: _handleRegister,
+                  ),
+                ],
               ),
-              const SizedBox(height: 16),
-              AuthTextField(
-                controller: _emailController,
-                labelText: 'E-Mail Adresse',
-                hintText: 'name@beispiel.de',
-                prefixIcon: Icons.email_outlined,
-                keyboardType: TextInputType.emailAddress,
-              ),
-              const SizedBox(height: 16),
-              AuthTextField(
-                controller: _companyController,
-                labelText: 'Firmenname (optional)',
-                hintText: 'Mustermann GmbH',
-                prefixIcon: Icons.business_outlined,
-              ),
-              const SizedBox(height: 16),
-              AuthTextField(
-                controller: _passwordController,
-                labelText: 'Passwort',
-                hintText: '••••••••',
-                prefixIcon: Icons.lock_outline,
-                obscureText: _obscurePassword,
-                suffixIcon: PasswordVisibilityToggle(
-                  obscured: _obscurePassword,
-                  onPressed: () => setState(() => _obscurePassword = !_obscurePassword),
-                ),
-              ),
-              const SizedBox(height: 28),
-              PrimaryActionButton(
-                label: 'Konto erstellen',
-                isLoading: _isLoading,
-                onPressed: _handleRegister,
-              ),
-            ],
+            ),
           ),
-        ),
-      ),
+        );
+      },
     );
   }
 }
