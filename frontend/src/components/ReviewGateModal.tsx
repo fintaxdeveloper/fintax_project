@@ -926,6 +926,29 @@ export const ReviewGateModal: React.FC<ReviewGateModalProps> = ({
                               „{issue.matchedBeleg.snippet}“
                             </div>
                           )}
+                          {(issue.matchedBeleg as any).cropImageBase64 && (
+                            <div style={{ marginTop: 8 }}>
+                              <div style={{ fontSize: '0.72rem', fontWeight: 700, color: '#fbbf24', marginBottom: 4 }}>
+                                🖼️ {isDe ? 'Beleg-Ausschnitt zur Prüfung:' : 'Document Region Preview:'}
+                              </div>
+                              <img
+                                src={
+                                  String((issue.matchedBeleg as any).cropImageBase64).startsWith('data:')
+                                    ? (issue.matchedBeleg as any).cropImageBase64
+                                    : `data:image/jpeg;base64,${(issue.matchedBeleg as any).cropImageBase64}`
+                                }
+                                alt={issue.matchedBeleg.source_file}
+                                style={{
+                                  maxWidth: '100%',
+                                  maxHeight: 240,
+                                  borderRadius: 8,
+                                  border: '1px solid rgba(148, 163, 184, 0.35)',
+                                  objectFit: 'contain',
+                                  background: '#0f172a',
+                                }}
+                              />
+                            </div>
+                          )}
                         </div>
                       )}
 

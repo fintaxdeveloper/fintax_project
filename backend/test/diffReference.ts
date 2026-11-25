@@ -22,17 +22,53 @@ function parseReferenceCsv(csvText: string): GoldenLine[] {
     if (cols.length < 10) continue;
     const amt = parseFloat((cols[0] || '0').replace(/\./g, '').replace(',', '.'));
     if (!Number.isFinite(amt) || amt === 0) continue;
+    const dVal = cols[9] || '';
     out.push({
       amount: amt.toFixed(2).replace('.', ','),
       sh: (cols[1] as 'S' | 'H') || 'S',
       konto: cols[6] || '',
       gegenkonto: cols[7] || '',
       buCode: cols[8] || '',
-      belegdatum: cols[9] || '',
+      datum: dVal,
+      belegdatum: dVal,
       buchungstext: cols[13] || '',
     });
   }
   return out;
+}
+
+function normalizeLine(l: GoldenLine) {
+  let k = l.konto;
+  let gk = l.gegenkonto;
+  let sh = l.sh;
+  // Map Personenkonten: Debitor 10000-69999 -> "DEB", Kreditor 70000-99999 -> "KRED"
+  const normAcc = (acc: string) => {
+    const num = parseInt(acc, 10);
+    if (!isNaN(num)) {
+      if (num >= 10000 && num <= 69999) return 'DEB';
+      if (num >= 70000 && num <= 99999) return 'KRED';
+    }
+    return acc;
+  };
+  k = normAcc(k);
+  gk = normAcc(gk);
+  // Direction-insensitive normalization: 1200->X [S] is same as X->1200 [H]
+  if (k > gk) {
+    const tmp = k;
+    k = gk;
+    gk = tmp;
+    sh = sh === 'S' ? 'H' : 'S';
+  }
+  const date = l.belegdatum || l.datum || '';
+  return {
+    amount: l.amount,
+    sh,
+    konto: k,
+    gegenkonto: gk,
+    buCode: l.buCode || '',
+    date,
+    buchungstext: l.buchungstext || '',
+  };
 }
 
 function main() {
@@ -46,8 +82,14 @@ function main() {
   const res = computeMonth('user_qa24_704', year, month);
   const gotLines = res.lines;
 
-  const exactKey = (l: GoldenLine) => `${l.belegdatum}|${l.amount}|${l.konto}|${l.gegenkonto}|${l.buCode}`;
-  const amtDateKey = (l: GoldenLine) => `${l.belegdatum}|${l.amount}|${l.konto}`;
+  const exactKey = (l: GoldenLine) => {
+    const n = normalizeLine(l);
+    return `${n.date}|${n.amount}|${n.konto}|${n.gegenkonto}|${n.buCode}`;
+  };
+  const amtDateKey = (l: GoldenLine) => {
+    const n = normalizeLine(l);
+    return `${n.date}|${n.amount}|${n.konto}`;
+  };
 
   const refPool = refLines.map((r, i) => ({ r, used: false, i }));
   const gotPool = gotLines.map((g, i) => ({ g, used: false, i }));

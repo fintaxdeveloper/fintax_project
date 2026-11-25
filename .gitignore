@@ -61,3 +61,12 @@ Thumbs.db
 .packages
 *.pubcache
 *.pub
+
+# Client data (DSGVO) - never commit
+storage/
+backend/storage/
+backend/storage_local/
+backend/local_drive_test/
+storage_backup_*/
+testdata/pizza_amore_2026_06/
+*.pdf

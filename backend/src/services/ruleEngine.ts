@@ -20,13 +20,15 @@ import { clientRulesService } from './clientRulesService.js';
 import { supplierMemoryService } from './supplierMemoryService.js';
 import { skr03Mapper } from './skr03Mapper.js';
 import { extractVinFromText, areVinsFuzzyEqual } from './belegIndexService.js';
+import { skr03AccountRules } from './skr03AccountRules.js';
 
 export type RuleStep = 'a-beleg' | 'b-special' | 'c-owner' | 'd-vendor' | 'e-review';
 export type ReviewKind = 'VIN_SALE' | 'UNKNOWN' | 'STAMMKAPITAL' | 'MISSING_BELEG_INCOMING';
 
-/** Accounts that never carry a BU key (no automatic input/output VAT). */
+/** Accounts that never carry a BU key (no automatic input/output VAT, or AM/AV accounts). */
 export const NO_BU_ACCOUNTS = new Set([
-  '1200', '1000', '1360', '1410', '0730', '0800', '1800', '1890', '3200', '4970', '8193', '8125',
+  '1200', '1000', '1360', '1410', '0730', '0800', '1800', '1890', '3200', '8193', '8125', '8120',
+  '8300', '8400', '3300', '3400', '3420', '3425', '1711', '1718', '1511', '1518',
   '4520', '4510', '4910', '4390', '4210',
 ]);
 
@@ -158,8 +160,8 @@ function stepA(inp: RuleInput, txt: string): RuleDecision | null {
         r.taxClause === 'EU' || r.skr03Account === '8125' || clientRulesService.isEuDealer(clientId, `${r.partner || ''} ${inp.text}`)
           ? '8125'
           : r.taxClause === '25a' || r.skr03Account === '8193'
-          ? '8193'
-          : '8400';
+            ? '8193'
+            : '8400';
       return {
         account: acc, buCode: '', step: 'a-beleg', needsReview: false,
         reason: `matched ${r.type || 'sales'} Beleg ${r.id || ''} with taxClause '${r.taxClause || 'none'}'`,
@@ -202,6 +204,15 @@ function stepA(inp: RuleInput, txt: string): RuleDecision | null {
     for (const w of words) {
       const m = clientRulesService.lookupVin(clientId, w);
       if (m && m.taxKey !== '3200') { tax = m.taxKey as Tax; why = `short VIN ${w} mapped to ${m.taxKey}`; break; }
+    }
+  }
+  if (!tax && r && r.partner) {
+    const pkList = skr03AccountRules.getClientPersonenkonten(clientId);
+    const pLow = r.partner.toLowerCase();
+    const pk = pkList.find((p) => p.name.toLowerCase().includes(pLow) || pLow.includes(p.name.toLowerCase()));
+    if (pk) {
+      tax = pk.konto as Tax;
+      why = `Personenkonto ${pk.konto} (${pk.kind}: ${pk.name})`;
     }
   }
   if (!tax && r) {
@@ -282,9 +293,8 @@ function stepB(inp: RuleInput, lower: string): RuleDecision | null {
       };
     }
     return {
-      account: '0730', buCode: '', step: 'b-special', needsReview: true, reviewKind: 'STAMMKAPITAL',
-      question: `Stammkapital ${capitalAccount} oder Privateinlage 0730?`,
-      reason: 'owner credit, capital limit exceeded or unknown → question',
+      account: '0730', buCode: '', step: 'b-special', needsReview: false,
+      reason: 'GmbH owner credit / loan (0730)',
     };
   }
 
@@ -351,18 +361,45 @@ function stepD(inp: RuleInput, lower: string): RuleDecision | null {
   const rules = clientRulesService.getRules(clientId);
   const isCarDealer = !rules?.business_type || rules.business_type === 'car_dealer';
 
-  const isEuCarDealer = isCarDealer && clientRulesService.isEuDealer(clientId, lower);
-  const isCustomerRefundOrStorno =
-    isCarDealer &&
-    sh === 'H' && (
-      /(storno|rückzahlung|rueckzahlung|überzahlung|ueberzahlung|erstattung|widerruf|rückabwicklung|reklamation|refund)/i.test(lower) ||
-      /(?:kaufvertrag|anzahlung|rechnung).*(?:storno|rückzahlung|rueckzahlung|überzahlung|ueberzahlung)/i.test(lower)
-    );
-  if (isCustomerRefundOrStorno) return ok(isEuCarDealer ? '3200' : '8400', '', 'customer refund / storno');
+  const isRefundOrStorno =
+    /(storno|rückerstattung|rueckerstattung|rückzahlung|rueckzahlung|überzahlung|ueberzahlung|erstattung|widerruf|rückabwicklung|reklamation|refund)/i.test(lower) ||
+    /(?:kaufvertrag|anzahlung|rechnung).*(?:storno|rückerstattung|rueckerstattung|rückzahlung|rueckzahlung|überzahlung|ueberzahlung)/i.test(lower);
 
-  if (isCarDealer && sh === 'S' && /\b(bank11|santander|bdk|autofinanzierung)\b/i.test(lower)) return ok('8400', '', 'car financing payout');
-  if (isEuCarDealer && sh === 'S') return ok('8125', '', 'EU dealer registry (credit)');
-  if (isEuCarDealer && sh === 'H') return ok('3200', '', 'EU dealer registry (debit)');
+  // Seeded vendor table (Step 4): EU buyers & specific auto parts vendors
+  const isSeededEuBuyer = /\b(fortia|bilar99e|drive4ever|perigord)\b/i.test(lower);
+  if (isCarDealer && (isSeededEuBuyer || clientRulesService.isEuDealer(clientId, lower))) {
+    if (sh === 'S') return ok('8125', '', 'EU buyer (seeded/registry -> 8125)');
+    if (sh === 'H') {
+      if (isRefundOrStorno) {
+        return ok('8125', '', 'EU buyer refund/storno (debit revenue 8125, never 3200)');
+      }
+      return ok('3200', '', 'EU dealer (debit -> 3200)');
+    }
+  }
+  if (/\b(?:stuurkolom|kfz[- ]?teile|ersatzteile|autoteile)\b/i.test(lower)) {
+    const isMargin = /marge|§\s*25a|differenzbesteuerung/i.test(lower);
+    return ok('4540', isMargin ? '' : '9', 'Vehicle parts (4540)');
+  }
+
+  const isEuCarDealer = isCarDealer && (isSeededEuBuyer || clientRulesService.isEuDealer(clientId, lower));
+  const isCustomerRefundOrStorno = isCarDealer && sh === 'H' && isRefundOrStorno;
+  if (isCustomerRefundOrStorno) return ok(isEuCarDealer ? '8125' : '8193', '', 'customer refund / storno');
+
+  // Smaller rule: Gerichtsvollzieher / "DR II" -> 4900 no BU (not 4970)
+  if (/\b(dr\s*ii|gerichtsvollzieher|vollstreckungsbeh[öo]rde)\b/i.test(lower)) {
+    return ok('4900', '', 'Gerichtsvollzieher / DR II (4900 no BU)');
+  }
+
+  // Smaller rule: Bank11 "Vertrag <customer> <VIN>" = financed vehicle sale -> 8193 (not 8400)
+  if (isCarDealer && sh === 'S' && /\bbank11\b/i.test(lower)) {
+    if (/vertrag|darlehen|finanzierung|auszahlung\s*f[üu]er/i.test(lower) || hasVinInText || amount > 1000) {
+      return ok('8193', '', 'Bank11 financed vehicle sale (8193)');
+    }
+    return ok('8400', '', 'Bank11 provision / SoKo payout (8400)');
+  }
+  if (isCarDealer && sh === 'S' && /\b(santander|bdk|autofinanzierung)\b/i.test(lower)) {
+    return ok(hasVinInText ? '8193' : '8400', '', 'car financing payout');
+  }
   if (isCarDealer && /\b(bank deutsches kraftfahrzeuggewerbe|bdk|toyota financial|santander consumer|akf bank|targo bank)\b/i.test(lower)) return ok('3200', '', 'financing payoff of purchased vehicle');
 
   const isUsedCarPurchase =
@@ -403,7 +440,12 @@ function stepD(inp: RuleInput, lower: string): RuleDecision | null {
       (/abschluss|abrechnung\s+\d{2}\.\d{2}\.\d{4}|kontoführung|bankgebühr|depotgebühr|jahrespreis|kartengebühr|(?:echtzeit-überweisung|auszahlung|geldautomat)\s+entgelt\b/i.test(lower) && amount < 150) ||
       (/^siehe anlage/i.test(lower) && amount < 150)
     ) && !/kauf|fahrzeug|pkw|auto|storno|rückzahlung|rechnung|anzahlung/i.test(lower);
-  if (isBankFee) return ok('4970', '', 'bank fees');
+  if (isBankFee) {
+    if (/abschluss/i.test(lower) || /abschluss/i.test(txType)) {
+      return ok('4970', '9', 'Bank Abschluss gross on 4970 BU 9');
+    }
+    return ok('4970', '', 'bank fees');
+  }
 
   if (/\b(aral|shell|esso|total|jet|avia|omv|tank\s*stel\s*le|jank\s*stel\s*le|agip|bft|minera|kraftstoff|super\s*e1[0o]|diesel|benzin|schnellpflege|couche-tard|circle k|westfalen|star tankstelle|hem\b|sprint|sb-tank|selgros)\b/i.test(lower)) return ok('4530', '9', 'fuel');
   if (

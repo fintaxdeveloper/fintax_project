@@ -1,5 +1,6 @@
 import fs from 'fs';
 import path from 'path';
+import { getStorageDir } from './envConfig.js';
 
 /**
  * AI Extraction Cache (keyed by SHA-256 file checksum)
@@ -10,7 +11,7 @@ import path from 'path';
  * Bump CACHE_VERSION whenever the extraction prompts / logic change to invalidate old entries.
  */
 const CACHE_VERSION = 1;
-const STORAGE_DIR = path.resolve(process.cwd(), '../storage');
+const STORAGE_DIR = getStorageDir();
 const CACHE_FILE = path.join(STORAGE_DIR, 'ai_extraction_cache.json');
 const MAX_ENTRIES = 500;
 

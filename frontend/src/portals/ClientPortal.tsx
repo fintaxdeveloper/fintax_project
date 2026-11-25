@@ -141,13 +141,31 @@ export const ClientPortal: React.FC<ClientPortalProps> = ({
   // Active Submission Modal
   const [activeModal, setActiveModal] = useState<ModalCategory>(null);
 
-  // Modal Form State
+  // Modal Form State (Step 2: Month and Year have no default)
   const isDe = lang === 'de';
-  const [selectedMonth, setSelectedMonth] = useState(isDe ? 'Januar' : 'January');
-  const [selectedYear, setSelectedYear] = useState('2026');
+  const [selectedMonth, setSelectedMonth] = useState('');
+  const [selectedYear, setSelectedYear] = useState('');
   const [selectedTypes, setSelectedTypes] = useState<string[]>([]);
   const [note, setNote] = useState('');
   const [modalFiles, setModalFiles] = useState<File[]>([]);
+  type UploadSlotKey = 'Kontoauszug' | 'Bankbelege' | 'Kassebelege' | 'Sonstiges';
+  const [slotFiles, setSlotFiles] = useState<Record<UploadSlotKey, File[]>>({
+    Kontoauszug: [],
+    Bankbelege: [],
+    Kassebelege: [],
+    Sonstiges: [],
+  });
+  const [dragOverSlot, setDragOverSlot] = useState<UploadSlotKey | null>(null);
+  const [uploadWarningState, setUploadWarningState] = useState<{
+    warnings: string[];
+    filename: string;
+  } | null>(null);
+  const slotInputRefs = {
+    Kontoauszug: useRef<HTMLInputElement>(null),
+    Bankbelege: useRef<HTMLInputElement>(null),
+    Kassebelege: useRef<HTMLInputElement>(null),
+    Sonstiges: useRef<HTMLInputElement>(null),
+  };
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [reviewGateOpen, setReviewGateOpen] = useState(false);
   const [currentReviewReport, setCurrentReviewReport] = useState<any>(null);
@@ -191,49 +209,12 @@ export const ClientPortal: React.FC<ClientPortalProps> = ({
     window.dispatchEvent(new CustomEvent('fintax_doc_updated'));
   };
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const dropzoneInputRef = useRef<HTMLInputElement>(null);
   const [isDragOver, setIsDragOver] = useState(false);
-  const [isQuickUploading, setIsQuickUploading] = useState(false);
 
-  const handleQuickDrop = async (e: React.DragEvent) => {
+  const handleQuickDrop = (e: React.DragEvent) => {
     e.preventDefault();
     setIsDragOver(false);
-    if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
-      setIsQuickUploading(true);
-      for (let i = 0; i < e.dataTransfer.files.length; i++) {
-        const file = e.dataTransfer.files[i];
-        try {
-          await _onUpload(file, '01_FiBu');
-          success(
-            isDe ? `"${file.name}" erfolgreich hochgeladen und analysiert!` : `"${file.name}" uploaded and processed!`,
-            isDe ? 'Beleg hochgeladen' : 'Document uploaded'
-          );
-        } catch (err: any) {
-          error(err?.message || 'Upload failed', 'Upload Error');
-        }
-      }
-      setIsQuickUploading(false);
-    }
-  };
-
-  const handleQuickFileSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    if (e.target.files && e.target.files.length > 0) {
-      setIsQuickUploading(true);
-      for (let i = 0; i < e.target.files.length; i++) {
-        const file = e.target.files[i];
-        try {
-          await _onUpload(file, '01_FiBu');
-          success(
-            isDe ? `"${file.name}" erfolgreich hochgeladen und analysiert!` : `"${file.name}" uploaded and processed!`,
-            isDe ? 'Beleg hochgeladen' : 'Document uploaded'
-          );
-        } catch (err: any) {
-          error(err?.message || 'Upload failed', 'Upload Error');
-        }
-      }
-      setIsQuickUploading(false);
-      if (e.target) e.target.value = '';
-    }
+    openModal('ACCOUNTING');
   };
 
   // Submissions search & filter
@@ -617,26 +598,13 @@ export const ClientPortal: React.FC<ClientPortalProps> = ({
       hasMonthYear: true,
       folderCategory: '01_FiBu',
       notePlaceholder: isDe ? 'z.B. Kontoauszug, Bankbelege oder Kassebelege für den Monat...' : 'e.g. Bank statement, Bankbelege or Kassebelege for the month...',
-      col1: isDe ? [
+      col1: [
         'Kontoauszug',
         'Bankbelege',
         'Kassebelege',
         'Sonstiges',
-      ] : [
-        'Kontoauszug',
-        'Bankbelege',
-        'Kassebelege',
-        'Other',
       ],
-      col2: isDe ? [
-        'Eingangsrechnungen',
-        'Kassenbelege',
-        'Tankbelege',
-      ] : [
-        'Entertainment Expenses Receipts',
-        'Fuel Receipts',
-        'Other',
-      ],
+      col2: [],
     },
     CORRESPONDENCE: {
       title: isDe ? 'Schriftverkehr einreichen' : 'Submit Correspondence Documents',
@@ -660,9 +628,18 @@ export const ClientPortal: React.FC<ClientPortalProps> = ({
 
   const openModal = (cat: ModalCategory) => {
     setActiveModal(cat);
+    setSelectedMonth('');
+    setSelectedYear('');
     setSelectedTypes([]);
     setNote('');
     setModalFiles([]);
+    setSlotFiles({
+      Kontoauszug: [],
+      Bankbelege: [],
+      Kassebelege: [],
+      Sonstiges: [],
+    });
+    setUploadWarningState(null);
 
     if (cat === 'ACCOUNTING') {
       // Whenever user opens/tabs on Financial Accounting: ensure current year folder is created in Google Drive & Vault
@@ -680,9 +657,52 @@ export const ClientPortal: React.FC<ClientPortalProps> = ({
 
   const closeModal = () => {
     setActiveModal(null);
+    setSelectedMonth('');
+    setSelectedYear('');
     setSelectedTypes([]);
     setNote('');
     setModalFiles([]);
+    setSlotFiles({
+      Kontoauszug: [],
+      Bankbelege: [],
+      Kassebelege: [],
+      Sonstiges: [],
+    });
+    setUploadWarningState(null);
+  };
+
+  const SLOT_CHANNEL_MAP: Record<UploadSlotKey, 'statement' | 'bank' | 'kasse' | 'unknown'> = {
+    Kontoauszug: 'statement',
+    Bankbelege: 'bank',
+    Kassebelege: 'kasse',
+    Sonstiges: 'unknown',
+  };
+
+  const handleSlotFileSelect = (slot: UploadSlotKey, e: React.ChangeEvent<HTMLInputElement>) => {
+    if (e.target.files && e.target.files.length > 0) {
+      const filesArray = Array.from(e.target.files);
+      setSlotFiles((prev) => ({ ...prev, [slot]: [...prev[slot], ...filesArray] }));
+      setUploadWarningState(null);
+      e.target.value = '';
+    }
+  };
+
+  const handleSlotDrop = (slot: UploadSlotKey, e: React.DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    setDragOverSlot(null);
+    if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+      const filesArray = Array.from(e.dataTransfer.files);
+      setSlotFiles((prev) => ({ ...prev, [slot]: [...prev[slot], ...filesArray] }));
+      setUploadWarningState(null);
+    }
+  };
+
+  const removeSlotFile = (slot: UploadSlotKey, index: number) => {
+    setSlotFiles((prev) => ({
+      ...prev,
+      [slot]: prev[slot].filter((_, i) => i !== index),
+    }));
+    setUploadWarningState(null);
   };
 
   const toggleType = (t: string) => {
@@ -710,39 +730,62 @@ export const ClientPortal: React.FC<ClientPortalProps> = ({
     setModalFiles((prev) => prev.filter((_, i) => i !== index));
   };
 
-  const handleSubmitModal = async () => {
-    if (modalFiles.length === 0) {
+  const totalAccountingSlotFiles =
+    slotFiles.Kontoauszug.length +
+    slotFiles.Bankbelege.length +
+    slotFiles.Kassebelege.length +
+    slotFiles.Sonstiges.length;
+
+  const handleSubmitModal = async (forceSave = false) => {
+    if (!activeModal) return;
+    const config = modalConfigs[activeModal];
+
+    if (config.hasMonthYear && (!selectedMonth || !selectedYear)) {
+      error(isDe ? 'Bitte wählen Sie Monat und Jahr aus.' : 'Please select both Month and Year.');
+      return;
+    }
+
+    const uploadQueue: Array<{ file: File; slot?: UploadSlotKey; paymentChannel?: string }> =
+      activeModal === 'ACCOUNTING'
+        ? (['Kontoauszug', 'Bankbelege', 'Kassebelege', 'Sonstiges'] as UploadSlotKey[]).flatMap((slot) =>
+            slotFiles[slot].map((file) => ({
+              file,
+              slot,
+              paymentChannel: SLOT_CHANNEL_MAP[slot],
+            }))
+          )
+        : modalFiles.map((file) => ({ file }));
+
+    if (uploadQueue.length === 0) {
       error(isDe ? 'Bitte wählen Sie mindestens eine Datei aus.' : 'Please select at least one document to submit.');
       return;
     }
 
-    if (!activeModal) return;
-    const config = modalConfigs[activeModal];
-
     setIsSubmitting(true);
+    setUploadWarningState(null);
     try {
       let lastPipelineSummary: any = null;
       let lastExpiryInfo: any = null;
       let lastReviewReport: any = null;
       let lastDocId: string | undefined = undefined;
 
-      for (const file of modalFiles) {
+      for (const item of uploadQueue) {
+        const { file, slot, paymentChannel } = item;
         const formData = new FormData();
         formData.append('document', file);
         formData.append('category', config.folderCategory);
         formData.append('client_id', user?.id || 'user_client_1');
         formData.append('notes', note);
-        formData.append('sub_types', JSON.stringify(selectedTypes));
-        if (activeModal === 'ACCOUNTING') {
-          const slot = selectedTypes.find((s) => s === 'Kontoauszug' || s === 'Bankbelege' || s === 'Kassebelege');
-          const channel = slot === 'Kassebelege' || /kasse/i.test(file.name) ? 'kasse' : 'bank';
-          formData.append('paymentChannel', channel);
-          if (slot) formData.append('uploadSlot', slot);
+        formData.append('sub_types', JSON.stringify(slot ? [slot] : selectedTypes));
+        if (activeModal === 'ACCOUNTING' && slot && paymentChannel) {
+          formData.append('paymentChannel', paymentChannel);
+          formData.append('uploadSlot', slot);
         }
         if (config.hasMonthYear) {
           formData.append('month', selectedMonth);
           formData.append('year', selectedYear);
         }
+        formData.append('require_confirmation', forceSave ? 'false' : 'true');
 
         const res = await fetch(`${API_BASE}/documents/upload`, {
           method: 'POST',
@@ -755,6 +798,14 @@ export const ClientPortal: React.FC<ClientPortalProps> = ({
         }
 
         const resData = await res.json();
+        if (resData?.requires_confirmation && Array.isArray(resData.warnings) && resData.warnings.length > 0) {
+          setUploadWarningState({
+            warnings: resData.warnings,
+            filename: resData.filename || file.name,
+          });
+          setIsSubmitting(false);
+          return;
+        }
         if (resData?.pipeline_summary) {
           lastPipelineSummary = resData.pipeline_summary;
         }
@@ -1033,16 +1084,6 @@ export const ClientPortal: React.FC<ClientPortalProps> = ({
         {/* ── OVERVIEW HERO & 4 CORE ACTION CARDS (SHOWN ON DASHBOARD/OVERVIEW) ── */}
         {activeInternalTab === 'OVERVIEW' && (
           <>
-            {/* Hidden Input for Instant Quick Dropzone */}
-            <input
-              type="file"
-              ref={dropzoneInputRef}
-              style={{ display: 'none' }}
-              multiple
-              accept=".pdf,.png,.jpg,.jpeg,.csv,.xlsx,.xml"
-              onChange={handleQuickFileSelect}
-            />
-
             {/* ── 1. MODERN EXECUTIVE GREETING & ACTION BAR (LIGHT LUXURY) ── */}
             <div className="fintax-greeting-card" style={{
               background: '#ffffff',
@@ -1431,13 +1472,13 @@ export const ClientPortal: React.FC<ClientPortalProps> = ({
               </div>
             </div>
 
-            {/* ── 3. SMART DRAG & DROP QUICK-DROPZONE (DIRECT ON DASHBOARD) ── */}
+            {/* ── 3. SMART DRAG & DROP QUICK-DROPZONE (OPENS 4-ZONE UPLOAD MODAL) ── */}
             <div
               className="fintax-dropzone"
               onDragOver={(e) => { e.preventDefault(); setIsDragOver(true); }}
               onDragLeave={() => setIsDragOver(false)}
               onDrop={handleQuickDrop}
-              onClick={() => dropzoneInputRef.current?.click()}
+              onClick={() => openModal('ACCOUNTING')}
               style={{
                 background: isDragOver ? '#eff6ff' : '#ffffff',
                 border: isDragOver ? '2px dashed #2563eb' : '2px dashed #cbd5e1',
@@ -1478,9 +1519,7 @@ export const ClientPortal: React.FC<ClientPortalProps> = ({
               </div>
 
               <div style={{ fontWeight: 700, fontSize: '1rem', color: '#0f172a' }}>
-                {isQuickUploading
-                  ? (isDe ? '⏳ Dokumente werden hochgeladen & von KI analysiert...' : '⏳ Uploading & running AI accounting analysis...')
-                  : (isDe ? 'Belege, Rechnungen oder Kontoauszüge hier hineinziehen' : 'Drag & drop receipts, invoices or bank statements here')}
+                {isDe ? 'Belege, Rechnungen oder Kontoauszüge hier hineinziehen' : 'Drag & drop receipts, invoices or bank statements here'}
               </div>
 
               <p style={{ margin: '4px 0 12px 0', fontSize: '0.85rem', color: '#64748b' }}>
@@ -1493,7 +1532,7 @@ export const ClientPortal: React.FC<ClientPortalProps> = ({
                 type="button"
                 onClick={(e) => {
                   e.stopPropagation();
-                  dropzoneInputRef.current?.click();
+                  openModal('ACCOUNTING');
                 }}
                 style={{
                   background: '#f1f5f9',
@@ -4117,216 +4156,475 @@ export const ClientPortal: React.FC<ClientPortalProps> = ({
               </div>
             )}
 
-            {/* Month & Year Selectors (For Payroll, Accounting, Correspondence) */}
+            {/* Month & Year Selectors (For Payroll, Accounting, Correspondence) — Step 2: No default */}
             {currentConfig.hasMonthYear && (
-              <div className="fintax-grid-2" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 16, marginBottom: 20 }}>
-                <div>
-                  <label style={{ display: 'block', fontSize: '0.75rem', fontWeight: 700, color: '#64748b', marginBottom: 6, letterSpacing: '0.04em' }}>
-                    {isDe ? 'MONAT' : 'MONTH'}
-                  </label>
-                  <select
-                    value={selectedMonth}
-                    onChange={(e) => setSelectedMonth(e.target.value)}
-                    style={{
-                      width: '100%',
-                      padding: '10px 14px',
-                      borderRadius: 10,
-                      border: '1.5px solid #e2e8f0',
-                      background: '#f8fafc',
-                      fontSize: '0.9rem',
-                      fontWeight: 600,
-                      color: '#0f172a',
-                      outline: 'none',
-                    }}
-                  >
-                    {displayMonths.map((m) => (
-                      <option key={m} value={m}>{m}</option>
-                    ))}
-                  </select>
+              <>
+                <div className="fintax-grid-2" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 16, marginBottom: 14 }}>
+                  <div>
+                    <label style={{ display: 'block', fontSize: '0.75rem', fontWeight: 700, color: '#64748b', marginBottom: 6, letterSpacing: '0.04em' }}>
+                      {isDe ? 'MONAT *' : 'MONTH *'}
+                    </label>
+                    <select
+                      value={selectedMonth}
+                      onChange={(e) => {
+                        setSelectedMonth(e.target.value);
+                        setUploadWarningState(null);
+                      }}
+                      style={{
+                        width: '100%',
+                        padding: '10px 14px',
+                        borderRadius: 10,
+                        border: `1.5px solid ${selectedMonth ? '#2563eb' : '#cbd5e1'}`,
+                        background: selectedMonth ? '#ffffff' : '#f8fafc',
+                        fontSize: '0.9rem',
+                        fontWeight: 600,
+                        color: selectedMonth ? '#0f172a' : '#64748b',
+                        outline: 'none',
+                      }}
+                    >
+                      <option value="">{isDe ? '— Monat wählen —' : '— Select Month —'}</option>
+                      {displayMonths.map((m) => (
+                        <option key={m} value={m}>{m}</option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label style={{ display: 'block', fontSize: '0.75rem', fontWeight: 700, color: '#64748b', marginBottom: 6, letterSpacing: '0.04em' }}>
+                      {isDe ? 'JAHR *' : 'YEAR *'}
+                    </label>
+                    <select
+                      value={selectedYear}
+                      onChange={(e) => {
+                        setSelectedYear(e.target.value);
+                        setUploadWarningState(null);
+                      }}
+                      style={{
+                        width: '100%',
+                        padding: '10px 14px',
+                        borderRadius: 10,
+                        border: `1.5px solid ${selectedYear ? '#2563eb' : '#cbd5e1'}`,
+                        background: selectedYear ? '#ffffff' : '#f8fafc',
+                        fontSize: '0.9rem',
+                        fontWeight: 600,
+                        color: selectedYear ? '#0f172a' : '#64748b',
+                        outline: 'none',
+                      }}
+                    >
+                      <option value="">{isDe ? '— Jahr wählen —' : '— Select Year —'}</option>
+                      {years.map((y) => (
+                        <option key={y} value={y}>{y}</option>
+                      ))}
+                    </select>
+                  </div>
                 </div>
 
-                <div>
-                  <label style={{ display: 'block', fontSize: '0.75rem', fontWeight: 700, color: '#64748b', marginBottom: 6, letterSpacing: '0.04em' }}>
-                    {isDe ? 'JAHR' : 'YEAR'}
-                  </label>
-                  <select
-                    value={selectedYear}
-                    onChange={(e) => setSelectedYear(e.target.value)}
+                {/* Confirm Line: "Upload to <Client> (<Mandant-Nr>) - <Monat> <Jahr>?" */}
+                {selectedMonth && selectedYear ? (
+                  <div
                     style={{
-                      width: '100%',
+                      marginBottom: 18,
                       padding: '10px 14px',
                       borderRadius: 10,
-                      border: '1.5px solid #e2e8f0',
-                      background: '#f8fafc',
-                      fontSize: '0.9rem',
-                      fontWeight: 600,
-                      color: '#0f172a',
-                      outline: 'none',
+                      background: '#eff6ff',
+                      border: '1.5px solid #93c5fd',
+                      color: '#1e3a8a',
+                      fontSize: '0.88rem',
+                      fontWeight: 700,
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: 8,
                     }}
                   >
-                    {years.map((y) => (
-                      <option key={y} value={y}>{y}</option>
-                    ))}
-                  </select>
-                </div>
-              </div>
+                    <span>📌</span>
+                    <span>
+                      {(() => {
+                        const clientDisplay = user?.name || 'QA24 GmbH';
+                        const mandantNr =
+                          user?.clientNumber ||
+                          (user as any)?.client_number ||
+                          (user?.id === 'user_qa24_704' ? '726' : user?.id === 'user_pizza_amore' ? '1001' : user?.id || '726');
+                        return `Upload to ${clientDisplay} (${mandantNr}) - ${selectedMonth} ${selectedYear}?`;
+                      })()}
+                    </span>
+                  </div>
+                ) : (
+                  <div
+                    style={{
+                      marginBottom: 18,
+                      padding: '8px 12px',
+                      borderRadius: 8,
+                      background: '#fffbeb',
+                      border: '1px solid #fde68a',
+                      color: '#92400e',
+                      fontSize: '0.8rem',
+                      fontWeight: 600,
+                    }}
+                  >
+                    {isDe
+                      ? '⚠️ Bitte wählen Sie zuerst Monat und Jahr aus, um den Upload freizuschalten.'
+                      : '⚠️ Please choose both Month and Year above to enable uploading.'}
+                  </div>
+                )}
+              </>
             )}
 
-            {/* Document Types Checklist (2-Column Checkboxes Matching Concept Screenshot) */}
-            <div style={{ marginBottom: 22 }}>
-              <label style={{ display: 'block', fontSize: '0.75rem', fontWeight: 700, color: '#64748b', marginBottom: 8, letterSpacing: '0.04em' }}>
-                {isDe ? 'ART DER UNTERLAGEN' : 'DOCUMENT TYPES'}
-              </label>
+            {/* STEP 2 Requirement 1: 4 SEPARATE drop zones for ACCOUNTING: [Kontoauszug] [Bankbelege] [Kassebelege] [Sonstiges] */}
+            {activeModal === 'ACCOUNTING' ? (
+              <div style={{ marginBottom: 22 }}>
+                <label style={{ display: 'block', fontSize: '0.75rem', fontWeight: 700, color: '#64748b', marginBottom: 10, letterSpacing: '0.04em' }}>
+                  {isDe ? '4 SEPARATE BELEG-BEREICHE (DATEIEN IN DIE PASSENDE BOX ZIEHEN ODER KLICKEN)' : '4 SEPARATE DROP ZONES (DRAG OR CLICK INTO THE MATCHING BOX)'}
+                </label>
 
-              <div className="fintax-grid-2" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
-                {/* Column 1 */}
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                  {currentConfig.col1.map((item) => {
-                    const isChecked = selectedTypes.includes(item);
+                <div className="fintax-grid-2" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+                  {([
+                    {
+                      slot: 'Kontoauszug' as UploadSlotKey,
+                      channel: 'statement',
+                      badge: 'Kontoauszug',
+                      icon: '🏛️',
+                      subtitle: isDe ? 'Bankkontoauszug (PDF) → statement' : 'Bank Statement (PDF) → statement',
+                      accent: '#1d4ed8',
+                      bg: '#eff6ff',
+                      border: '#93c5fd',
+                    },
+                    {
+                      slot: 'Bankbelege' as UploadSlotKey,
+                      channel: 'bank',
+                      badge: 'Bank',
+                      icon: '💳',
+                      subtitle: isDe ? 'Per Bank bezahlte Rechnungen/Verträge → bank' : 'Bank-paid invoices/contracts → bank',
+                      accent: '#047857',
+                      bg: '#ecfdf5',
+                      border: '#6ee7b7',
+                    },
+                    {
+                      slot: 'Kassebelege' as UploadSlotKey,
+                      channel: 'kasse',
+                      badge: 'Kasse',
+                      icon: '🪙',
+                      subtitle: isDe ? 'Bar-Quittungen & Kassenbelege → kasse (Cash)' : 'Cash receipts & Kasse bills → kasse (Cash)',
+                      accent: '#b45309',
+                      bg: '#fffbeb',
+                      border: '#fcd34d',
+                    },
+                    {
+                      slot: 'Sonstiges' as UploadSlotKey,
+                      channel: 'unknown',
+                      badge: 'Sonstiges',
+                      icon: '📄',
+                      subtitle: isDe ? 'Sonstige Unterlagen → unknown' : 'Other documents → unknown',
+                      accent: '#475569',
+                      bg: '#f8fafc',
+                      border: '#cbd5e1',
+                    },
+                  ]).map((zone) => {
+                    const filesInZone = slotFiles[zone.slot];
+                    const isZoneDragOver = dragOverSlot === zone.slot;
                     return (
-                      <label
-                        key={item}
+                      <div
+                        key={zone.slot}
+                        onDragOver={(e) => {
+                          e.preventDefault();
+                          setDragOverSlot(zone.slot);
+                        }}
+                        onDragLeave={() => setDragOverSlot(null)}
+                        onDrop={(e) => handleSlotDrop(zone.slot, e)}
+                        onClick={() => slotInputRefs[zone.slot].current?.click()}
                         style={{
-                          display: 'flex',
-                          alignItems: 'center',
-                          gap: 10,
-                          padding: '9px 14px',
-                          borderRadius: 8,
-                          border: '1px solid',
-                          borderColor: isChecked ? '#d4a359' : '#e8e4dc',
-                          background: isChecked ? '#fffdfa' : '#ffffff',
+                          border: `2px dashed ${isZoneDragOver || filesInZone.length > 0 ? zone.accent : zone.border}`,
+                          borderRadius: 12,
+                          padding: '14px 12px',
+                          background: isZoneDragOver ? zone.bg : filesInZone.length > 0 ? '#ffffff' : '#fafbfc',
                           cursor: 'pointer',
-                          fontSize: '0.85rem',
-                          color: '#1e293b',
-                          transition: 'all 0.1s ease',
+                          transition: 'all 0.15s ease',
+                          display: 'flex',
+                          flexDirection: 'column',
+                          justifyContent: 'space-between',
+                          minHeight: 128,
                         }}
                       >
                         <input
-                          type="checkbox"
-                          checked={isChecked}
-                          onChange={() => toggleType(item)}
-                          style={{ width: 16, height: 16, accentColor: '#0b1a30', cursor: 'pointer' }}
+                          ref={slotInputRefs[zone.slot]}
+                          type="file"
+                          multiple
+                          accept=".pdf,.jpg,.jpeg,.png,.doc,.docx,.xls,.xlsx"
+                          style={{ display: 'none' }}
+                          onChange={(e) => handleSlotFileSelect(zone.slot, e)}
                         />
-                        <span>{item}</span>
-                      </label>
+
+                        <div>
+                          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6 }}>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 800, fontSize: '0.92rem', color: '#0f172a' }}>
+                              <span>{zone.icon}</span>
+                              <span>[{zone.slot}]</span>
+                            </div>
+                            <span
+                              style={{
+                                fontSize: '0.68rem',
+                                fontWeight: 700,
+                                color: zone.accent,
+                                background: zone.bg,
+                                border: `1px solid ${zone.border}`,
+                                padding: '2px 7px',
+                                borderRadius: 6,
+                              }}
+                            >
+                              {zone.badge} ({zone.channel})
+                            </span>
+                          </div>
+                          <div style={{ fontSize: '0.74rem', color: '#64748b', marginBottom: 8 }}>
+                            {zone.subtitle}
+                          </div>
+                        </div>
+
+                        {filesInZone.length === 0 ? (
+                          <div style={{ fontSize: '0.76rem', color: zone.accent, fontWeight: 600, textAlign: 'center', padding: '8px 4px', background: zone.bg, borderRadius: 8 }}>
+                            + {isDe ? `${zone.slot} hier ablegen / wählen` : `Drop or select ${zone.slot}`}
+                          </div>
+                        ) : (
+                          <div style={{ display: 'grid', gap: 5 }} onClick={(e) => e.stopPropagation()}>
+                            {filesInZone.map((f, idx) => (
+                              <div
+                                key={idx}
+                                style={{
+                                  display: 'flex',
+                                  alignItems: 'center',
+                                  justifyContent: 'space-between',
+                                  gap: 6,
+                                  fontSize: '0.76rem',
+                                  padding: '4px 8px',
+                                  background: zone.bg,
+                                  borderRadius: 6,
+                                  border: `1px solid ${zone.border}`,
+                                }}
+                              >
+                                <span style={{ fontWeight: 600, color: '#0f172a', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={f.name}>
+                                  {f.name}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => removeSlotFile(zone.slot, idx)}
+                                  style={{ background: 'none', border: 'none', color: '#ef4444', cursor: 'pointer', fontWeight: 800, flexShrink: 0 }}
+                                >
+                                  ✕
+                                </button>
+                              </div>
+                            ))}
+                            <div
+                              onClick={() => slotInputRefs[zone.slot].current?.click()}
+                              style={{ fontSize: '0.72rem', color: zone.accent, fontWeight: 700, textAlign: 'center', paddingTop: 2, cursor: 'pointer' }}
+                            >
+                              + {isDe ? 'Weitere Datei hinzufügen' : 'Add another file'}
+                            </div>
+                          </div>
+                        )}
+                      </div>
                     );
                   })}
                 </div>
-
-                {/* Column 2 */}
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                  {currentConfig.col2.map((item) => {
-                    const isChecked = selectedTypes.includes(item);
-                    return (
-                      <label
-                        key={item}
-                        style={{
-                          display: 'flex',
-                          alignItems: 'center',
-                          gap: 10,
-                          padding: '9px 14px',
-                          borderRadius: 8,
-                          border: '1px solid',
-                          borderColor: isChecked ? '#d4a359' : '#e8e4dc',
-                          background: isChecked ? '#fffdfa' : '#ffffff',
-                          cursor: 'pointer',
-                          fontSize: '0.85rem',
-                          color: '#1e293b',
-                          transition: 'all 0.1s ease',
-                        }}
-                      >
-                        <input
-                          type="checkbox"
-                          checked={isChecked}
-                          onChange={() => toggleType(item)}
-                          style={{ width: 16, height: 16, accentColor: '#0b1a30', cursor: 'pointer' }}
-                        />
-                        <span>{item}</span>
-                      </label>
-                    );
-                  })}
-                </div>
               </div>
-            </div>
+            ) : (
+              <>
+                {/* Document Types Checklist (For Non-Accounting Categories) */}
+                <div style={{ marginBottom: 22 }}>
+                  <label style={{ display: 'block', fontSize: '0.75rem', fontWeight: 700, color: '#64748b', marginBottom: 8, letterSpacing: '0.04em' }}>
+                    {isDe ? 'ART DER UNTERLAGEN' : 'DOCUMENT TYPES'}
+                  </label>
 
-            {/* Drag & Drop File Zone */}
-            <div
-              onDragOver={(e) => e.preventDefault()}
-              onDrop={handleDrop}
-              onClick={() => fileInputRef.current?.click()}
-              style={{
-                border: '1.5px dashed #cbd5e1',
-                borderRadius: 14,
-                padding: '28px 20px',
-                textAlign: 'center',
-                background: '#fafbfc',
-                cursor: 'pointer',
-                marginBottom: 20,
-                transition: 'all 0.15s ease',
-              }}
-              onMouseEnter={(e) => {
-                e.currentTarget.style.borderColor = '#0b1a30';
-                e.currentTarget.style.background = '#f1f5f9';
-              }}
-              onMouseLeave={(e) => {
-                e.currentTarget.style.borderColor = '#cbd5e1';
-                e.currentTarget.style.background = '#fafbfc';
-              }}
-            >
-              <input
-                ref={fileInputRef}
-                type="file"
-                multiple
-                accept=".pdf,.jpg,.jpeg,.png,.doc,.docx,.xls,.xlsx"
-                style={{ display: 'none' }}
-                onChange={handleFileSelect}
-              />
-
-              <div style={{
-                width: 42,
-                height: 42,
-                background: '#3b82f6',
-                color: '#ffffff',
-                borderRadius: 8,
-                display: 'inline-flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                marginBottom: 10,
-                boxShadow: '0 2px 6px rgba(59, 130, 246, 0.3)',
-              }}>
-                <ArrowUp size={22} strokeWidth={2.8} />
-              </div>
-
-              <div style={{ fontSize: '0.92rem', color: '#0f172a', fontWeight: 600 }}>
-                {isDe ? (
-                  <><strong>Dateien auswählen</strong> oder hier ablegen</>
-                ) : (
-                  <><strong>Select files</strong> or drag and drop files here</>
-                )}
-              </div>
-              <div style={{ fontSize: '0.78rem', color: '#64748b', marginTop: 4 }}>
-                PDF, Photos, Word, Excel · Maximum 20 MB per file
-              </div>
-            </div>
-
-            {/* Selected Files List Preview */}
-            {modalFiles.length > 0 && (
-              <div style={{ marginBottom: 18, background: '#f8fafc', padding: 12, borderRadius: 10, border: '1px solid #e2e8f0' }}>
-                <div style={{ fontSize: '0.78rem', fontWeight: 700, color: '#64748b', marginBottom: 8 }}>
-                  {isDe ? 'Ausgewählte Dateien:' : 'Selected Files:'} ({modalFiles.length})
-                </div>
-                <div style={{ display: 'grid', gap: 6 }}>
-                  {modalFiles.map((f, i) => (
-                    <div key={i} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: '0.82rem', padding: '4px 8px', background: '#ffffff', borderRadius: 6, border: '1px solid #e2e8f0' }}>
-                      <span style={{ fontWeight: 600, color: '#0f172a' }}>{f.name}</span>
-                      <button
-                        onClick={(e) => { e.stopPropagation(); removeFile(i); }}
-                        style={{ background: 'none', border: 'none', color: '#ef4444', cursor: 'pointer', fontWeight: 700 }}
-                      >
-                        ✕
-                      </button>
+                  <div className="fintax-grid-2" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                      {currentConfig.col1.map((item) => {
+                        const isChecked = selectedTypes.includes(item);
+                        return (
+                          <label
+                            key={item}
+                            style={{
+                              display: 'flex',
+                              alignItems: 'center',
+                              gap: 10,
+                              padding: '9px 14px',
+                              borderRadius: 8,
+                              border: '1px solid',
+                              borderColor: isChecked ? '#d4a359' : '#e8e4dc',
+                              background: isChecked ? '#fffdfa' : '#ffffff',
+                              cursor: 'pointer',
+                              fontSize: '0.85rem',
+                              color: '#1e293b',
+                            }}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={isChecked}
+                              onChange={() => toggleType(item)}
+                              style={{ width: 16, height: 16, accentColor: '#0b1a30', cursor: 'pointer' }}
+                            />
+                            <span>{item}</span>
+                          </label>
+                        );
+                      })}
                     </div>
+
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                      {currentConfig.col2.map((item) => {
+                        const isChecked = selectedTypes.includes(item);
+                        return (
+                          <label
+                            key={item}
+                            style={{
+                              display: 'flex',
+                              alignItems: 'center',
+                              gap: 10,
+                              padding: '9px 14px',
+                              borderRadius: 8,
+                              border: '1px solid',
+                              borderColor: isChecked ? '#d4a359' : '#e8e4dc',
+                              background: isChecked ? '#fffdfa' : '#ffffff',
+                              cursor: 'pointer',
+                              fontSize: '0.85rem',
+                              color: '#1e293b',
+                            }}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={isChecked}
+                              onChange={() => toggleType(item)}
+                              style={{ width: 16, height: 16, accentColor: '#0b1a30', cursor: 'pointer' }}
+                            />
+                            <span>{item}</span>
+                          </label>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Drag & Drop File Zone */}
+                <div
+                  onDragOver={(e) => e.preventDefault()}
+                  onDrop={handleDrop}
+                  onClick={() => fileInputRef.current?.click()}
+                  style={{
+                    border: '1.5px dashed #cbd5e1',
+                    borderRadius: 14,
+                    padding: '28px 20px',
+                    textAlign: 'center',
+                    background: '#fafbfc',
+                    cursor: 'pointer',
+                    marginBottom: 20,
+                  }}
+                >
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    multiple
+                    accept=".pdf,.jpg,.jpeg,.png,.doc,.docx,.xls,.xlsx"
+                    style={{ display: 'none' }}
+                    onChange={handleFileSelect}
+                  />
+                  <div style={{
+                    width: 42,
+                    height: 42,
+                    background: '#3b82f6',
+                    color: '#ffffff',
+                    borderRadius: 8,
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    marginBottom: 10,
+                  }}>
+                    <ArrowUp size={22} strokeWidth={2.8} />
+                  </div>
+                  <div style={{ fontSize: '0.92rem', color: '#0f172a', fontWeight: 600 }}>
+                    {isDe ? (
+                      <><strong>Dateien auswählen</strong> oder hier ablegen</>
+                    ) : (
+                      <><strong>Select files</strong> or drag and drop files here</>
+                    )}
+                  </div>
+                </div>
+
+                {modalFiles.length > 0 && (
+                  <div style={{ marginBottom: 18, background: '#f8fafc', padding: 12, borderRadius: 10, border: '1px solid #e2e8f0' }}>
+                    <div style={{ fontSize: '0.78rem', fontWeight: 700, color: '#64748b', marginBottom: 8 }}>
+                      {isDe ? 'Ausgewählte Dateien:' : 'Selected Files:'} ({modalFiles.length})
+                    </div>
+                    <div style={{ display: 'grid', gap: 6 }}>
+                      {modalFiles.map((f, i) => (
+                        <div key={i} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: '0.82rem', padding: '4px 8px', background: '#ffffff', borderRadius: 6, border: '1px solid #e2e8f0' }}>
+                          <span style={{ fontWeight: 600, color: '#0f172a' }}>{f.name}</span>
+                          <button
+                            onClick={(e) => { e.stopPropagation(); removeFile(i); }}
+                            style={{ background: 'none', border: 'none', color: '#ef4444', cursor: 'pointer', fontWeight: 700 }}
+                          >
+                            ✕
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </>
+            )}
+
+            {/* STEP 2 Requirement 3: Period / Date / Account Holder Mismatch Warning Dialog before saving */}
+            {uploadWarningState && (
+              <div
+                style={{
+                  marginBottom: 18,
+                  padding: '14px 16px',
+                  borderRadius: 12,
+                  background: '#fef2f2',
+                  border: '2px solid #ef4444',
+                  color: '#991b1b',
+                }}
+              >
+                <div style={{ fontWeight: 800, fontSize: '0.92rem', marginBottom: 6, display: 'flex', alignItems: 'center', gap: 6 }}>
+                  <span>⚠️</span>
+                  <span>
+                    {isDe
+                      ? `Warnung vor dem Speichern (${uploadWarningState.filename}):`
+                      : `Warning before saving (${uploadWarningState.filename}):`}
+                  </span>
+                </div>
+                <ul style={{ margin: '0 0 12px 18px', padding: 0, fontSize: '0.83rem', lineHeight: 1.5 }}>
+                  {uploadWarningState.warnings.map((w, idx) => (
+                    <li key={idx} style={{ fontWeight: 600 }}>{w}</li>
                   ))}
+                </ul>
+                <div style={{ display: 'flex', gap: 10, justifyContent: 'flex-end' }}>
+                  <button
+                    type="button"
+                    onClick={() => setUploadWarningState(null)}
+                    style={{
+                      padding: '8px 14px',
+                      borderRadius: 8,
+                      border: '1px solid #cbd5e1',
+                      background: '#ffffff',
+                      color: '#334155',
+                      fontWeight: 700,
+                      fontSize: '0.82rem',
+                      cursor: 'pointer',
+                    }}
+                  >
+                    {isDe ? 'Abbrechen (Nicht speichern)' : 'Cancel (Do not save)'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleSubmitModal(true)}
+                    style={{
+                      padding: '8px 14px',
+                      borderRadius: 8,
+                      border: 'none',
+                      background: '#dc2626',
+                      color: '#ffffff',
+                      fontWeight: 700,
+                      fontSize: '0.82rem',
+                      cursor: 'pointer',
+                    }}
+                  >
+                    {isDe ? 'Trotzdem speichern →' : 'Save anyway →'}
+                  </button>
                 </div>
               </div>
             )}
@@ -4356,37 +4654,42 @@ export const ClientPortal: React.FC<ClientPortalProps> = ({
               />
             </div>
 
-            {/* Submit Action Button */}
-            <button
-              onClick={handleSubmitModal}
-              disabled={isSubmitting}
-              style={{
-                width: '100%',
-                background: '#0b1a30',
-                color: '#ffffff',
-                border: 'none',
-                borderRadius: 12,
-                padding: '14px 20px',
-                fontSize: '1rem',
-                fontWeight: 700,
-                cursor: isSubmitting ? 'not-allowed' : 'pointer',
-                opacity: isSubmitting ? 0.7 : 1,
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                gap: 8,
-                boxShadow: '0 4px 12px rgba(11,26,48,0.25)',
-                transition: 'all 0.15s ease',
-              }}
-            >
-              {isSubmitting ? (
-                <span>{isDe ? 'Wird übermittelt & KI verarbeitet...' : 'Submitting & Processing with AI...'}</span>
-              ) : (
-                <>
-                  <span>{isDe ? 'Unterlagen absenden →' : 'Submit Documents →'}</span>
-                </>
-              )}
-            </button>
+            {/* Submit Action Button — Disabled until both Month and Year are chosen */}
+            {(() => {
+              const missingMonthYear = Boolean(currentConfig.hasMonthYear && (!selectedMonth || !selectedYear));
+              const hasFiles = activeModal === 'ACCOUNTING' ? totalAccountingSlotFiles > 0 : modalFiles.length > 0;
+              const isBtnDisabled = isSubmitting || missingMonthYear || !hasFiles;
+              return (
+                <button
+                  onClick={() => handleSubmitModal(false)}
+                  disabled={isBtnDisabled}
+                  style={{
+                    width: '100%',
+                    background: isBtnDisabled ? '#94a3b8' : '#0b1a30',
+                    color: '#ffffff',
+                    border: 'none',
+                    borderRadius: 12,
+                    padding: '14px 20px',
+                    fontSize: '1rem',
+                    fontWeight: 700,
+                    cursor: isBtnDisabled ? 'not-allowed' : 'pointer',
+                    opacity: isBtnDisabled ? 0.65 : 1,
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    gap: 8,
+                    boxShadow: isBtnDisabled ? 'none' : '0 4px 12px rgba(11,26,48,0.25)',
+                    transition: 'all 0.15s ease',
+                  }}
+                >
+                  {isSubmitting ? (
+                    <span>{isDe ? 'Wird übermittelt & KI verarbeitet...' : 'Submitting & Processing with AI...'}</span>
+                  ) : (
+                    <span>{isDe ? 'Unterlagen absenden →' : 'Submit Documents →'}</span>
+                  )}
+                </button>
+              );
+            })()}
 
           </div>
         </div>

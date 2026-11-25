@@ -27,6 +27,7 @@ import {
 } from './ruleEngine.js';
 import { monthLockService } from './monthLockService.js';
 import { dbService } from './dbService.js';
+import { skr03AccountRules } from './skr03AccountRules.js';
 
 // Exact 124 columns for Agenda & DATEV EXTF format (Buchungsstapel Version 700 / 12)
 const EXTF_COLUMNS = [
@@ -761,11 +762,17 @@ export const exportService = {
       hasBankStatement = true;
     } else {
       // 3-Track Separation: Bank Statements (1200) vs Kasse (1000) vs Bank Belege (Invoices/Receipts)
-      const isBankStmt = (d: DocumentRecord): boolean =>
-        d.paymentChannel === 'statement' ||
-        d.uploadSlot === 'Kontoauszug' ||
-        d.extracted_data?.document_type === 'BANK_STATEMENT' ||
-        /kontoauszug|1200[-_ ]?bank|bank[-_]\d+/i.test(d.original_filename || '');
+      const isBankStmt = (d: DocumentRecord): boolean => {
+        if (d.uploadSlot === 'Bankbelege' || /bankbelege/i.test(d.original_filename || '')) {
+          return false;
+        }
+        return (
+          d.paymentChannel === 'statement' ||
+          d.uploadSlot === 'Kontoauszug' ||
+          d.extracted_data?.document_type === 'BANK_STATEMENT' ||
+          /kontoauszug|1200[-_ ]?bank|bank[-_]\d+/i.test(d.original_filename || '')
+        );
+      };
 
       const isKasseDoc = (d: DocumentRecord): boolean =>
         !isBankStmt(d) &&
@@ -848,10 +855,17 @@ export const exportService = {
                 Math.abs((Number(nextItem.amount) || 0) - 0.80) < 0.01 &&
                 String(nextItem.belegdatum || '').replace(/[^0-9]/g, '').slice(-4) === datum &&
                 /echtzeit-überweisung entgelt/i.test(nextItem.buchungstext || '');
+              const amtNum = Number(item.amount) || 0;
+              const endsIn80 = Math.abs(Math.round(amtNum * 100) % 100) === 80;
+              const rawStmtText = bd.extracted_data?.raw_text || '';
+              const hasFeeKeyword =
+                /(?:entg|entgelt|echtzeit|securego|secure|gebühr)/i.test(bTxt) ||
+                /(?:entg|entgelt|echtzeit|securego)/i.test(rawStmtText);
               const hasFeeMatch =
                 item.sh === 'H' &&
                 !alreadyFollowedBySplitFee &&
-                /(?:entg|entgelt|gebühr)[:\s]*0[,.]80|securego.*0[,.]80/i.test(bTxt);
+                amtNum > 0.80 &&
+                ((endsIn80 && hasFeeKeyword) || /(?:entg|entgelt|gebühr)[:\s]*0[,.]80|securego.*0[,.]80/i.test(bTxt));
               const atmMatch =
                 item.sh === 'H'
                   ? bTxt.match(/Auszahlung\s+(\d{1,3}(?:\.\d{3})*,\d{2})\s*EUR\s+Entgelt\s+(\d{1,3}(?:\.\d{3})*,\d{2})\s*EUR/i)
@@ -862,7 +876,6 @@ export const exportService = {
                 nextItem.gegenkonto === '4970' &&
                 String(nextItem.belegdatum || '').replace(/[^0-9]/g, '').slice(-4) === datum &&
                 /geldautomat|auszahlung entgelt/i.test(nextItem.buchungstext || '');
-              const amtNum = Number(item.amount) || 0;
               const implicitAtmFee =
                 item.sh === 'H' &&
                 item.gegenkonto === '1360' &&
@@ -899,6 +912,7 @@ export const exportService = {
                 const baseAmt = parseFloat((amtNum - 0.80).toFixed(2));
                 const cleanedText = bTxt
                   .replace(/\s*(?:securego\s*plus\s*)?(?:entg|entgelt|gebühr)[:\s]*0[,.]80(?:\s*eur)?(?:\s*entgelt)?/gi, '')
+                  .replace(/\s*securego(?:\s*plus)?/gi, '')
                   .replace(/\s+/g, ' ')
                   .trim()
                   .slice(0, 60);
@@ -1094,19 +1108,65 @@ export const exportService = {
         const bankMatchCandidates = monthRecords.filter(
           (r) => r.type !== 'FINANZBERICHT' && r.type !== 'PLATFORM_STATEMENT' && !isExplicitFullCash(r.rawText)
         );
+        const checkMakeVinMismatch = (text: string, vin: string): boolean => {
+          if (!vin || vin.length < 3) return false;
+          const vPrefix = vin.slice(0, 3).toUpperCase();
+          const lower = text.toLowerCase();
+          const makes: Array<{ make: RegExp; validWmi: string[] }> = [
+            { make: /\bopel\b/i, validWmi: ['W0L', 'W0V', 'SED'] },
+            { make: /\btesla\b/i, validWmi: ['5YJ', 'XP7', '7G2', 'LRW'] },
+            { make: /\bvolkswagen|vw\b/i, validWmi: ['WVW', 'WVG', 'WV1', 'WV2', 'WV3', '3VW'] },
+            { make: /\bmercedes|benz\b/i, validWmi: ['WDB', 'WDD', 'WDC', 'WDF', 'WMX', '4JG'] },
+            { make: /\bbmw\b/i, validWmi: ['WBA', 'WBS', 'WBX'] },
+            { make: /\baudi\b/i, validWmi: ['WAU', 'WA1'] },
+            { make: /\bhyundai\b/i, validWmi: ['KMH', 'TMA', 'NLH', 'MAL'] },
+            { make: /\bfiat\b/i, validWmi: ['ZFA'] },
+            { make: /\bford\b/i, validWmi: ['WF0', '1FA', '1FT'] },
+          ];
+          for (const m of makes) {
+            if (m.make.test(lower)) {
+              const explicitMake = new RegExp(`(?:Marke|Modell)[^\\n\\r]{0,30}${m.make.source}`, 'i').test(lower) || m.make.test(lower);
+              if (explicitMake && !m.validWmi.some((w) => vPrefix.startsWith(w))) {
+                return true;
+              }
+            }
+          }
+          return false;
+        };
+
+        const isRecordFromKasseDoc = (rec: any): boolean => {
+          if (!rec) return false;
+          if (/kasse/i.test(rec.source_file || '')) return true;
+          const parentDoc = allDocs.find(
+            (d) =>
+              (rec.document_id && d.id === rec.document_id) ||
+              (rec.source_checksum && d.file_checksum === rec.source_checksum) ||
+              (d.original_filename && rec.source_file && d.original_filename.toLowerCase() === rec.source_file.toLowerCase())
+          );
+          return parentDoc?.paymentChannel === 'kasse' || parentDoc?.uploadSlot === 'Kassebelege';
+        };
+
         const attachMatchesForPass = (allowPartialMulti: boolean) => {
           for (const r of bankMatchCandidates) {
             if (matchedBankSumByRecord.has(r.id)) continue;
             const expectedSh = r.type === 'QA24_SALE' ? 'S' : 'H';
             const rInvNorm = r.invoiceNo ? normKeyLoc(r.invoiceNo) : '';
             const rInvOcr = r.invoiceNo ? normInvOcrLoc(r.invoiceNo) : '';
-            const rVin = r.vin || '';
+            let rVin = r.vin || '';
+            if (rVin && checkMakeVinMismatch(r.rawText || '', rVin)) {
+              const allVins = extractAllVins(r.rawText || '');
+              const altVin = allVins.find((v) => !checkMakeVinMismatch(r.rawText || '', v) && v !== rVin);
+              rVin = altVin || '';
+            }
             const pTokens = extractDistinctiveTokens(r.partner || '');
 
             const lineMatchesDoc = (b: BookingItem): { ok: boolean; score: number; by: string } => {
               if (String(b.sh).toUpperCase() !== expectedSh) return { ok: false, score: 0, by: '' };
               const bTxtRaw = `${b.buchungstext || ''} ${b.belegfeld1 || ''}`;
               const bTxtLower = bTxtRaw.toLowerCase();
+              if (clientRulesService.isOwner(doc.client_id, bTxtLower)) {
+                return { ok: false, score: 0, by: 'Owner line' };
+              }
               const bInv = extractBankInvLoc(b);
               const bInvOcr = bInv ? normInvOcrLoc(bInv) : '';
               const bVin = extractVinFromText(bTxtRaw);
@@ -1121,13 +1181,25 @@ export const exportService = {
               if (rVin && bVin && !areVinsFuzzyEqual(rVin, bVin, 2)) {
                 return { ok: false, score: 0, by: '' };
               }
-              if (rVin && (bTxtLower.includes(rVin.toLowerCase()) || bTxtLower.includes(rVin.slice(-7).toLowerCase()) || (bVin && areVinsFuzzyEqual(rVin, bVin, 2)))) {
-                return { ok: true, score: 90, by: `VIN ${rVin}` };
-              }
+              // Partner name match: FIRST priority key over VIN
               const bTokens = extractDistinctiveTokens(bTxtRaw);
               const nameMatch = pTokens.some((pt) => bTxtLower.includes(pt) || bTokens.some((bt) => similarTokenLoc(pt, bt)));
               if (nameMatch) {
-                return { ok: true, score: 70, by: `Partner ${r.partner}` };
+                if (bVin && rVin && !areVinsFuzzyEqual(rVin, bVin, 2)) {
+                  return { ok: false, score: 0, by: 'Partner and VIN conflict' };
+                }
+                return { ok: true, score: 90, by: `Partner ${r.partner}` };
+              }
+
+              const isContract = r.type === 'QA24_SALE' || r.type === 'QA24_PURCHASE' || r.type === 'CONTRACT';
+              if (isContract) {
+                // Bug 1: Only bank lines whose PARTNER NAME matches the contract partner may reduce the open rest.
+                // Never count a bank line just because amount or VIN alone matches.
+                return { ok: false, score: 0, by: '' };
+              }
+
+              if (rVin && (bTxtLower.includes(rVin.toLowerCase()) || bTxtLower.includes(rVin.slice(-7).toLowerCase()) || (bVin && areVinsFuzzyEqual(rVin, bVin, 2)))) {
+                return { ok: true, score: 70, by: `VIN ${rVin}` };
               }
               // Exact card/receipt amount match (±0.05 EUR for rounding credit notes like -0.01) across ±7 days (including month boundary)
               if ((r.type === 'RECEIPT' || r.type === 'SUPPLIER_INVOICE') && Math.abs((Number(b.amount) || 0) - r.amount) <= 0.05) {
@@ -1171,6 +1243,19 @@ export const exportService = {
               if (bestIdx >= 0) {
                 usedBankIndices.add(bestIdx);
                 attachBelegIfMissing(bankItems[bestIdx], r, bestBy);
+                if (r.type === 'QA24_SALE') {
+                  if (isRecordFromKasseDoc(r)) {
+                    const pk = skr03AccountRules.resolveOrCreatePersonenkonto(doc.client_id, r.partner, 'debitor');
+                    bankItems[bestIdx].gegenkonto = pk.konto;
+                    bankItems[bestIdx].buCode = '';
+                  } else {
+                    bankItems[bestIdx].gegenkonto = r.skr03Account || (r.taxClause === 'EU' ? '8125' : '8193');
+                  }
+                } else if (r.type === 'QA24_PURCHASE' && r.partner) {
+                  const pk = skr03AccountRules.resolveOrCreatePersonenkonto(doc.client_id, r.partner, 'kreditor');
+                  bankItems[bestIdx].gegenkonto = pk.konto;
+                  bankItems[bestIdx].buCode = '';
+                }
                 matchedBankSumByRecord.set(r.id, round2Loc(Number(bankItems[bestIdx].amount) || 0));
               }
             } else {
@@ -1194,6 +1279,19 @@ export const exportService = {
                   if (sum + h.amt <= r.amount + 5.0) {
                     usedBankIndices.add(h.idx);
                     attachBelegIfMissing(bankItems[h.idx], r, h.by);
+                    if (r.type === 'QA24_SALE') {
+                      if (isRecordFromKasseDoc(r)) {
+                        const pk = skr03AccountRules.resolveOrCreatePersonenkonto(doc.client_id, r.partner, 'debitor');
+                        bankItems[h.idx].gegenkonto = pk.konto;
+                        bankItems[h.idx].buCode = '';
+                      } else {
+                        bankItems[h.idx].gegenkonto = r.skr03Account || (r.taxClause === 'EU' ? '8125' : '8193');
+                      }
+                    } else if (r.type === 'QA24_PURCHASE' && r.partner) {
+                      const pk = skr03AccountRules.resolveOrCreatePersonenkonto(doc.client_id, r.partner, 'kreditor');
+                      bankItems[h.idx].gegenkonto = pk.konto;
+                      bankItems[h.idx].buCode = '';
+                    }
                     sum = round2Loc(sum + h.amt);
                   }
                 }
@@ -1321,6 +1419,185 @@ export const exportService = {
 
         for (const r of monthRecords) {
           if (r.type === 'FINANZBERICHT' || r.type === 'PLATFORM_STATEMENT' || r.type === 'OTHER') continue;
+
+          // Generic Deal Settlement for Sales Contracts (Kaufverträge)
+          if (r.type === 'QA24_SALE') {
+            if (r.handwrittenCorrection || r.doubleReadMismatch) {
+              // Bug 3: Do not book printed value with handwritten correction
+              continue;
+            }
+
+            const bankSum = matchedBankSumByRecord.get(r.id) || 0;
+            const isKasseZone = isRecordFromKasseDoc(r);
+
+            // Bankbelege sale fully settled via bank statement -> bank statement line already booked 1200 / 8193
+            if (!isKasseZone && bankSum >= r.amount - 0.50) {
+              continue;
+            }
+
+            // Check for Inzahlungnahme / trade-in purchase contract for the SAME partner (Bug 2)
+            let tradeInAmt = 0;
+            const rTokens = extractDistinctiveTokens(r.partner || '');
+            const tradeInRecord = monthRecords.find((p) => {
+              if (p.id === r.id || p.type !== 'QA24_PURCHASE') return false;
+              const pCombined = `${p.partner || ''} ${p.rawText || ''}`.toLowerCase();
+              const hasVerrechnet = /inzahlungnahme|verrechnet|verrechnung|altfahrzeug/i.test(pCombined);
+              const pTokens = extractDistinctiveTokens(p.partner || '');
+              const samePartner = rTokens.some((rt) => pTokens.some((pt) => similarTokenLoc(rt, pt)));
+              return hasVerrechnet && samePartner;
+            });
+
+            if (tradeInRecord) {
+              tradeInAmt = Number(tradeInRecord.amount) || 0;
+            }
+
+            // Pure 100% cash sale with NO bank lines and NO trade-in in Kasse -> 1000 an 8193
+            if (isKasseZone && bankSum < 0.01 && tradeInAmt < 0.01) {
+              const saleAccount = r.skr03Account || (r.taxClause === 'EU' ? '8125' : r.taxClause === '19' ? '8400' : '8193');
+              const dedupKey = `SALE_CASH:${r.id}`;
+              if (!bookedKasseKeys.has(dedupKey)) {
+                bookedKasseKeys.add(dedupKey);
+                allMonthlyItems.push({
+                  amount: r.amount,
+                  sh: 'S',
+                  konto: '1000',
+                  gegenkonto: saleAccount,
+                  buCode: '',
+                  belegdatum: r.belegdatum,
+                  belegfeld1: r.vin || r.invoiceNo || '',
+                  belegfeld2: '',
+                  buchungstext: `Verkauf bar ${r.vin || ''} ${r.partner}`.trim().slice(0, 60),
+                  currency: 'EUR',
+                  matchedBeleg: r,
+                });
+              }
+              continue;
+            }
+
+            // Mixed sale deal (has bank payments and/or trade-in) -> book via Debitor
+            const debitorPk = skr03AccountRules.resolveOrCreatePersonenkonto(doc.client_id, r.partner, 'debitor');
+            const debKey = `DEBITOR:${debitorPk.konto}:${r.amount}`;
+            if (!bookedKasseKeys.has(debKey)) {
+              bookedKasseKeys.add(debKey);
+
+              const saleAccount = r.skr03Account || (r.taxClause === 'EU' ? '8125' : r.taxClause === '19' ? '8400' : '8193');
+              const saleText = `Verkauf ${r.vin || ''} ${r.partner}`.trim();
+              allMonthlyItems.push({
+                amount: r.amount,
+                sh: 'S',
+                konto: debitorPk.konto,
+                gegenkonto: saleAccount,
+                buCode: '',
+                belegdatum: r.belegdatum,
+                belegfeld1: r.vin || r.invoiceNo || debitorPk.konto,
+                belegfeld2: '',
+                buchungstext: saleText.slice(0, 60),
+                currency: 'EUR',
+                matchedBeleg: r,
+              });
+
+              if (tradeInRecord && tradeInAmt > 0) {
+                const tradeKey = `TRADE_IN:${tradeInRecord.id}`;
+                if (!bookedKasseKeys.has(tradeKey)) {
+                  bookedKasseKeys.add(tradeKey);
+                  allMonthlyItems.push({
+                    amount: tradeInAmt,
+                    sh: 'H',
+                    konto: debitorPk.konto,
+                    gegenkonto: '3200',
+                    buCode: '',
+                    belegdatum: r.belegdatum,
+                    belegfeld1: tradeInRecord.vin || '',
+                    belegfeld2: '',
+                    buchungstext: `Inzahlungnahme ${tradeInRecord.vin || ''} ${r.partner}`.trim().slice(0, 60),
+                    currency: 'EUR',
+                    matchedBeleg: tradeInRecord,
+                  });
+                }
+              }
+
+              // Rest R = T - bank - trade-in
+              const restR = Math.round((r.amount - bankSum - tradeInAmt) * 100) / 100;
+              if (isKasseZone && restR > 0.01) {
+                allMonthlyItems.push({
+                  amount: restR,
+                  sh: 'S',
+                  konto: '1000',
+                  gegenkonto: debitorPk.konto,
+                  buCode: '',
+                  belegdatum: r.belegdatum,
+                  belegfeld1: debitorPk.konto,
+                  belegfeld2: '',
+                  buchungstext: `${r.partner} - Restzahlung bar ${r.vin || ''}`.trim().slice(0, 60),
+                  currency: 'EUR',
+                  matchedBeleg: r,
+                });
+              }
+            }
+            continue;
+          }
+
+          // Generic Purchase Contract (Kreditor)
+          if (r.type === 'QA24_PURCHASE') {
+            const tradeKey = `TRADE_IN:${r.id}`;
+            // Trade-in purchase ("verrechnet"/Inzahlungnahme) for a sale to the SAME partner is booked
+            // against that partner's Debitor in the sale branch -> never create a separate Kreditor.
+            const pTokensTI = extractDistinctiveTokens(r.partner || '');
+            const isTradeInForSale =
+              /inzahlungnahme|verrechnet|verrechnung|altfahrzeug/i.test(`${r.partner || ''} ${r.rawText || ''}`) &&
+              monthRecords.some(
+                (s) =>
+                  s.type === 'QA24_SALE' &&
+                  extractDistinctiveTokens(s.partner || '').some((st) => pTokensTI.some((pt) => similarTokenLoc(st, pt)))
+              );
+            if (bookedKasseKeys.has(tradeKey) || isTradeInForSale) continue;
+
+            const kreditorPk = skr03AccountRules.resolveOrCreatePersonenkonto(doc.client_id, r.partner, 'kreditor');
+            const kredKey = `KREDITOR:${kreditorPk.konto}:${r.amount}`;
+            if (!bookedKasseKeys.has(kredKey)) {
+              bookedKasseKeys.add(kredKey);
+              allMonthlyItems.push({
+                amount: r.amount,
+                sh: 'S',
+                konto: '3200',
+                gegenkonto: kreditorPk.konto,
+                buCode: '',
+                belegdatum: r.belegdatum,
+                belegfeld1: r.vin || '',
+                belegfeld2: '',
+                buchungstext: `Ankauf ${r.vin || ''} ${r.partner}`.trim().slice(0, 60),
+                currency: 'EUR',
+                matchedBeleg: r,
+              });
+            }
+            continue;
+          }
+
+          // Generic Unpaid Supplier Invoice (no bank line matched -> expense / Kreditor, invoiceNo from OCR)
+          if (r.type === 'SUPPLIER_INVOICE') {
+            const bankSum = matchedBankSumByRecord.get(r.id) || 0;
+            if (bankSum < 0.50 && !r.paidCash && r.paidBy !== 'bar') {
+              const kreditorPk = skr03AccountRules.resolveOrCreatePersonenkonto(doc.client_id, r.partner, 'kreditor');
+              const invKey = `UNPAID_INV:${r.id}`;
+              if (!bookedKasseKeys.has(invKey)) {
+                bookedKasseKeys.add(invKey);
+                allMonthlyItems.push({
+                  amount: r.amount,
+                  sh: 'S',
+                  konto: r.skr03Account || '4540',
+                  gegenkonto: kreditorPk.konto,
+                  buCode: r.buCode || '9',
+                  belegdatum: r.belegdatum,
+                  belegfeld1: r.invoiceNo || '',
+                  belegfeld2: '',
+                  buchungstext: `${r.partner || 'Lieferant'} - Rg ${r.invoiceNo || ''}`.trim().slice(0, 60),
+                  currency: 'EUR',
+                  matchedBeleg: r,
+                });
+              }
+              continue;
+            }
+          }
           const bankSum = matchedBankSumByRecord.get(r.id) || 0;
 
           if (bankSum >= r.amount - 0.50) {
@@ -1419,7 +1696,7 @@ export const exportService = {
           }
 
           // Cash purchase (Ankaufvertrag / Kaufvertrag QA24 = Käufer in Bar)
-          if (r.type === 'QA24_PURCHASE' && (isExplicitFullCash(r.rawText) || r.paidCash || r.paidBy === 'bar' || /kasse/i.test(r.source_file))) {
+          if (r.type === 'QA24_PURCHASE' && (isExplicitFullCash(r.rawText) || r.paidCash || r.paidBy === 'bar' || isRecordFromKasseDoc(r))) {
             const dedupKey = `PURCHASE:${r.vin || r.partner}:${r.amount}`;
             if (bookedKasseKeys.has(dedupKey)) continue;
             bookedKasseKeys.add(dedupKey);
@@ -1441,7 +1718,7 @@ export const exportService = {
           }
 
           // QA24 sale invoice in cash (or with §25a and not received in bank) -> 1000 an 8193
-          if (r.type === 'QA24_SALE' && (isExplicitFullCash(r.rawText) || r.paidCash || r.paidBy === 'bar' || /kasse/i.test(r.source_file))) {
+          if (r.type === 'QA24_SALE' && (isExplicitFullCash(r.rawText) || r.paidCash || r.paidBy === 'bar' || isRecordFromKasseDoc(r))) {
             const dedupKey = `SALE:${r.vin || r.invoiceNo || r.partner}:${r.amount}`;
             if (bookedKasseKeys.has(dedupKey)) continue;
             bookedKasseKeys.add(dedupKey);
@@ -1484,30 +1761,26 @@ export const exportService = {
             continue;
           }
 
-          // Small genuine Kasse operating receipts (DB / Bahn / Taxi 4673, Fuel 4530, TÜV/HU 4540)
+          // Genuine Kasse operating receipts (DB / Bahn / Taxi 4673, Fuel 4530, TÜV/HU 4540, other Kasse expenses)
           if (
             (r.type === 'RECEIPT' || r.type === 'SUPPLIER_INVOICE') &&
-            r.amount <= 500 &&
-            ['4530', '4673', '4540'].includes(r.skr03Account) &&
-            (r.paidCash || r.paidBy === 'bar' || /kasse/i.test(r.source_file))
+            (r.paidCash || r.paidBy === 'bar' || isRecordFromKasseDoc(r))
           ) {
             const dedupKey = `KASSE_RCPT:${r.id}`;
             if (bookedKasseKeys.has(dedupKey)) continue;
             bookedKasseKeys.add(dedupKey);
 
-            const bu =
-              r.buCode || (r.skr03Account === '4673' ? '8' : r.skr03Account === '4530' || r.skr03Account === '4540' ? '9' : '');
-            const desc =
-              r.skr03Account === '4673'
-                ? 'Fahrtkosten / Reise'
-                : r.skr03Account === '4530'
-                ? 'Kraftstoff'
-                : 'Kfz / TÜV';
+            const isTaxi = /t.?x.?i|quittung.*fahr|freenow|taxi/i.test(`${r.partner} ${r.rawText}`);
+            const isFuel = !isTaxi && /diesel|kraftstoff|benzin|super|liter|zapf|oieset|selgros|transgourmet/i.test(`${r.partner} ${r.rawText}`);
+            const acc = isTaxi ? '4673' : isFuel ? '4530' : r.skr03Account && r.skr03Account !== '4900' ? r.skr03Account : '4530';
+            const bu = isTaxi ? '8' : isFuel ? '9' : r.buCode || '9';
+            const desc = isTaxi ? 'Fahrtkosten / Reise' : isFuel ? 'Diesel' : 'Kassenbeleg';
+
             allMonthlyItems.push({
               amount: r.amount,
               sh: 'H',
               konto: '1000',
-              gegenkonto: r.skr03Account,
+              gegenkonto: acc,
               buCode: bu,
               belegdatum: r.belegdatum,
               belegfeld1: r.invoiceNo || '',
@@ -1733,6 +2006,15 @@ export const exportService = {
 
     const firstPass = new Map<BookingItem, RuleDecision>();
     for (const item of allMonthlyItems) {
+      if (item.konto !== '1200') continue;
+      if (clientRulesService.isOwner(doc.client_id, item.buchungstext || '')) {
+        item.gegenkonto = '0730';
+        item.buCode = '';
+        continue;
+      }
+      if (skr03AccountRules.isPersonenkonto(item.gegenkonto)) {
+        continue;
+      }
       const belegMatch =
         !item.matchedBeleg && item.konto === '1200' && indexedBelege.length > 0
           ? belegIndexService.findMatchForBankLine(
@@ -2143,13 +2425,6 @@ export const exportService = {
     missingMaterializations = matRes.missingMaterializations;
     } // end if (!activeLock)
 
-    // Scrub invalid placeholder "KeineRechnung" from Belegfeld 2 on all items before audit/export/persist
-    for (const it of allMonthlyItems) {
-      if (it.belegfeld2 && /^keinerechnung$/i.test(it.belegfeld2.trim())) {
-        it.belegfeld2 = '';
-      }
-    }
-
     const reviewReport = reviewService.analyze(allMonthlyItems, {
       scope: reviewScope,
       clientId: doc.client_id || 'user_client_1',
@@ -2208,92 +2483,95 @@ export const exportService = {
     console.log(
       `[Self-Audit ${yearNum}-${monthPadded}] Rows=${allMonthlyItems.length} | Bank1200(${auditBankCount})=${auditBankNet.toFixed(2)} EUR | Kasse1000=${auditKasseNet.toFixed(2)} EUR | Transit1360=${auditTransitNet.toFixed(2)} EUR`
     );
-    if (reviewReport.kasse_items && reviewReport.kasse_items.length > 0) {
-      console.log(
-        `[Kasse 1000 List ${yearNum}-${monthPadded}] Start=${kasseOpeningBalance.toFixed(2)} EUR | Entries=${reviewReport.kasse_items.length} | End=${(kasseOpeningBalance + auditKasseNet).toFixed(2)} EUR`
-      );
-      for (const ki of reviewReport.kasse_items) {
-        const src = ki.source_file ? `${ki.source_file}${ki.pages && ki.pages.length ? ' p.' + ki.pages.join(',') : ''}` : 'Bank 1200 / Geldtransit';
-        console.log(
-          `  ${ki.date} | ${ki.sh} | ${ki.amount.toFixed(2).padStart(10, ' ')} € | 1000->${ki.gegenkonto.padEnd(4, ' ')} | Saldo ${ki.running_balance.toFixed(2).padStart(10, ' ')} € | ${src} | "${ki.text}"`
-        );
-      }
-    }
-
-    // Persist freshly recalculated pre-resolution bookings back to document records in database
-    if (!activeLock && hasBankStatement && monthDocs.length > 0 && opts.writeFiles !== false) {
-      for (const bd of monthDocs) {
-        if (bd.id && bd.extracted_data?.document_type === 'BANK_STATEMENT') {
-          dbService.update(bd.id, {
-            extracted_data: {
-              ...bd.extracted_data,
-              bookings: preResolutionBankBookings,
-            } as any,
-          });
+        if (reviewReport.kasse_items && reviewReport.kasse_items.length > 0) {
+          console.log(
+            `[Kasse 1000 List ${yearNum}-${monthPadded}] Start=${kasseOpeningBalance.toFixed(2)} EUR | Entries=${reviewReport.kasse_items.length} | End=${(kasseOpeningBalance + auditKasseNet).toFixed(2)} EUR`
+          );
+          for (const ki of reviewReport.kasse_items) {
+            const src = ki.source_file ? `${ki.source_file}${ki.pages && ki.pages.length ? ' p.' + ki.pages.join(',') : ''}` : 'Bank 1200 / Geldtransit';
+            console.log(
+              `  ${ki.date} | ${ki.sh} | ${ki.amount.toFixed(2).padStart(10, ' ')} € | 1000->${ki.gegenkonto.padEnd(4, ' ')} | Saldo ${ki.running_balance.toFixed(2).padStart(10, ' ')} € | ${src} | "${ki.text}"`
+            );
+          }
         }
-      }
-    }
 
-    // Build standard 124-field rows from the complete merged items
-    const activeRows: string[] = allMonthlyItems.map((item) => {
-      const shKey = (String(item.sh).toUpperCase() === 'S') ? '"S"' : '"H"';
-      const formattedAmount = item.amount.toFixed(2).replace('.', ',');
-      const belegdatum = (item.belegdatum || '0101').replace(/[^0-9]/g, '').slice(-4);
-      const rawText = (item.buchungstext || '').replace(/[;"\r\n]/g, '').trim();
-      const buchungstext = rawText ? `"${rawText.substring(0, 60)}"` : '""';
-      const rawField1 = (item.belegfeld1 || '').replace(/[;"\r\n]/g, '').trim();
-      const belegfeld1 = rawField1 ? `"${rawField1.substring(0, 36)}"` : '""';
-      let rawField2 = (item.belegfeld2 || '').replace(/[;"\r\n]/g, '').trim();
-      if (/^keinerechnung$/i.test(rawField2)) rawField2 = '';
-      const belegfeld2 = rawField2 ? `"${rawField2.substring(0, 12)}"` : '""';
-      const buCode = item.buCode ? `"${item.buCode.replace(/"/g, '')}"` : '""';
+        // Persist freshly recalculated pre-resolution bookings back to document records in database
+        if (!activeLock && hasBankStatement && monthDocs.length > 0 && opts.writeFiles !== false) {
+          for (const bd of monthDocs) {
+            if (bd.id && bd.extracted_data?.document_type === 'BANK_STATEMENT') {
+              dbService.update(bd.id, {
+                extracted_data: {
+                  ...bd.extracted_data,
+                  bookings: preResolutionBankBookings,
+                } as any,
+              });
+            }
+          }
+        }
 
-      const fields = new Array(124);
-      for (let i = 0; i < 124; i++) {
-        fields[i] = UNQUOTED_EMPTY_INDICES.has(i) ? '' : '""';
-      }
+        // Build standard 124-field rows from the complete merged items
+        const activeRows: string[] = allMonthlyItems.map((item) => {
+          const shKey = (String(item.sh).toUpperCase() === 'S') ? '"S"' : '"H"';
+          const formattedAmount = item.amount.toFixed(2).replace('.', ',');
+          const belegdatum = (item.belegdatum || '0101').replace(/[^0-9]/g, '').slice(-4);
+          const rawText = (item.buchungstext || '').replace(/[;"\r\n]/g, '').trim();
+          const buchungstext = rawText ? `"${rawText.substring(0, 60)}"` : '""';
+          const rawField1 = (item.belegfeld1 || '').replace(/[;"\r\n]/g, '').trim();
+          const belegfeld1 = rawField1 ? `"${rawField1.substring(0, 36)}"` : '""';
+          let rawField2 = (item.belegfeld2 || '').replace(/[;"\r\n]/g, '').trim();
+          if (/^keinerechnung$/i.test(rawField2)) rawField2 = '';
+          const belegfeld2 = rawField2 ? `"${rawField2.substring(0, 12)}"` : '""';
+          const buCode = item.buCode ? `"${item.buCode.replace(/"/g, '')}"` : '""';
 
-      fields[0] = formattedAmount;
-      fields[1] = shKey;
-      fields[6] = item.konto || '1000';
-      fields[7] = item.gegenkonto || '3300';
-      fields[8] = buCode;
-      fields[9] = belegdatum;
-      fields[10] = belegfeld1;
-      fields[11] = belegfeld2;
-      fields[13] = buchungstext;
-      fields[113] = '0';
+          const fields = new Array(124);
+          for (let i = 0; i < 124; i++) {
+            fields[i] = UNQUOTED_EMPTY_INDICES.has(i) ? '' : '""';
+          }
 
-      return fields.join(';');
-    });
+          fields[0] = formattedAmount;
+          fields[1] = shKey;
+          fields[6] = item.konto || '1000';
+          fields[7] = item.gegenkonto || '3300';
+          fields[8] = buCode;
+          fields[9] = belegdatum;
+          fields[10] = belegfeld1;
+          fields[11] = belegfeld2;
+          fields[13] = buchungstext;
+          fields[113] = '0';
 
-    // 1. EXTF_Buchungen_<YYYYMMDD>_<HHMMSS>_<YEAR>_<M>.csv
-    const buchungenCsvFileName = `EXTF_Buchungen_${datePart}_${timePart}_${yearNum}_${monthNum}.csv`;
-    const buchungenCsvContent = '\uFEFF' + [line1, line2, ...activeRows].join('\r\n') + '\r\n';
+          return fields.join(';');
+        });
 
-    // Post-CSV self-validator: parse the built CSV file itself and run all hard integrity checks on it
-    const csvChecks = reviewService.validateExportedCsv(buchungenCsvContent, {
-      hasBankStatement,
-      openingBalance,
-      closingBalance,
-      kasseOpeningBalance,
-      resolvedKeys,
-      lineResolutionTargets,
-      materializedDecisions,
-      missingMaterializations,
-    });
-    reviewReport.checks.push(...csvChecks);
-    const failedCsvChecks = csvChecks.filter((c) => c.critical && c.status === 'FAIL');
-    if (failedCsvChecks.length > 0) {
-      reviewReport.blocked = true;
-      reviewReport.csv_ready = false;
-      for (const fc of failedCsvChecks) {
-        reviewReport.block_reasons.push(`${fc.label}: ${fc.hint || `${fc.value} (expected ${fc.expected})`}`);
-      }
-      console.warn(
-        `[Post-CSV Validator ${yearNum}-${monthPadded}] EXPORT BLOCKED: ${failedCsvChecks.map((c) => `${c.id}=${c.value}`).join(' ; ')}`
-      );
-    }
+        // 1. EXTF_Buchungen_<YYYYMMDD>_<HHMMSS>_<YEAR>_<M>.csv
+        const buchungenCsvFileName = `EXTF_Buchungen_${datePart}_${timePart}_${yearNum}_${monthNum}.csv`;
+        const buchungenCsvContent = '\uFEFF' + [line1, line2, ...activeRows].join('\r\n') + '\r\n';
+
+        // Post-CSV self-validator: parse the built CSV file itself and run all hard integrity checks on it
+        const csvChecks = reviewService.validateExportedCsv(buchungenCsvContent, {
+          clientId: doc.client_id,
+          clientName: rawCompanyName,
+          isLocked: Boolean(activeLock),
+          hasBankStatement,
+          openingBalance,
+          closingBalance,
+          kasseOpeningBalance,
+          resolvedKeys,
+          lineResolutionTargets,
+          materializedDecisions,
+          missingMaterializations,
+        });
+        reviewReport.checks.push(...csvChecks);
+        const failedCsvChecks = csvChecks.filter((c) => c.critical && c.status === 'FAIL');
+        if (failedCsvChecks.length > 0) {
+          reviewReport.blocked = true;
+          reviewReport.csv_ready = false;
+          for (const fc of failedCsvChecks) {
+            reviewReport.block_reasons.push(`${fc.label}: ${fc.hint || `${fc.value} (expected ${fc.expected})`}`);
+          }
+          console.warn(
+            `[Post-CSV Validator ${yearNum}-${monthPadded}] EXPORT BLOCKED: ${failedCsvChecks.map((c) => `${c.id}=${c.value}`).join(' ; ')}`
+          );
+        }
 
     // 2. EXTF_Personenkonten_<YYYYMMDD>_<HHMMSS>_<YEAR>.csv
     const personenkontenCsvFileName = `EXTF_Personenkonten_${datePart}_${timePartPersonen}_${yearNum}.csv`;
@@ -2317,91 +2595,91 @@ export const exportService = {
       beraterName
     );
 
-    // Keep Excel buffers as read-only preview (_VORSCHAU.xlsx) for /api/documents/:id/skr03-xlsx
-    const singleXlsxFileName = `EXTF_Buchungen_${datePart}_${timePart}_${yearNum}_${monthNum}_VORSCHAU.xlsx`;
-    const singleXlsxContent = this.buildSkr03ExcelWorkbook(allMonthlyItems, yearNum, monthPadded, `EXTF ${yearNum}/${monthPadded}`);
+        // Keep Excel buffers as read-only preview (_VORSCHAU.xlsx) for /api/documents/:id/skr03-xlsx
+        const singleXlsxFileName = `EXTF_Buchungen_${datePart}_${timePart}_${yearNum}_${monthNum}_VORSCHAU.xlsx`;
+        const singleXlsxContent = this.buildSkr03ExcelWorkbook(allMonthlyItems, yearNum, monthPadded, `EXTF ${yearNum}/${monthPadded}`);
 
-    // HARD EXPORT BLOCKER: while critical doubts / failed control checks remain, NO DATEV CSV is released.
-    const releaseCsv = !reviewReport.blocked || opts.allowBlocked === true;
-    if (!releaseCsv) {
-      return {
-        singleCsvContent: '',
-        singleCsvFileName: '',
-        singleXlsxContent: undefined,
-        singleXlsxFileName: undefined,
-        monthlyCsvContent: '',
-        monthlyCsvFileName: '',
-        monthlyXlsxContent: undefined,
-        monthlyXlsxFileName: undefined,
-        buchungenCsvContent: '',
-        buchungenCsvFileName: '',
-        personenkontenCsvContent: '',
-        personenkontenCsvFileName: '',
-        sachkontenCsvContent: '',
-        sachkontenCsvFileName: '',
-        bookingCount: activeRows.length,
-        monthlyItems: allMonthlyItems,
-        reviewReport,
-      };
-    }
+        // HARD EXPORT BLOCKER: while critical doubts / failed control checks remain, NO DATEV CSV is released.
+        const releaseCsv = !reviewReport.blocked || opts.allowBlocked === true;
+        if (!releaseCsv) {
+          return {
+            singleCsvContent: '',
+            singleCsvFileName: '',
+            singleXlsxContent: undefined,
+            singleXlsxFileName: undefined,
+            monthlyCsvContent: '',
+            monthlyCsvFileName: '',
+            monthlyXlsxContent: undefined,
+            monthlyXlsxFileName: undefined,
+            buchungenCsvContent: '',
+            buchungenCsvFileName: '',
+            personenkontenCsvContent: '',
+            personenkontenCsvFileName: '',
+            sachkontenCsvContent: '',
+            sachkontenCsvFileName: '',
+            bookingCount: activeRows.length,
+            monthlyItems: allMonthlyItems,
+            reviewReport,
+          };
+        }
 
-    // Save the 3 EXTF CSV files + Fragen.txt to local storage/exports
-    if (opts.writeFiles !== false) {
-      const exportDir = this.getExportDir();
-      if (!fs.existsSync(exportDir)) {
-        fs.mkdirSync(exportDir, { recursive: true });
-      }
-      fs.writeFileSync(path.join(exportDir, buchungenCsvFileName), buchungenCsvContent, 'utf-8');
-      fs.writeFileSync(path.join(exportDir, personenkontenCsvFileName), personenkontenCsvContent, 'utf-8');
-      fs.writeFileSync(path.join(exportDir, sachkontenCsvFileName), sachkontenCsvContent, 'utf-8');
+        // Save the 3 EXTF CSV files + Fragen.txt to local storage/exports
+        if (opts.writeFiles !== false) {
+          const exportDir = this.getExportDir();
+          if (!fs.existsSync(exportDir)) {
+            fs.mkdirSync(exportDir, { recursive: true });
+          }
+          fs.writeFileSync(path.join(exportDir, buchungenCsvFileName), buchungenCsvContent, 'utf-8');
+          fs.writeFileSync(path.join(exportDir, personenkontenCsvFileName), personenkontenCsvContent, 'utf-8');
+          fs.writeFileSync(path.join(exportDir, sachkontenCsvFileName), sachkontenCsvContent, 'utf-8');
 
-      // Generate Fragen.txt listing open items (open 1400/1600, unknown accounts, open review issues)
-      const open1400_1600 = allMonthlyItems.filter(
-        (it) => ['1400', '1600'].includes(it.konto) || ['1400', '1600'].includes(it.gegenkonto)
-      );
-      const openQuestions = reviewReport.issues.filter((i) => !i.resolved);
-      const fragenLines: string[] = [
-        `OFFENE FRAGEN & OPOS — ${doc.client_id || ''} (${monthPadded}/${yearNum})`,
-        `Erstellt: ${new Date().toISOString()}`,
-        '================================================================',
-        '',
-        `1. OFFENE REVIEW-FRAGEN (${openQuestions.length}):`,
-        ...openQuestions.map(
-          (q, idx) =>
-            `  ${idx + 1}. [${q.severity}] ${q.booking.date} | ${q.booking.amount.toFixed(2)} EUR | ${q.title} — ${q.question}`
-        ),
-        '',
-        `2. OFFENE POSTEN 1400 / 1600 (${open1400_1600.length}):`,
-        ...open1400_1600.map(
-          (it, idx) =>
-            `  ${idx + 1}. ${it.belegdatum} | ${Number(it.amount).toFixed(2)} EUR | ${it.konto} -> ${it.gegenkonto} | ${it.buchungstext}`
-        ),
-      ];
-      fs.writeFileSync(
-        path.join(exportDir, `Fragen_${yearNum}_${monthPadded}.txt`),
-        fragenLines.join('\r\n'),
-        'utf-8'
-      );
-    }
+          // Generate Fragen.txt listing open items (open 1400/1600, unknown accounts, open review issues)
+          const open1400_1600 = allMonthlyItems.filter(
+            (it) => ['1400', '1600'].includes(it.konto) || ['1400', '1600'].includes(it.gegenkonto)
+          );
+          const openQuestions = reviewReport.issues.filter((i) => !i.resolved);
+          const fragenLines: string[] = [
+            `OFFENE FRAGEN & OPOS — ${doc.client_id || ''} (${monthPadded}/${yearNum})`,
+            `Erstellt: ${new Date().toISOString()}`,
+            '================================================================',
+            '',
+            `1. OFFENE REVIEW-FRAGEN (${openQuestions.length}):`,
+            ...openQuestions.map(
+              (q, idx) =>
+                `  ${idx + 1}. [${q.severity}] ${q.booking.date} | ${q.booking.amount.toFixed(2)} EUR | ${q.title} — ${q.question}`
+            ),
+            '',
+            `2. OFFENE POSTEN 1400 / 1600 (${open1400_1600.length}):`,
+            ...open1400_1600.map(
+              (it, idx) =>
+                `  ${idx + 1}. ${it.belegdatum} | ${Number(it.amount).toFixed(2)} EUR | ${it.konto} -> ${it.gegenkonto} | ${it.buchungstext}`
+            ),
+          ];
+          fs.writeFileSync(
+            path.join(exportDir, `Fragen_${yearNum}_${monthPadded}.txt`),
+            fragenLines.join('\r\n'),
+            'utf-8'
+          );
+        }
 
-    return {
-      singleCsvContent: buchungenCsvContent,
-      singleCsvFileName: buchungenCsvFileName,
-      singleXlsxContent,
-      singleXlsxFileName,
-      monthlyCsvContent: buchungenCsvContent,
-      monthlyCsvFileName: buchungenCsvFileName,
-      monthlyXlsxContent: singleXlsxContent,
-      monthlyXlsxFileName: singleXlsxFileName,
-      buchungenCsvContent,
-      buchungenCsvFileName,
-      personenkontenCsvContent,
-      personenkontenCsvFileName,
-      sachkontenCsvContent,
-      sachkontenCsvFileName,
-      bookingCount: activeRows.length,
-      monthlyItems: allMonthlyItems,
-      reviewReport,
+        return {
+          singleCsvContent: buchungenCsvContent,
+          singleCsvFileName: buchungenCsvFileName,
+          singleXlsxContent,
+          singleXlsxFileName,
+          monthlyCsvContent: buchungenCsvContent,
+          monthlyCsvFileName: buchungenCsvFileName,
+          monthlyXlsxContent: singleXlsxContent,
+          monthlyXlsxFileName: singleXlsxFileName,
+          buchungenCsvContent,
+          buchungenCsvFileName,
+          personenkontenCsvContent,
+          personenkontenCsvFileName,
+          sachkontenCsvContent,
+          sachkontenCsvFileName,
+          bookingCount: activeRows.length,
+          monthlyItems: allMonthlyItems,
+          reviewReport,
+        };
+      },
     };
-  },
-};

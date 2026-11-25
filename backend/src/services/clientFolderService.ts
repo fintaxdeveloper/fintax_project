@@ -1,5 +1,6 @@
 import fs from 'fs';
 import path from 'path';
+import { getVaultDir } from './envConfig.js';
 import {
   FOLDER_SHARED_WITH_ME,
   FOLDER_INBOX,
@@ -54,15 +55,11 @@ export interface FolderNode {
 }
 
 function resolveVaultDir(): string {
-  let cur = process.cwd();
-  for (let i = 0; i < 4; i++) {
-    const candidate1 = path.join(cur, 'storage', 'vault');
-    if (fs.existsSync(candidate1)) return candidate1;
-    const candidate2 = path.join(cur, 'fintax_project-main', 'storage', 'vault');
-    if (fs.existsSync(candidate2)) return candidate2;
-    cur = path.dirname(cur);
+  const dir = getVaultDir();
+  if (!fs.existsSync(dir)) {
+    fs.mkdirSync(dir, { recursive: true });
   }
-  return path.resolve(process.cwd(), '../storage/vault');
+  return dir;
 }
 
 const CLIENT_MAP_FILE = path.join(resolveVaultDir(), 'client_name_map.json');

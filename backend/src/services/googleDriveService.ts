@@ -1,6 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import os from 'os';
+import { getLocalDrivePath, isGoogleDriveOff, isLocalTestMode } from './envConfig.js';
 
 export const FOLDER_SHARED_WITH_ME = 'Shared with me';
 export const FOLDER_INBOX = '_INBOX';
@@ -42,6 +43,33 @@ export class GoogleDriveService {
     dataPath: string | null;
   } {
     const homeDir = os.homedir();
+    if (isLocalTestMode() || isGoogleDriveOff()) {
+      const localTestBase = getLocalDrivePath();
+      try {
+        if (!fs.existsSync(localTestBase)) {
+          fs.mkdirSync(localTestBase, { recursive: true });
+        }
+      } catch {
+        // ignore
+      }
+      this.driveBasePath = localTestBase;
+      const localClientRoot = path.join(localTestBase, FOLDER_SHARED_WITH_ME, FOLDER_INBOX, FOLDER_CLIENTS);
+      try {
+        if (!fs.existsSync(localClientRoot)) {
+          fs.mkdirSync(localClientRoot, { recursive: true });
+        }
+      } catch {
+        // ignore
+      }
+      this.inboxClientsPaths = isGoogleDriveOff() ? [] : [localClientRoot];
+      return {
+        basePath: this.driveBasePath,
+        fintaxAppPath: this.fintaxAppFolderPath,
+        fintaxPath: this.fintaxFolderPath,
+        dataPath: this.dataFolderPath,
+      };
+    }
+
     const candidateBases = [
       process.env.GOOGLE_DRIVE_PATH,
       'G:\\My Drive',

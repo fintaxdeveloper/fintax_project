@@ -168,9 +168,18 @@ class ClientRulesService {
 
   public isOwner(clientId: string | undefined, text: string): boolean {
     if (!text) return false;
-    const owners = this.getClientSettings(clientId).owners || [];
     const lower = text.toLowerCase();
-    return owners.some(o => o.length >= 4 && lower.includes(o.toLowerCase()));
+    const settings = this.getClientSettings(clientId);
+    const nonOwners = (settings as any).non_owners || [];
+    if (nonOwners.some((no: string) => no.length >= 3 && lower.includes(no.toLowerCase()))) {
+      return false;
+    }
+    const owners = settings.owners || [];
+    return owners.some((o: string) => {
+      const oLow = o.toLowerCase().trim();
+      if (!oLow || oLow.length < 3) return false;
+      return lower.includes(oLow);
+    });
   }
 
   public isForeignClient(clientId: string | undefined, text: string): boolean {

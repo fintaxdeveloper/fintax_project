@@ -1,6 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import { BookingItem, DocumentRecord } from '../types/document.js';
+import { skr03AccountRules } from './skr03AccountRules.js';
 
 /**
  * Exact 254 column headers for DATEV EXTF_Personenkonten (Format 700, Category 16 "Debitoren/Kreditoren", Version 4)
@@ -318,19 +319,23 @@ export function generatePersonenkontenCsvContent(
   yearNum: number,
   timestamp17: string,
   mandantenNr = '710',
-  beraterName = 'niazi'
+  beraterName = 'niazi',
+  clientId?: string
 ): string {
   const line1 = `"EXTF";700;16;"Debitoren/Kreditoren";4;${timestamp17};;"AG";"${beraterName}";;1;${mandantenNr};${yearNum}0101;4;;;;;;;;;;;;;;;;;`;
   const line2 = EXTF_PERSONENKONTEN_COLUMNS.map((c) => `"${c}"`).join(';');
 
   const entriesMap = new Map<string, PersonenkontoEntry>();
+  const registeredByKonto = new Map(
+    skr03AccountRules.getClientPersonenkonten(clientId).map((p) => [p.konto, p])
+  );
 
   // Check if DB Service GmbH is referenced in bookings (exact match to reference 11000)
   const hasDbService = bookings.some((b) =>
     (b.buchungstext || '').toLowerCase().includes('db service')
   );
   if (hasDbService) {
-    entriesMap.set('db service gmbh', {
+    entriesMap.set('11000', {
       konto: '11000',
       name: 'DB Service GmbH',
       isCompany: true,
@@ -352,31 +357,41 @@ export function generatePersonenkontenCsvContent(
     'händlerg. girocard bscard', 'payone zahlungseingang', 'sumup',
   ]);
 
-  // 1. Extract Personenkonten ONLY when a booking actually references a 5-digit Debitor/Kreditor account (10000-99999)
+  // 1. Extract Personenkonten whenever a booking references a 5-digit Debitor/Kreditor account (10000-99999)
   for (const b of bookings) {
-    const personAcc = [b.konto, b.gegenkonto].find((acc) => /^\d{5}$/.test((acc || '').trim()));
-    if (!personAcc) continue;
+    const personAccs = [b.konto, b.gegenkonto].filter((acc) => /^\d{5}$/.test((acc || '').trim()));
+    for (const personAcc of personAccs) {
+      const cleanAcc = personAcc.trim();
+      if (entriesMap.has(cleanAcc)) continue;
 
-    const cleanAcc = personAcc.trim();
-    const rawText = (b.buchungstext || '').trim();
-    const cleanText = rawText.replace(/\s+skonto.*$/i, '').trim();
-    const lower = cleanText.toLowerCase();
+      const reg = registeredByKonto.get(cleanAcc);
+      if (reg) {
+        entriesMap.set(cleanAcc, {
+          konto: cleanAcc,
+          name: reg.name.replace(/\bGmbh\b/g, 'GmbH'),
+          isCompany: reg.isCompany,
+        });
+        continue;
+      }
 
-    if (
-      !cleanText ||
-      genericTerms.has(lower) ||
-      lower.startsWith('kassenbericht') ||
-      lower.startsWith('te ') ||
-      lower.startsWith('1010 ') ||
-      lower.startsWith('1020 ') ||
-      lower.includes('kontoauszug')
-    ) {
-      continue;
-    }
+      const rawText = (b.matchedBeleg?.partner || b.buchungstext || '').trim();
+      const cleanText = rawText.replace(/\s+skonto.*$/i, '').trim();
+      const lower = cleanText.toLowerCase();
 
-    if (!entriesMap.has(cleanAcc)) {
-      const isCompany = /\b(gmbh|mbh|ag|se|kg|ohg|e\.k\.|e\.v\.|eg|ug|inc|ltd|consulting|telecom|telekom|energie|bank|sparkasse)\b/i.test(cleanText);
-      const rawPartnerName = cleanText.split(/\s*[-–]\s*(?:Rechnungs?-?nummer|Rechnung|Kauf|Anzahlung|Restzahlung|Auftrag|IBAN|SecureGo|Miete)/i)[0].trim();
+      if (
+        !cleanText ||
+        genericTerms.has(lower) ||
+        lower.startsWith('kassenbericht') ||
+        lower.startsWith('te ') ||
+        lower.startsWith('1010 ') ||
+        lower.startsWith('1020 ') ||
+        lower.includes('kontoauszug')
+      ) {
+        continue;
+      }
+
+      const isCompany = /\b(gmbh|mbh|ag|se|kg|ohg|e\.k\.|e\.v\.|eg|ug|inc|ltd|consulting|telecom|telekom|energie|bank|sparkasse|autohaus|automotive|service)\b/i.test(cleanText);
+      const rawPartnerName = cleanText.split(/\s*[-–]\s*(?:Rechnungs?-?nummer|Rechnung|Kauf|Anzahlung|Restzahlung|Offene Rechnung|Auftrag|IBAN|SecureGo|Miete)/i)[0].trim();
       const normalizedName = (rawPartnerName || cleanText).replace(/\bGmbh\b/g, 'GmbH');
       entriesMap.set(cleanAcc, {
         konto: cleanAcc,

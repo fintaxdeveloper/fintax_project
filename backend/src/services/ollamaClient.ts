@@ -10,13 +10,44 @@ export interface OllamaVisionRequest {
   temperature?: number;
 }
 
+let resolvedVisionModelCache: string | null = null;
+
 export const ollamaClient = {
   getBaseUrl(): string {
     return process.env.OLLAMA_HOST || 'http://127.0.0.1:11434';
   },
 
   getVisionModel(): string {
-    return process.env.OLLAMA_VISION_MODEL || 'minicpm-v';
+    return resolvedVisionModelCache || process.env.OLLAMA_VISION_MODEL || 'minicpm-v';
+  },
+
+  async resolveVisionModel(): Promise<string> {
+    if (resolvedVisionModelCache) return resolvedVisionModelCache;
+    const configured = process.env.OLLAMA_VISION_MODEL;
+    try {
+      const res = await fetch(`${this.getBaseUrl()}/api/tags`, {
+        method: 'GET',
+        signal: AbortSignal.timeout(1500),
+      });
+      if (res.ok) {
+        const data: any = await res.json();
+        const names: string[] = Array.isArray(data?.models)
+          ? data.models.map((m: any) => String(m?.name || '').toLowerCase())
+          : [];
+        if (names.some((n) => n === 'qwen2.5vl:7b' || n.startsWith('qwen2.5vl:7b'))) {
+          resolvedVisionModelCache = 'qwen2.5vl:7b';
+          return resolvedVisionModelCache;
+        }
+        if (configured && names.some((n) => n === configured.toLowerCase() || n.startsWith(configured.toLowerCase()))) {
+          resolvedVisionModelCache = configured;
+          return resolvedVisionModelCache;
+        }
+      }
+    } catch {
+      // fallback below
+    }
+    resolvedVisionModelCache = configured || 'minicpm-v';
+    return resolvedVisionModelCache;
   },
 
   getTextModel(): string {
@@ -59,7 +90,7 @@ export const ollamaClient = {
       throw new Error('[AI Disabled] AI processing is turned off (ENABLE_AI=false).');
     }
     const hasImages = Boolean(options.images && options.images.length > 0);
-    const model = options.model || this.getModel(hasImages);
+    const model = options.model || (hasImages ? await this.resolveVisionModel() : this.getTextModel());
     const url = `${this.getBaseUrl()}/api/generate`;
 
     const body: Record<string, any> = {

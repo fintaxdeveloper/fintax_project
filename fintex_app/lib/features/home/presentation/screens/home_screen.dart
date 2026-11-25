@@ -119,6 +119,7 @@ class _HomeScreenState extends State<HomeScreen> {
         return Scaffold(
           backgroundColor: AppColors.background,
           body: SafeArea(
+            top: false, // HomeHeader paints behind the status bar itself
             child: RefreshIndicator(
               color: AppColors.primary,
               onRefresh: _loadDocuments,

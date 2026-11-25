@@ -11,6 +11,8 @@ export interface GoldenLine {
   gegenkonto: string;
   buCode: string; // "" = no BU key
   datum: string; // DDMM
+  belegdatum?: string;
+  buchungstext?: string;
 }
 
 export interface GoldenFile {
@@ -118,13 +120,16 @@ export function computeMonth(clientId: string, year: number, month: number): Mon
   const rows = result.buchungenCsvContent.replace(/^\uFEFF/, '').split(/\r?\n/).filter((l) => l.trim().length > 0).slice(2);
   const lines: GoldenLine[] = rows.map((l) => {
     const c = l.split(';');
+    const datumVal = unquote(c[9]);
     return {
       amount: fmtAmount(c[0]),
       sh: unquote(c[1]) as 'S' | 'H',
       konto: unquote(c[6]),
       gegenkonto: unquote(c[7]),
       buCode: unquote(c[8]),
-      datum: unquote(c[9]),
+      datum: datumVal,
+      belegdatum: datumVal,
+      buchungstext: unquote(c[13]),
     };
   });
   const rawBookings = rows.map((l) => {

@@ -8,6 +8,7 @@ import { ollamaClient } from './ollamaClient.js';
 import { clientRulesService } from './clientRulesService.js';
 import { skr03Mapper } from './skr03Mapper.js';
 import { DocumentRecord } from '../types/document.js';
+import { getStorageDir } from './envConfig.js';
 
 export type BelegRecordType =
   | 'QA24_SALE'
@@ -90,7 +91,7 @@ export interface BelegRecord {
   rawText: string;
 }
 
-const STORAGE_DIR = path.resolve(process.cwd(), '../storage');
+const STORAGE_DIR = getStorageDir();
 const BELEG_INDEX_FILE = path.join(STORAGE_DIR, 'beleg_index.json');
 
 export function deduplicateBelegRecords(records: BelegRecord[]): BelegRecord[] {
@@ -1107,14 +1108,14 @@ function classifyBelegPage(rawText: string, filename: string, clientId?: string)
   ) {
     return 'PLATFORM_STATEMENT';
   }
-  if (/einzelauflistung|trinkgelder erhalten von|spezifikation der transaktionen|anhang.*bankauszahlung|stundenzettel|verdorbene ware|rechtsbehelfsbelehrung|sepa-überweisung\/zahlschein|ihre stromkosten im detail|herkunft ihres stroms|finanzamt obornburg|finanzamt.*steuernu|monatliche\s*berichte|\bmahnung\b|zahlungserinnerung/i.test(lower)) {
+  if (/einzelauflistung|trinkgelder erhalten von|spezifikation der transaktionen|anhang.*bankauszahlung|stundenzettel|verdorbene ware|rechtsbehelfsbelehrung|sepa-überweisung\/zahlschein|ihre stromkosten im detail|herkunft ihres stroms|finanzamt obornburg|finanzamt.*steuernu|monatliche\s*berichte|\bmahnung\b|zahlungserinnerung|fehlgeschlagene\s+(?:bank)?lastschrift|bankrückläufer|bankruecklaeufer|rückbelastungskosten|rücklastschrift|ruecklastschrift/i.test(lower)) {
     return 'OTHER';
   }
 
   if (isCarDealer) {
 
   // If Verkäufer is QA24 and this is an explicit sales invoice or QA24's own sales contract ("Kaufvertrag für folgendes Fahrzeug"):
-  const isKaeuferOwn = /(?:käufer|kaeufer|k\s*ä\s*u\s*f\s*e\s*r|kufer)\s*[:.\s]{0,50}(?:qa2[4qc]|oa24|qayumi|industriestr|indusrie|65439|flörsheim|florsheim)/i.test(lower);
+  const isKaeuferOwn = /(?:käufer|kaeufer|k\s*ä\s*u\s*f\s*e\s*r|kufer)\s*[:.\s]{0,50}(?:qa2[4qc]|oa24|industriestr|indusrie|65439|flörsheim|florsheim)/i.test(lower) || isOwnIssuerText(lower, clientId);
   const isExplicitSaleInvoice =
     /(?:rechnung\s+für\s+den\s+verkauf|rechnung\s+nr\.?\s*0[1-9]\/2024|rechnungsnummer:\s*0[1-9]\/2024)/i.test(lower) ||
     (isOwnIssuer && !isKaeuferOwn && !/ankauf/i.test(lower) && /kaufve.{1,4}g\s+f.{1,2}r\s+folgendes\s+fahrzeug/i.test(lower));
@@ -1210,8 +1211,14 @@ function isContinuationPage(pageText: string, prevText: string, pageNum: number)
   ) {
     return true;
   }
-  // Multi-page invoice page 2 of 2 (e.g. G+K Eschborn, Avalon Premium Cars, Vattenfall Rückseite)
-  if (/seite\s*2\s*von\s*2|blatt\s*2\b|\bübertrag\b/i.test(lower) && !/seite\s*1\s*von/i.test(lower)) {
+  // Multi-page invoice continuation: same invoice number across pages
+  const invPrev = extractInvoiceNumber(prevText);
+  const invCur = extractInvoiceNumber(pageText);
+  if (invPrev && invCur && invPrev === invCur && invPrev.length >= 4) {
+    return true;
+  }
+  // Multi-page invoice page 2 of 2
+  if (/seite\s*2\s*von\s*2|blatt\s*2\b|[\r\n]\s*2\s*[\r\n]|\b[uü]bertrag\b/i.test(lower) && !/seite\s*1\s*von/i.test(lower)) {
     return true;
   }
   // order smart / app smart 5-page weekly settlement: pages 2/5..5/5 belong to page 1/5 ("Übersicht Abrechnung")
@@ -1431,27 +1438,33 @@ export const belegIndexService = {
       // Map SKR03 account & BU code deterministically before falling back to dictionary
       let skr03Account = '4900';
       let buCode = '';
+      const combinedText = `${partner} ${lower}`;
       const isTrainOrTaxi =
-        /\b(db\s+fernverkehr|deutsche\s+bahn|db\s+vertrieb|bahncard|bahnbonus|einfache\s+fa[hy]rt|ice\s+von|civ\s*1080|funktaxen\w*|taxen\w*|taxi\b|flixbus|flixtrain)\b/i.test(
-          lower
+        /t.?x.?i|quittung.*fahr|freenow|taxi|db\s+fernverkehr|deutsche\s+bahn|db\s+vertrieb|bahncard|bahnbonus|einfache\s+fa[hy]rt|ice\s+von|civ\s*1080|funktaxen\w*|taxen\w*|stadtfahrt|kurierfahrt|fahrpreis|flixbus|flixtrain/i.test(
+          combinedText
         );
       const isFuelReceipt =
-        /\b(tank\s*stel\s*le|jank\s*stel\s*le|aral|shell|esso|jet[-\s]*tank|avia|total\s*energies|omv|hem\b|bft|kraftstoff|benzin|diesel|super\s*e\s*1[0o]|super\s*e\s*5)\b/i.test(
-          lower
+        !isTrainOrTaxi &&
+        (/\b(tank\s*stel\s*le|jank\s*stel\s*le|aral|shell|esso|jet[-\s]*tank|jet\s+tankstelle|avia|total\s*energies|omv|hem\b|bft|kraftstoff|benzin|diesel|oieset|selgros|transgourmet|super\s*e\s*1[0o]|super\s*e\s*5)\b/i.test(
+          combinedText
         ) ||
-        (/\bsuper\b/i.test(lower) && /\bliter\b|eur\s*\/\s*[l1i]|zapfpunkt/i.test(lower)) ||
-        /\d+[.,]\d+\s*liter\b/i.test(lower);
+        (/\b(super|diesel|oieset|selgros)\b/i.test(combinedText) && /\b(liter|eur\s*\/\s*[l1i]|zapfpunkt|lapfpunkt|pro\s*liter)\b/i.test(combinedText)) ||
+        /\d+[.,]\d+\s*liter\b/i.test(combinedText));
       const isTuvReceipt =
-        /\b(t[üu]v|dekra|fsp\b|gt[üu]|k[üu]s|hauptuntersuchung|hu\s*\/\s*au|fahrzeuguntersuchung|stvzo|prüfbericht)\b/i.test(lower);
+        /\b(t[üu]v|dekra|fsp\b|gt[üu]|k[üu]s|prüfstelle|hauptuntersuchung|hu\s*\/\s*au|fahrzeuguntersuchung|stvzo|prüfbericht)\b/i.test(combinedText);
+      const isLicensePlate =
+        /\b(autoschild|autoschilder|kfz-schild|kennzeichen|eha\b|alpha\s*(?:e?service)?)\b/i.test(combinedText);
+      const isWorkshopReceipt =
+        /\b(autohaus|werkstatt|reparatur|kfz-teile|inspektion|ölwechsel|ersatzteile|autoteile)\b/i.test(combinedText);
       const isAuthorityReceipt =
         type !== 'QA24_SALE' &&
         type !== 'QA24_PURCHASE' &&
         !vin &&
         !(amtInfo.total > 500) &&
         (/\b(gewerbeanmeldung|gewerbeamt|magistrat|rathaus|stadtkasse|landeshauptstadt|kreisausschuss|kreisverwaltung|landratsamt|kfz[-\s]*zu[1l]assung|zulassung|i-?kfz|geb[üu]hr(?:en)?|ver-?walt\s*ung\s*s?geb)\b/i.test(
-          lower
+          combinedText
         ) ||
-          /[a-zäöüß-]+kreis\b/i.test(lower));
+          /[a-zäöüß-]+kreis\b/i.test(combinedText));
 
       if (type === 'QA24_SALE') {
         if (!taxClause) taxClause = '25a';
@@ -1464,9 +1477,13 @@ export const belegIndexService = {
       } else if (isFuelReceipt) {
         skr03Account = '4530';
         buCode = '9';
-      } else if (isTuvReceipt) {
+      } else if (isLicensePlate) {
         skr03Account = '4540';
-        buCode = '9';
+        buCode = '8'; // 7% VAT
+      } else if (isTuvReceipt || isWorkshopReceipt) {
+        skr03Account = '4540';
+        const isMargin = /marge|§\s*25a|differenzbesteuerung/i.test(combinedText);
+        buCode = isMargin ? '' : '9';
       } else if (isAuthorityReceipt) {
         skr03Account = '4390';
         buCode = '';
@@ -1604,12 +1621,24 @@ export const belegIndexService = {
                 r.type === 'SUPPLIER_INVOICE' ||
                 (r.type === 'QA24_SALE' && /rechnung\s+f.{1,2}r|rechnungsnummer/i.test(r.rawText));
               if (isInvoiceOrReceipt && (r.type !== 'QA24_SALE' || !(r.amount > 0))) {
+                // Step 4 Requirement 1 & 5: Double-read (full page + focused re-read) + handwritten correction check
+                const strictRes = await extractStrictReceiptWithOllama(img);
+                if (strictRes) {
+                  if (strictRes.doubleReadMismatch) {
+                    r.doubleReadMismatch = true;
+                    r.cropImageBase64 = img;
+                  }
+                  if (strictRes.handwrittenCorrection) {
+                    r.handwrittenCorrection = true;
+                    r.cropImageBase64 = img;
+                  }
+                }
                 const amtResp = await ollamaClient.generateJson<{
                   total_amount?: number | string;
                   partner?: string;
                   date?: string;
                 }>({
-                  model: ollamaClient.getTextModel(),
+                  model: ollamaClient.getVisionModel(),
                   images: [img],
                   prompt:
                     'Read this German receipt or invoice carefully. Return ONLY valid JSON with: ' +
@@ -1721,12 +1750,25 @@ export const belegIndexService = {
                   cash_amount?: number | string;
                   paid_in_cash?: boolean;
                 }>({
-                  model: ollamaClient.getTextModel(),
+                  model: ollamaClient.getVisionModel(),
                   images: [img],
                   prompt: contractPrompt,
                   format: 'json',
                   temperature: 0,
                 });
+
+                // Step 4 Requirement 1 & 5: Double-read + handwritten correction detection on contracts
+                const strictContractRes = await extractStrictReceiptWithOllama(img);
+                if (strictContractRes) {
+                  if (strictContractRes.doubleReadMismatch) {
+                    r.doubleReadMismatch = true;
+                    r.cropImageBase64 = img;
+                  }
+                  if (strictContractRes.handwrittenCorrection) {
+                    r.handwrittenCorrection = true;
+                    r.cropImageBase64 = img;
+                  }
+                }
 
                 // If contract spans multiple pages (e.g. p.21 contract + p.22 Veräußerungsanzeige with handover date) and date is still missing, check page 2
                 if (!resp?.contract_date && r.pages && r.pages.length > 1) {
@@ -1951,6 +1993,30 @@ export const belegIndexService = {
       if (r.type === 'QA24_SALE' && r.skr03Account === '8400' && r.taxClause !== '19') {
         r.skr03Account = '8193';
         r.taxClause = r.taxClause || '25a';
+      }
+      if (r.type === 'RECEIPT' || r.type === 'SUPPLIER_INVOICE') {
+        const combined = `${r.partner || ''} ${r.rawText || ''}`.toLowerCase();
+        // Category 1: Fuel / Kraftstoff -> 4530 (BU 9)
+        if (/\b(?:tankstelle|kraftstoff|diesel|super|benzin|aral|shell|total|esso|jet|orlen|hem|avia|agip|omv|oil!)\b/i.test(combined)) {
+          r.skr03Account = '4530';
+          r.buCode = '9';
+        }
+        // Category 2: Taxi / Public transport -> 4673 (BU 8 - 7% USt)
+        else if (/\b(?:taxi|freenow|uber|bahn|db\s*vertrieb|öpnv|nahverkehr)\b/i.test(combined)) {
+          r.skr03Account = '4673';
+          r.buCode = '8';
+        }
+        // Category 3: Vehicle authority / registration fees (no VAT) -> 4390
+        else if (/\b(?:zulassung(?:sbehörde|sstelle)?|kreisverwaltung|landratsamt|gebühr(?:en)?|einzahlung)\b/i.test(combined)) {
+          r.skr03Account = '4390';
+          r.buCode = '';
+        }
+        // Category 4: Vehicle workshop / parts / inspection -> 4540 (default BU 9 unless margin/§25a)
+        else if (/\b(?:werkstatt|reparatur|kfz[- ]?teile|ersatzteile|hu|tüv|dekra|gtü|autoteile|stuurkolom)\b/i.test(combined)) {
+          const isMargin = /marge|§\s*25a|differenzbesteuerung/i.test(combined);
+          r.skr03Account = '4540';
+          r.buCode = isMargin ? '' : '9';
+        }
       }
     }
     // Reconcile fuzzy-matched VINs across purchase and sale records (max 2 char OCR difference or matching 8-char serial suffix)

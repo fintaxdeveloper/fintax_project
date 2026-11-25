@@ -1,3 +1,4 @@
+import './services/envConfig.js';
 import express from 'express';
 import cors from 'cors';
 import dotenv from 'dotenv';
@@ -5,8 +6,7 @@ import multer from 'multer';
 import path from 'path';
 import fs from 'fs';
 import { v4 as uuidv4 } from 'uuid';
-
-dotenv.config();
+import { getVaultDir, getTempDir, getExportsDir, isLocalTestMode, printStartupModeBanner } from './services/envConfig.js';
 
 import { dbService } from './services/dbService.js';
 import { aiService } from './services/aiService.js';
@@ -77,9 +77,9 @@ const canAccessClient = (req: AuthenticatedRequest, targetClientId?: string | nu
 };
 
 // Ensure storage directories exist
-const vaultDir = path.resolve(process.cwd(), '../storage/vault');
-const tempDir = path.resolve(process.cwd(), '../storage/temp');
-const exportDir = path.resolve(process.cwd(), '../storage/exports');
+const vaultDir = getVaultDir();
+const tempDir = getTempDir();
+const exportDir = getExportsDir();
 
 [vaultDir, tempDir, exportDir].forEach((dir) => {
   if (!fs.existsSync(dir)) {
@@ -836,14 +836,22 @@ app.post('/api/documents/upload', upload.single('document'), async (req, res) =>
 
       let extracted: ExtractedInvoiceData;
       let bankStmtResult: any = null;
+      let rawPdfTextForChecks = '';
+      try {
+        if (mimetype === 'application/pdf' || /\.pdf$/i.test(originalname)) {
+          rawPdfTextForChecks = (await pdfExtractor.extractText(storedPath)) || '';
+        }
+      } catch {
+        // ignore
+      }
 
       if (cachedAi) {
-        extracted = cachedAi.extracted;
-      } else if (classification.category === 'BANK_STATEMENT') {
+        extracted = { ...cachedAi.extracted };
+      } else if (classification.category === 'BANK_STATEMENT' || paymentChannel === 'statement') {
         console.log(`[Fast-Track] Direct deterministic bank statement parsing for "${originalname}" via aiService.parseGermanBankStatement...`);
         let extractedBank: ExtractedInvoiceData | null = null;
         try {
-          const pdfText = await pdfExtractor.extractText(storedPath);
+          const pdfText = rawPdfTextForChecks || (await pdfExtractor.extractText(storedPath));
           if (pdfText && pdfText.trim().length > 30) {
             extractedBank = aiService.parseGermanBankStatement(pdfText, originalname, clientId);
           }
@@ -914,6 +922,25 @@ app.post('/api/documents/upload', upload.single('document'), async (req, res) =>
         aiCacheService.set(checksum, originalname, extracted, []);
       } else {
         extracted = await aiService.processInvoice(storedPath, mimetype, clientId);
+      }
+
+      // Enforce paymentChannel from dropzone (Kassebelege -> cash/1000, Bankbelege -> bank_transfer/1200)
+      if (paymentChannel === 'kasse') {
+        extracted.payment_method = 'cash';
+        if (Array.isArray(extracted.bookings)) {
+          extracted.bookings = extracted.bookings.map((b) => ({
+            ...b,
+            konto: b.konto === '1200' || !b.konto ? '1000' : b.konto,
+          }));
+        }
+      } else if (paymentChannel === 'bank') {
+        extracted.payment_method = extracted.payment_method || 'bank_transfer';
+        if (Array.isArray(extracted.bookings)) {
+          extracted.bookings = extracted.bookings.map((b) => ({
+            ...b,
+            konto: b.konto === '1000' || !b.konto ? '1200' : b.konto,
+          }));
+        }
       }
 
       // Ensure booking month (DDMM e.g. 3006 -> Month 06 June) refines invoice_date if needed
@@ -988,6 +1015,150 @@ app.post('/api/documents/upload', upload.single('document'), async (req, res) =>
       // Only use the user-selected month/year as a fallback when the document itself has no readable date
       const reqYear = req.body.year;
       const reqMonth = req.body.month;
+
+      // STEP 2 Requirement 3: Period / date mismatch or account holder != client name -> warning, ask before saving
+      if (String(req.body.require_confirmation || '').toLowerCase() === 'true') {
+        const warnings: string[] = [];
+        const monthLookup: Record<string, number> = {
+          januar: 1, january: 1, jan: 1, '1': 1, '01': 1,
+          februar: 2, february: 2, feb: 2, '2': 2, '02': 2,
+          märz: 3, maerz: 3, march: 3, mar: 3, '3': 3, '03': 3,
+          april: 4, apr: 4, '4': 4, '04': 4,
+          mai: 5, may: 5, '5': 5, '05': 5,
+          juni: 6, june: 6, jun: 6, '6': 6, '06': 6,
+          juli: 7, july: 7, jul: 7, '7': 7, '07': 7,
+          august: 8, aug: 8, '8': 8, '08': 8,
+          september: 9, sept: 9, sep: 9, '9': 9, '09': 9,
+          oktober: 10, october: 10, okt: 10, oct: 10, '10': 10,
+          november: 11, nov: 11, '11': 11,
+          dezember: 12, december: 12, dez: 12, dec: 12, '12': 12,
+        };
+        const selMonthNum = monthLookup[String(reqMonth || '').trim().toLowerCase()] || 0;
+        const selYearNum = parseInt(String(reqYear || '').trim(), 10) || 0;
+
+        if (selMonthNum > 0 && selYearNum > 0) {
+          const isStmt =
+            paymentChannel === 'statement' ||
+            classification.category === 'BANK_STATEMENT' ||
+            extracted.document_type === 'BANK_STATEMENT';
+
+          if (isStmt) {
+            const ymMatch = String(extracted.invoice_date || '').match(/^(\d{4})-(\d{2})/);
+            let detYear = ymMatch ? parseInt(ymMatch[1], 10) : 0;
+            let detMonth = ymMatch ? parseInt(ymMatch[2], 10) : 0;
+            if (Array.isArray(extracted.bookings) && extracted.bookings.length > 0) {
+              const mCounts = new Map<number, number>();
+              for (const b of extracted.bookings) {
+                const bd = String(b.belegdatum || '');
+                if (/^\d{4}$/.test(bd)) {
+                  const mNum = parseInt(bd.slice(2, 4), 10);
+                  if (mNum >= 1 && mNum <= 12) mCounts.set(mNum, (mCounts.get(mNum) || 0) + 1);
+                }
+              }
+              let topM = 0;
+              let topC = 0;
+              for (const [mNum, cnt] of mCounts.entries()) {
+                if (cnt > topC) {
+                  topC = cnt;
+                  topM = mNum;
+                }
+              }
+              if (topM > 0) detMonth = topM;
+            }
+            if ((detMonth > 0 && detMonth !== selMonthNum) || (detYear >= 2015 && detYear !== selYearNum)) {
+              warnings.push(
+                `Kontoauszug-Zeitraum (${String(detMonth || '?').padStart(2, '0')}/${detYear || '?'}) stimmt nicht mit dem gewählten Zeitraum (${reqMonth} ${reqYear}) überein.`
+              );
+            }
+          } else {
+            // Check if most document dates don't match the selected month/year
+            const detectedYms: Array<{ m: number; y: number }> = [];
+            if (splitBills.length > 0) {
+              for (const sb of splitBills) {
+                const m = String(sb.invoice_date || '').match(/^(20\d{2})-(\d{2})/);
+                if (m) detectedYms.push({ y: parseInt(m[1], 10), m: parseInt(m[2], 10) });
+              }
+            } else if (Array.isArray(extracted.bookings) && extracted.bookings.length > 0) {
+              const docYrMatch = String(extracted.invoice_date || '').match(/^(20\d{2})/);
+              const docYr = docYrMatch ? parseInt(docYrMatch[1], 10) : selYearNum;
+              for (const b of extracted.bookings) {
+                const bd = String(b.belegdatum || '');
+                if (/^\d{4}$/.test(bd)) {
+                  const mNum = parseInt(bd.slice(2, 4), 10);
+                  if (mNum >= 1 && mNum <= 12) detectedYms.push({ y: docYr, m: mNum });
+                }
+              }
+            } else if (extracted.invoice_date) {
+              const m = String(extracted.invoice_date).match(/^(20\d{2})-(\d{2})/);
+              if (m) detectedYms.push({ y: parseInt(m[1], 10), m: parseInt(m[2], 10) });
+            }
+            if (detectedYms.length > 0) {
+              const mismatchCount = detectedYms.filter((d) => d.m !== selMonthNum || (d.y >= 2015 && d.y !== selYearNum)).length;
+              if (mismatchCount > detectedYms.length / 2) {
+                const sample = detectedYms.find((d) => d.m !== selMonthNum || d.y !== selYearNum);
+                warnings.push(
+                  `Die meisten Belegdaten (${mismatchCount} von ${detectedYms.length}, z.B. ${sample ? `${String(sample.m).padStart(2, '0')}/${sample.y}` : ''}) stimmen nicht mit dem gewählten Zeitraum (${reqMonth} ${reqYear}) überein.`
+                );
+              }
+            }
+          }
+        }
+
+        // Account holder != client name check
+        const checkText = `${originalname}\n${(rawPdfTextForChecks || '').slice(0, 3500)}\n${extracted.supplier_name || ''}`;
+        if (clientRulesService.isForeignClient(clientId, checkText)) {
+          warnings.push(
+            `Kontoinhaber / Mandantenname im Dokument "${originalname}" stimmt nicht mit dem gewählten Mandanten (${clientName}) überein.`
+          );
+        } else if (paymentChannel === 'statement' || extracted.document_type === 'BANK_STATEMENT') {
+          const settings = clientRulesService.getClientSettings(clientId);
+          const rawClientClean = String(clientName || '')
+            .replace(/^[A-Z0-9-]+_/, '')
+            .replace(/\b(GmbH|UG|AG|e\.K\.|i\.Gr\.)\b/gi, '')
+            .trim();
+          const validTokens = [
+            rawClientClean,
+            ...rawClientClean.split(/\s+/),
+            settings.company_name || '',
+            ...(settings.own_issuer_keywords || []),
+            ...(settings.owners || []),
+          ]
+            .map((t) => t.toLowerCase().trim())
+            .filter((t) => t.length >= 3);
+
+          const explicitHolderMatch = (rawPdfTextForChecks || '').match(/Kontoinhaber\s*[:.]?\s*([^\r\n]{3,60})/i);
+          if (explicitHolderMatch) {
+            const holderLine = explicitHolderMatch[1].trim();
+            const holderLower = holderLine.toLowerCase();
+            if (validTokens.length > 0 && !validTokens.some((tok) => holderLower.includes(tok))) {
+              warnings.push(
+                `Kontoinhaber "${holderLine}" stimmt nicht mit dem Mandantennamen "${rawClientClean || clientName}" überein.`
+              );
+            }
+          } else if (rawPdfTextForChecks && rawPdfTextForChecks.trim().length > 100 && validTokens.length > 0) {
+            const pdfLower = rawPdfTextForChecks.toLowerCase();
+            if (!validTokens.some((tok) => pdfLower.includes(tok))) {
+              warnings.push(
+                `Der Mandantenname "${rawClientClean || clientName}" wurde auf dem Kontoauszug "${originalname}" nicht als Kontoinhaber gefunden.`
+              );
+            }
+          }
+        }
+
+        if (warnings.length > 0) {
+          dbService.delete(docId);
+          try {
+            if (storedPath && fs.existsSync(storedPath)) fs.unlinkSync(storedPath);
+          } catch {
+            // ignore
+          }
+          return res.status(200).json({
+            requires_confirmation: true,
+            warnings,
+            filename: originalname,
+          });
+        }
+      }
 
       /**
        * Steps 5 + 6 for ONE bill: resolve Year/Month, validate, duplicate-check, generate SKR03 CSVs,
@@ -1831,15 +2002,21 @@ app.post('/api/review/resolve', async (req: AuthenticatedRequest, res) => {
       reviewService.saveResolution(scope, lk, resolution);
     }
 
-    if (remember_vendor && vendor_text && resolution.gegenkonto && resolution.gegenkonto !== '3200') {
-      reviewService.saveVendorRule(vendor_text, resolution.gegenkonto, resolution.buCode || '', scopeClientId);
+    if (vendor_text && resolution.gegenkonto && resolution.gegenkonto !== '3200' && resolution.action !== 'EXCLUDE') {
+      if (remember_vendor) {
+        reviewService.saveVendorRule(vendor_text, resolution.gegenkonto, resolution.buCode || '', scopeClientId);
+      }
+      // Step 4 Requirement 6: Always persist answered vendor rules to client's rules file so they are reused next month
+      const pKey = reviewService.payeeKey(String(vendor_text));
+      if (pKey && pKey.length >= 4 && !/^\d+$/.test(pKey)) {
+        clientRulesService.saveVendorRule(scopeClientId, pKey, resolution.gegenkonto, resolution.buCode || '');
+      }
       const gk = resolution.gegenkonto;
       if (gk === '8193' || gk === '8400' || gk === '8125') {
         const vin = extractVinFromText(String(vendor_text));
         if (vin) {
           clientRulesService.saveVinRule(scopeClientId, vin, gk, { customer: String(vendor_text).slice(0, 80) });
         }
-        const pKey = reviewService.payeeKey(String(vendor_text));
         if (pKey && pKey.length >= 4) {
           clientRulesService.savePayeeRule(scopeClientId, pKey, gk);
         }
@@ -3038,9 +3215,13 @@ app.get('/api/compliance/masked-sample', (_req, res) => {
 
 app.listen(PORT, async () => {
   console.log(`===============================================`);
+  if (isLocalTestMode()) {
+    console.log(`MODE: LOCAL TEST - Drive OFF - DB storage_local`);
+  }
+  printStartupModeBanner();
   console.log(` FinTax Backend Engine running on Port ${PORT}`);
   console.log(` Storage Vault: ${vaultDir}`);
-  console.log(` Gemini AI Model: gemini-1.5-flash`);
+  console.log(` Local AI Provider: ${process.env.AI_PROVIDER || 'ollama'} (ENABLE_AI=${process.env.ENABLE_AI || 'true'})`);
   await testDbConnection();
   await payrollService.initTables();
   await adminService.initTables();

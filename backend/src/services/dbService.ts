@@ -2,11 +2,16 @@ import fs from 'fs';
 import path from 'path';
 import { DocumentRecord } from '../types/document.js';
 import { pool } from './pgClient.js';
+import { getDatabaseFile, isLocalTestMode } from './envConfig.js';
 
-const DB_FILE = path.resolve(process.cwd(), '../storage/database.json');
+const DB_FILE = getDatabaseFile();
 
 // Ensure local file backup exists
 function ensureDb() {
+  const dir = path.dirname(DB_FILE);
+  if (!fs.existsSync(dir)) {
+    fs.mkdirSync(dir, { recursive: true });
+  }
   if (!fs.existsSync(DB_FILE)) {
     fs.writeFileSync(DB_FILE, JSON.stringify([], null, 2), 'utf-8');
   }
@@ -35,10 +40,12 @@ export const dbService = {
     list.unshift(record);
     fs.writeFileSync(DB_FILE, JSON.stringify(list, null, 2), 'utf-8');
 
-    // 2. Persist to PostgreSQL in background
-    this.persistToPostgres(record).catch((err) => {
-      console.error('[PostgreSQL] Error inserting document:', err);
-    });
+    // 2. Persist to PostgreSQL in background (skipped in local test mode)
+    if (!isLocalTestMode()) {
+      this.persistToPostgres(record).catch((err) => {
+        console.error('[PostgreSQL] Error inserting document:', err);
+      });
+    }
 
     return record;
   },
@@ -58,10 +65,12 @@ export const dbService = {
     list[index] = { ...current, ...updates };
     fs.writeFileSync(DB_FILE, JSON.stringify(list, null, 2), 'utf-8');
 
-    // Update in PostgreSQL safely
-    this.updateInPostgres(id, list[index]).catch((err) => {
-      console.warn(`[PostgreSQL] Note: doc update warning (${id}):`, err?.message || err);
-    });
+    // Update in PostgreSQL safely (skipped in local test mode)
+    if (!isLocalTestMode()) {
+      this.updateInPostgres(id, list[index]).catch((err) => {
+        console.warn(`[PostgreSQL] Note: doc update warning (${id}):`, err?.message || err);
+      });
+    }
 
     return list[index];
   },
@@ -73,10 +82,12 @@ export const dbService = {
     if (filtered.length === list.length) return false;
     fs.writeFileSync(DB_FILE, JSON.stringify(filtered, null, 2), 'utf-8');
 
-    // Delete in PostgreSQL
-    pool.query('DELETE FROM documents WHERE id = $1', [id]).catch((err: any) => {
-      console.warn(`[PostgreSQL] Note: doc delete warning (${id}):`, err?.message || err);
-    });
+    // Delete in PostgreSQL (skipped in local test mode)
+    if (!isLocalTestMode()) {
+      pool.query('DELETE FROM documents WHERE id = $1', [id]).catch((err: any) => {
+        console.warn(`[PostgreSQL] Note: doc delete warning (${id}):`, err?.message || err);
+      });
+    }
 
     return true;
   },

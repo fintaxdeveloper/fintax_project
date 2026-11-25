@@ -1,6 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import { BookingItem } from '../types/document.js';
+import { getStorageDir } from './envConfig.js';
 
 export interface MonthLockEntry {
   scope: string;
@@ -30,7 +31,7 @@ function resolveStorageDir(): string {
   return path.resolve(process.cwd(), '../storage');
 }
 
-const STORAGE_DIR = resolveStorageDir();
+const STORAGE_DIR = getStorageDir();
 const LOCKS_FILE = path.join(STORAGE_DIR, 'month_locks.json');
 
 function readLocks(): Record<string, MonthLockEntry> {

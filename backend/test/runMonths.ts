@@ -1,5 +1,6 @@
 import fs from 'fs';
 import { GoldenFile, compareLines, computeMonth, goldenPath, listGoldenNames } from './goldenLib.js';
+import { runAntiHardcodeCheck } from './antiHardcode.js';
 
 /**
  * npm run test:months
@@ -8,6 +9,18 @@ import { GoldenFile, compareLines, computeMonth, goldenPath, listGoldenNames } f
  * Any difference, missing or extra line = FAIL.
  */
 function main() {
+  const antiRes = runAntiHardcodeCheck();
+  if (!antiRes.passed) {
+    console.error('====================================================');
+    console.error(` Anti-Hardcode check FAILED (${antiRes.violations.length} violations in src/):`);
+    for (const v of antiRes.violations) {
+      console.error(`  - ${v.file}:${v.line} [${v.type}] "${v.token}" in: ${v.snippet}`);
+    }
+    console.error('====================================================');
+    process.exit(1);
+  }
+  console.log('[Anti-Hardcode] PASS: 0 person names, 0 VINs, 0 reference amounts in src/ ✅');
+
   console.log('====================================================');
   console.log(' FinTax golden month check (npm run test:months)');
   console.log('====================================================');

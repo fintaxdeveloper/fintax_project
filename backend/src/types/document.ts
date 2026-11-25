@@ -46,6 +46,10 @@ export interface BookingItem {
     taxClause?: string | null;
     snippet?: string;
     document_id?: string;
+    doubleReadMismatch?: boolean;
+    handwrittenCorrection?: boolean;
+    amountConfirmed?: boolean;
+    cropImageBase64?: string;
   };
 }
 

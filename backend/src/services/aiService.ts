@@ -188,6 +188,11 @@ CRITICAL EXTRACTION RULES:
    - Look for "Boniert", "Bargeld", "Kassenbericht", "Tageslosung", "Z-Bericht".
    - document_type: "SALES_INVOICE", payment_method: "cash", total_amount = grand total sales ("Boniert"/"Bargeld").
 
+5. MULTILINGUAL DOCUMENT MAPPING:
+   - Map "Lasku" (Finnish), "Factuur" (Dutch), "Faktura" (Polish/Czech/Slovak), "Invoice", "Rechnung" -> "rechnung" (PURCHASE_INVOICE or SALES_INVOICE).
+   - Map "Storno", "Credit note", "Hyvityslasku", "Gutschrift" -> "storno".
+   - If handwritten correction / strike-through / overwritten digit is visible near a price, do not guess — lower confidence_score (< 0.5) and note it in line_items_summary.
+
 Return ONLY a strictly valid JSON object with NO markdown and NO extra text:
 {
   "document_type": "PURCHASE_INVOICE | SALES_INVOICE | RECEIPT",

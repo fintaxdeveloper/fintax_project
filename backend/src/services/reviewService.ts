@@ -4,6 +4,8 @@ import { BookingItem } from '../types/document.js';
 import { ollamaClient } from './ollamaClient.js';
 import { clientRulesService } from './clientRulesService.js';
 import { extractVinFromText, areVinsFuzzyEqual } from './belegIndexService.js';
+import { skr03AccountRules } from './skr03AccountRules.js';
+import { getStorageDir } from './envConfig.js';
 
 /**
  * FinTax Review Gate (Hard Export Blocker + Review List)
@@ -200,6 +202,9 @@ export interface AnalyzeContext {
   clientId: string;
   year: number;
   month: number;
+  isLocked?: boolean;
+  previousMonthLocked?: boolean;
+  openingBalancesEntered?: boolean;
   hasBankStatement: boolean;
   openingBalance?: number;
   closingBalance?: number;
@@ -246,7 +251,7 @@ export interface AnalyzeContext {
   };
 }
 
-const STORAGE_DIR = path.resolve(process.cwd(), '../storage');
+const STORAGE_DIR = getStorageDir();
 const RESOLUTIONS_FILE = path.join(STORAGE_DIR, 'review_resolutions.json');
 const VENDOR_RULES_FILE = path.join(STORAGE_DIR, 'review_vendor_rules.json');
 const AI_ADVICE_FILE = path.join(STORAGE_DIR, 'review_ai_advice.json');
@@ -1246,7 +1251,7 @@ Return ONLY JSON: { "results": [ { "id": 0, "gegenkonto": "....", "confidence": 
         }
       }
 
-      // 5d) Double-read mismatch or handwritten price correction -> CRITICAL Question (never auto-book)
+      // 5d) Double-read mismatch, handwritten price correction, or unconfirmed amount -> CRITICAL Question (never auto-book silently)
       const mbAny: any = it.matchedBeleg;
       if (!flagged && mbAny && (mbAny.doubleReadMismatch || mbAny.handwrittenCorrection)) {
         pushIssue(it, {
@@ -1263,6 +1268,20 @@ Return ONLY JSON: { "results": [ { "id": 0, "gegenkonto": "....", "confidence": 
           options: [
             { gegenkonto: it.gegenkonto || '4900', buCode: it.buCode || '', label: `${it.gegenkonto || '4900'} (${amt.toFixed(2)} €) bestätigen`, action: 'ACCEPT' },
             { gegenkonto: '1800', buCode: '', label: '1800 Privatentnahme / korrigieren' },
+            { gegenkonto: it.gegenkonto || '4900', buCode: '', label: 'Aus Export entfernen', action: 'EXCLUDE' },
+          ],
+        });
+        flagged = true;
+      } else if (!flagged && mbAny && mbAny.amountConfirmed === false && it.konto !== '1200') {
+        pushIssue(it, {
+          type: 'LARGE_CASH',
+          categoryTab: 'DECISION',
+          severity: 'CRITICAL',
+          title: `Unbestätigter Betrag (${amt.toFixed(2)} €): ${mbAny.partner || it.buchungstext}`,
+          question: `Der extrahierte Betrag (${amt.toFixed(2)} €) stimmt weder mit einer Bankzeile (±0,80 €) noch mit einer Vertragssumme überein. Bitte prüfen und bestätigen:`,
+          details: `${mbAny.partner || it.buchungstext} • ${amt.toFixed(2)} € • ${mbAny.source_file}`,
+          options: [
+            { gegenkonto: it.gegenkonto || '4900', buCode: it.buCode || '', label: `${it.gegenkonto || '4900'} (${amt.toFixed(2)} €) bestätigen`, action: 'ACCEPT' },
             { gegenkonto: it.gegenkonto || '4900', buCode: '', label: 'Aus Export entfernen', action: 'EXCLUDE' },
           ],
         });
@@ -1584,10 +1603,14 @@ Return ONLY JSON: { "results": [ { "id": 0, "gegenkonto": "....", "confidence": 
       const isSaleBooking = (it: BookingItem) =>
         ((it.konto === '1200' || it.konto === '1000') && String(it.sh).toUpperCase() === 'S' && it.gegenkonto !== '1360' && it.gegenkonto !== '0730') ||
         it.konto === '1400' ||
+        skr03AccountRules.isDebitor(it.konto || '') ||
         /^8\d{3}$/.test(it.gegenkonto || '');
       const isExpenseOrPurchaseBooking = (it: BookingItem) =>
         ((it.konto === '1200' || it.konto === '1000') && String(it.sh).toUpperCase() === 'H' && it.gegenkonto !== '1360') ||
-        it.gegenkonto === '1600';
+        it.konto === '3200' ||
+        it.gegenkonto === '3200' ||
+        it.gegenkonto === '1600' ||
+        skr03AccountRules.isKreditor(it.gegenkonto || '');
 
       const bookedSaleVins = new Set<string>();
       const bookedPurchaseVins = new Set<string>();
@@ -1622,7 +1645,47 @@ Return ONLY JSON: { "results": [ { "id": 0, "gegenkonto": "....", "confidence": 
       }
       for (const r of ctx.allClientRecords) {
         if (r.month !== ctx.month || r.year !== ctx.year) continue;
-        if (r.type === 'OTHER' && !(r.amount > 0)) continue;
+        if (r.type === 'OTHER' || r.type === 'FINANZBERICHT' || r.type === 'PLATFORM_STATEMENT') continue;
+        if (r.handwrittenCorrection || r.doubleReadMismatch) {
+          const hwKey = `HW_CORRECTION:${r.id}`;
+          const isVehicleDoc = r.type === 'QA24_PURCHASE' || r.type === 'QA24_SALE' || r.type === 'CONTRACT';
+          const isSaleDoc = r.type === 'QA24_SALE';
+          const defaultGegenkonto = isVehicleDoc ? (isSaleDoc ? '8193' : r.skr03Account || '3200') : r.skr03Account || '4900';
+          const labelPartner = r.partner || (r.vin ? `Fahrzeug ${r.vin}` : `Seite ${(r.pages || []).join('-') || 1}`);
+          issues.push({
+            id: hwKey,
+            lineKey: hwKey,
+            type: 'LARGE_CASH',
+            categoryTab: 'DECISION',
+            severity: 'CRITICAL',
+            cropImageBase64: r.cropImageBase64,
+            title: r.handwrittenCorrection
+              ? `Handschriftliche Korrektur am Preis: ${labelPartner}`
+              : `Doppelprüfung Abweichung (Betrag/Datum/VIN): ${labelPartner}`,
+            question: r.handwrittenCorrection
+              ? `Handschriftliche Änderung/Durchstreichung erkannt (${r.source_file}, S. ${(r.pages || []).join(', ') || 1}). Bitte Betrag & Konto prüfen:`
+              : `Vollseite und Ausschnitt weichen bei Betrag, Datum oder VIN ab (${r.source_file}, S. ${(r.pages || []).join(', ') || 1}). Bitte bestätigen:`,
+            details: `${labelPartner} • ${r.amount.toFixed(2)} € • Datei: ${r.source_file}`,
+            booking: {
+              lineKey: hwKey,
+              date: fmtDate(r.belegdatum || '0103'),
+              amount: r.amount,
+              sh: isSaleDoc ? 'S' : 'H',
+              konto: '1000',
+              gegenkonto: defaultGegenkonto,
+              buCode: r.buCode || '',
+              text: `${labelPartner}`,
+              belegfeld1: r.vin || r.invoiceNo || '',
+            },
+            options: [
+              { gegenkonto: defaultGegenkonto, buCode: r.buCode || '', label: `${defaultGegenkonto} (${r.amount.toFixed(2)} €) bestätigen`, action: 'ACCEPT' },
+              { gegenkonto: '1800', buCode: '', label: '1800 Privatentnahme / korrigieren' },
+              { gegenkonto: defaultGegenkonto, buCode: '', label: 'Aus Export entfernen', action: 'EXCLUDE' },
+            ],
+            resolved: false,
+          });
+          continue;
+        }
 
         const matOpenInv = materializedByKey.get(`OPEN_INVOICE:${r.id}`);
         if (matOpenInv) {
@@ -2054,6 +2117,20 @@ Return ONLY JSON: { "results": [ { "id": 0, "gegenkonto": "....", "confidence": 
       });
     }
 
+    // Step 4 Requirement 3: Month order check (previous month locked or opening balances entered)
+    if (ctx.month > 1 && !ctx.isLocked && ctx.previousMonthLocked === false && !ctx.openingBalancesEntered) {
+      const prevPeriod = `${ctx.year}-${String(ctx.month - 1).padStart(2, '0')}`;
+      checks.push({
+        id: 'MONTH_ORDER_CHECK',
+        label: `Monatsreihenfolge: Vormonat ${prevPeriod} gesperrt oder Eröffnungssalden erfasst`,
+        status: 'FAIL',
+        critical: true,
+        value: `Vormonat ${prevPeriod} offen`,
+        expected: 'Vormonat gesperrt oder Eröffnungssalden bestätigt',
+        hint: `Bitte zuerst den Vormonat ${prevPeriod} abschließen/sperren oder Eröffnungssalden bestätigen.`,
+      });
+    }
+
     const lineIssues = issues.filter((i) => !i.id.startsWith('EXCLUDED:'));
     const openCritical = lineIssues.filter((i) => !i.resolved && i.severity === 'CRITICAL').length;
     const openWarnings = lineIssues.filter((i) => !i.resolved && i.severity === 'WARNING').length;
@@ -2381,6 +2458,9 @@ Return ONLY JSON: { "results": [ { "id": 0, "gegenkonto": "....", "confidence": 
   validateExportedCsv(
     csvContent: string,
     ctx: {
+      clientId?: string;
+      clientName?: string;
+      isLocked?: boolean;
       hasBankStatement: boolean;
       openingBalance?: number;
       closingBalance?: number;
@@ -2560,6 +2640,23 @@ Return ONLY JSON: { "results": [ { "id": 0, "gegenkonto": "....", "confidence": 
       critical: true,
       value: badAccountRows.length === 0 ? 'OK' : `${badAccountRows.length} ungültig`,
       expected: 'alle gültige 4-/5-stellige Konten',
+    });
+
+    // 7. STEP 3 Requirement 3: SKR03 account-code validation (S/R forbidden, AM/AV empty BU, V opening only, Legal form)
+    const skr03Violations = skr03AccountRules.validateCsvRows(parsedRows, {
+      clientId: ctx.clientId,
+      clientName: ctx.clientName,
+      isLocked: ctx.isLocked,
+    });
+    const skr03RulesOk = skr03Violations.length === 0;
+    checks.push({
+      id: 'CSV_SKR03_RULES',
+      label: 'CSV-Prüfung: SKR03-Kontenregeln (kein S/R, AM/AV ohne BU, Rechtsform)',
+      status: skr03RulesOk ? 'PASS' : 'FAIL',
+      critical: true,
+      value: skr03RulesOk ? `OK (${parsedRows.length} Zeilen)` : `${skr03Violations.length} Verstoß/Verstöße`,
+      expected: '0 Verstöße gegen SKR03-Kontenregeln',
+      hint: skr03RulesOk ? undefined : skr03Violations.slice(0, 5).join(' ; '),
     });
 
     return checks;

@@ -909,7 +909,46 @@ function MainAppContent() {
                             <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
                               <FileText size={18} color="#3b82f6" />
                               <div>
-                                <div style={{ fontWeight: 600 }}>{doc.original_filename}</div>
+                                <div style={{ fontWeight: 600, display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                                  <span>{doc.original_filename}</span>
+                                  {(() => {
+                                    const rawCh = (doc as any).paymentChannel || (
+                                      (doc as any).uploadSlot === 'Kontoauszug' ? 'statement' :
+                                      (doc as any).uploadSlot === 'Bankbelege' ? 'bank' :
+                                      (doc as any).uploadSlot === 'Kassebelege' ? 'kasse' :
+                                      /kontoauszug|1200[-_ ]?bank/i.test(doc.original_filename || '') ? 'statement' :
+                                      /kasse/i.test(doc.original_filename || '') ? 'kasse' :
+                                      /bankbeleg/i.test(doc.original_filename || '') ? 'bank' :
+                                      'unknown'
+                                    );
+                                    const badgeMap: Record<string, { label: string; bg: string; color: string; border: string; icon: string }> = {
+                                      statement: { label: 'Kontoauszug', bg: '#eff6ff', color: '#1d4ed8', border: '#bfdbfe', icon: '🏛️' },
+                                      bank: { label: 'Bank', bg: '#ecfdf5', color: '#047857', border: '#a7f3d0', icon: '💳' },
+                                      kasse: { label: 'Kasse', bg: '#fffbeb', color: '#b45309', border: '#fde68a', icon: '🪙' },
+                                      unknown: { label: 'Sonstiges', bg: '#f8fafc', color: '#475569', border: '#cbd5e1', icon: '📄' },
+                                    };
+                                    const cfg = badgeMap[rawCh] || badgeMap.unknown;
+                                    return (
+                                      <span
+                                        style={{
+                                          fontSize: '0.68rem',
+                                          fontWeight: 700,
+                                          color: cfg.color,
+                                          background: cfg.bg,
+                                          border: `1px solid ${cfg.border}`,
+                                          padding: '1px 6px',
+                                          borderRadius: 4,
+                                          display: 'inline-flex',
+                                          alignItems: 'center',
+                                          gap: 3,
+                                        }}
+                                      >
+                                        <span>{cfg.icon}</span>
+                                        <span>{cfg.label}</span>
+                                      </span>
+                                    );
+                                  })()}
+                                </div>
                                 <div style={{ fontSize: '0.75rem', color: 'var(--text-dim)' }}>
                                   {(doc.size_bytes / 1024).toFixed(1)} KB
                                 </div>
