@@ -565,10 +565,14 @@ class ApiService {
     }
   }
 
-  static Future<List<Map<String, dynamic>>> fetchCorrespondence() async {
+  static Future<List<Map<String, dynamic>>> fetchCorrespondence({String? clientId}) async {
     try {
+      final effectiveClientId = clientId ?? AuthService.instance.currentUser?.id;
+      final uri = (effectiveClientId != null && effectiveClientId.isNotEmpty)
+          ? Uri.parse('$baseUrl/correspondence?client_id=${Uri.encodeComponent(effectiveClientId)}')
+          : Uri.parse('$baseUrl/correspondence');
       final res = await _get(
-        Uri.parse('$baseUrl/correspondence'),
+        uri,
         headers: _authHeaders(),
         timeout: const Duration(seconds: 12),
       );
@@ -585,17 +589,52 @@ class ApiService {
   static Future<Map<String, dynamic>> uploadCorrespondence({
     required String filename,
     required List<int> bytes,
+    String? clientId,
+    String? whatToDo,
+    String? receivedDate,
   }) async {
     try {
+      final effectiveClientId = clientId ?? AuthService.instance.currentUser?.id;
       final request = http.MultipartRequest('POST', Uri.parse('$baseUrl/correspondence/upload'));
       request.headers.addAll(_authHeaders(jsonContent: false));
+      if (effectiveClientId != null && effectiveClientId.isNotEmpty) {
+        request.fields['client_id'] = effectiveClientId;
+      }
+      if (whatToDo != null && whatToDo.isNotEmpty) {
+        request.fields['what_to_do'] = whatToDo;
+      }
+      if (receivedDate != null && receivedDate.isNotEmpty) {
+        request.fields['received_date'] = receivedDate;
+      }
       request.files.add(http.MultipartFile.fromBytes('letter', bytes, filename: filename));
-      final response = await _sendMultipart(request, timeout: const Duration(seconds: 45));
+      final response = await _sendMultipart(request, timeout: const Duration(seconds: 60));
       final data = jsonDecode(response.body);
       final ok = response.statusCode == 200 || response.statusCode == 201;
-      return {'success': ok, 'data': data, 'error': ok ? null : data['error']};
+      return {'success': ok, 'data': data, 'correspondence': data is Map ? data['correspondence'] : null, 'error': ok ? null : data['error']};
     } catch (e) {
       return {'success': false, 'error': 'Upload-Fehler: $e'};
+    }
+  }
+
+  static Future<Map<String, dynamic>> markCorrespondencePaid(
+    String letterId, {
+    bool isPaid = true,
+  }) async {
+    try {
+      final res = await _put(
+        Uri.parse('$baseUrl/correspondence/${Uri.encodeComponent(letterId)}/mark-paid'),
+        headers: _authHeaders(),
+        body: jsonEncode({'is_paid': isPaid}),
+      );
+      final data = jsonDecode(res.body);
+      final ok = res.statusCode == 200;
+      return {
+        'success': ok,
+        'correspondence': data is Map ? data['correspondence'] : null,
+        'error': ok ? null : (data is Map ? data['error'] : 'Error (${res.statusCode})'),
+      };
+    } catch (e) {
+      return {'success': false, 'error': '$e'};
     }
   }
 

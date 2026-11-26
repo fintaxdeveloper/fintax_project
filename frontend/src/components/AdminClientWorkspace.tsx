@@ -14,9 +14,11 @@ import {
   FolderOpen,
   Receipt,
   Clock,
+  Mail,
 } from 'lucide-react';
 import type { Language } from '../translations';
 import { downloadAuthenticatedFile } from '../utils/authFile';
+import { CorrespondenceWorkspace } from './CorrespondenceWorkspace';
 
 export interface WorkspaceUserItem {
   id: string;
@@ -108,7 +110,7 @@ interface Props {
   renderAllDocsSection: () => React.ReactNode;
 }
 
-type MainSection = 'FIN_ACCOUNTING' | 'PAYROLL' | 'MASTER_RECORDS';
+type MainSection = 'FIN_ACCOUNTING' | 'PAYROLL' | 'MASTER_RECORDS' | 'CORRESPONDENCE';
 type FinSubTab = 'BANK' | 'CASH' | 'OTHER';
 
 const MONTH_OPTIONS = [
@@ -524,6 +526,34 @@ export const AdminClientWorkspace: React.FC<Props> = ({
             </div>
             <div style={{ fontSize: '0.775rem', color: '#64748b', marginTop: '0.15rem' }}>
               {isDe ? 'Firmendaten, Steuernummer & Vollmacht' : 'Company Details, Tax IDs & POA'}
+            </div>
+          </div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setMainSection('CORRESPONDENCE')}
+          style={sectionBtnStyle(mainSection === 'CORRESPONDENCE', '#d97706')}
+        >
+          <div style={{
+            width: '44px',
+            height: '44px',
+            borderRadius: '0.75rem',
+            background: mainSection === 'CORRESPONDENCE' ? '#d97706' : '#fef3c7',
+            color: mainSection === 'CORRESPONDENCE' ? '#ffffff' : '#b45309',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            flexShrink: 0,
+          }}>
+            <Mail size={22} />
+          </div>
+          <div>
+            <div style={{ fontSize: '0.975rem', fontWeight: 800, color: '#0f172a' }}>
+              {isDe ? 'Schriftverkehr' : 'Correspondence'}
+            </div>
+            <div style={{ fontSize: '0.775rem', color: '#64748b', marginTop: '0.15rem' }}>
+              {isDe ? 'Behördenbriefe, Fristen & FinTax-Antwort' : 'Official Letters, Deadlines & Replies'}
             </div>
           </div>
         </button>
@@ -1285,6 +1315,28 @@ export const AdminClientWorkspace: React.FC<Props> = ({
               )}
             </>
           )}
+        </div>
+      )}
+
+      {/* SECTION 4: CORRESPONDENCE */}
+      {mainSection === 'CORRESPONDENCE' && (
+        <div style={{
+          background: '#ffffff',
+          borderRadius: '1rem',
+          border: '1px solid #e2e8f0',
+          padding: '1.25rem 1.5rem',
+          boxShadow: '0 1px 3px rgba(0,0,0,0.05)',
+        }}>
+          <CorrespondenceWorkspace
+            apiBase={apiBase}
+            lang={lang}
+            clientId={client.id}
+            clientName={client.client_number || client.name}
+            token={token}
+            mode="ADMIN"
+            onError={onError}
+            onSuccess={onSuccess}
+          />
         </div>
       )}
     </div>

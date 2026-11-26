@@ -4,6 +4,7 @@ import { useSnackbar } from '../context/SnackbarContext';
 import type { Language } from '../translations';
 import type { ClientTabType } from '../components/Sidebar';
 import { FileExplorer } from '../components/FileExplorer';
+import { CorrespondenceWorkspace } from '../components/CorrespondenceWorkspace';
 import { AiProcessingOverlay } from '../components/AiProcessingOverlay';
 import { ReviewGateModal } from '../components/ReviewGateModal';
 import {
@@ -225,7 +226,7 @@ export const ClientPortal: React.FC<ClientPortalProps> = ({
   const [statusFilter, setStatusFilter] = useState<'ALL' | 'ATTENTION' | 'APPROVED'>('ALL');
 
   // Active Internal Tab inside Client Portal ('OVERVIEW' is default dashboard, 'SUBMISSIONS' is dedicated full page for uploaded documents)
-  const [activeInternalTab, setActiveInternalTab] = useState<'OVERVIEW' | 'SUBMISSIONS' | 'TASKS' | 'PAYROLL' | 'VAULT' | 'FORMATION'>('OVERVIEW');
+  const [activeInternalTab, setActiveInternalTab] = useState<'OVERVIEW' | 'SUBMISSIONS' | 'TASKS' | 'PAYROLL' | 'VAULT' | 'FORMATION' | 'CORRESPONDENCE'>('OVERVIEW');
   const [overviewSubTab, setOverviewSubTab] = useState<'TASKS' | 'PAYROLL' | 'VAULT' | 'FORMATION'>('TASKS');
 
   // Formation Documents state & Actions
@@ -938,7 +939,7 @@ export const ClientPortal: React.FC<ClientPortalProps> = ({
     } else if (externalTab === 'PAYROLL') {
       setActiveInternalTab('PAYROLL');
     } else if (externalTab === 'CORRESPONDENCE') {
-      openModal('CORRESPONDENCE');
+      setActiveInternalTab('CORRESPONDENCE');
     } else if (externalTab === 'VAULT') {
       setActiveInternalTab('VAULT');
     } else if (externalTab === 'DOCS') {
@@ -1702,7 +1703,10 @@ export const ClientPortal: React.FC<ClientPortalProps> = ({
 
                 {/* Tile 3: Correspondence */}
                 <div
-                  onClick={() => openModal('CORRESPONDENCE')}
+                  onClick={() => {
+                    setActiveInternalTab('CORRESPONDENCE');
+                    if (onTabChange) onTabChange('CORRESPONDENCE');
+                  }}
                   style={{
                     background: '#ffffff',
                     borderRadius: 14,
@@ -3210,6 +3214,28 @@ export const ClientPortal: React.FC<ClientPortalProps> = ({
               </div>
               <FileExplorer clientId={user?.name || user?.id || 'user_client_1'} lang={lang} />
             </div>
+          </div>
+        )}
+
+        {/* ── TAB CONTENT 4b: CORRESPONDENCE INBOX (DEDICATED VIEW) ── */}
+        {activeInternalTab === 'CORRESPONDENCE' && (
+          <div style={{
+            background: '#ffffff',
+            borderRadius: 18,
+            border: '1px solid #e2e8f0',
+            padding: '24px 28px',
+            boxShadow: '0 4px 20px -2px rgba(15, 23, 42, 0.04)',
+          }}>
+            <CorrespondenceWorkspace
+              apiBase={API_BASE}
+              lang={lang}
+              clientId={user?.id || 'user_client_1'}
+              clientName={user?.name}
+              token={localStorage.getItem('fintax_auth_token')}
+              mode="CLIENT"
+              onError={(m) => error(m)}
+              onSuccess={(m) => success(m)}
+            />
           </div>
         )}
 

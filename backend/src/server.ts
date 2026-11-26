@@ -3932,32 +3932,59 @@ app.post('/api/storage/clients/:clientId/ensure-year', async (req, res) => {
 
 // --- CORRESPONDENCE & DEADLINE MANAGEMENT ENDPOINTS (PDF Page 10) ---
 
-// GET /api/correspondence - List all Finanzamt / authority letters
-app.get('/api/correspondence', async (_req, res) => {
+// GET /api/correspondence - List all Finanzamt / authority letters (filtered by client_id)
+app.get('/api/correspondence', async (req: AuthenticatedRequest, res) => {
   try {
-    const letters = await correspondenceService.getAll();
+    const requestedClientId = String(req.query.client_id || '').trim();
+    const clientId =
+      req.user?.role === 'CLIENT'
+        ? req.user.id
+        : requestedClientId || undefined;
+    if (clientId && !canAccessClient(req, clientId)) {
+      return res.status(403).json({ error: 'Zugriff verweigert.' });
+    }
+    const letters = await correspondenceService.getAll(clientId);
     res.json(letters);
   } catch (err: any) {
     res.status(500).json({ error: err.message });
   }
 });
 
-// POST /api/correspondence/upload - Upload & AI-process an official tax letter
-app.post('/api/correspondence/upload', upload.single('letter'), async (req, res) => {
+// POST /api/correspondence/upload - Upload & OCR/AI-process an official tax/authority letter
+app.post('/api/correspondence/upload', upload.single('letter'), async (req: AuthenticatedRequest, res) => {
   try {
     if (!req.file) {
       return res.status(400).json({ error: 'Keine Datei ausgewählt (No file uploaded).' });
     }
 
-    const { originalname, filename, path: filePath, mimetype, size } = req.file;
+    const { originalname, filename, path: tempFilePath, mimetype, size } = req.file;
+    const requestedClientId = String(req.body?.client_id || '').trim();
+    const clientId =
+      req.user?.role === 'CLIENT'
+        ? req.user.id
+        : requestedClientId || req.user?.id || 'user_client_1';
+    if (!canAccessClient(req, clientId)) {
+      return res.status(403).json({ error: 'Zugriff verweigert.' });
+    }
+
+    const { storedPath, relativePath } = clientFolderService.storeDocumentFile(
+      clientId,
+      '00_Schriftverkehr',
+      tempFilePath,
+      originalname
+    );
     const docId = uuidv4();
 
-    // Create document record for the letter
     const newDoc: DocumentRecord = {
       id: docId,
+      client_id: clientId,
+      category: '00_Schriftverkehr',
+      sub_types: ['Behördenschreiben'],
       original_filename: originalname,
       stored_filename: filename,
-      file_path: filePath,
+      file_path: storedPath,
+      relative_path: relativePath,
+      file_checksum: validationService.calculateChecksum(storedPath),
       mime_type: mimetype,
       size_bytes: size,
       uploaded_at: new Date().toISOString(),
@@ -3965,9 +3992,13 @@ app.post('/api/correspondence/upload', upload.single('letter'), async (req, res)
     };
     dbService.create(newDoc);
 
-    // Process with Gemini AI to extract deadlines, sender, classification
     try {
-      const letterRecord = await correspondenceService.processLetter(filePath, mimetype, docId);
+      const letterRecord = await correspondenceService.processLetter(storedPath, mimetype, docId, {
+        clientId,
+        originalFilename: originalname,
+        receivedDate: req.body?.received_date,
+        whatToDo: req.body?.what_to_do,
+      });
 
       dbService.update(docId, {
         status: 'NEEDS_ATTENTION',
@@ -3975,6 +4006,7 @@ app.post('/api/correspondence/upload', upload.single('letter'), async (req, res)
       });
 
       return res.status(201).json({
+        success: true,
         message: 'Behördenschreiben erfolgreich verarbeitet (Official letter processed successfully).',
         correspondence: letterRecord,
       });
@@ -3986,6 +4018,7 @@ app.post('/api/correspondence/upload', upload.single('letter'), async (req, res)
       });
 
       return res.status(201).json({
+        success: true,
         message: 'Upload gespeichert, manuelle Fristenprüfung erforderlich.',
         error: aiError?.message,
       });
@@ -3993,6 +4026,33 @@ app.post('/api/correspondence/upload', upload.single('letter'), async (req, res)
   } catch (err: any) {
     console.error('Correspondence upload error:', err);
     return res.status(500).json({ error: err?.message || 'Fehler beim Upload des Behördenschreibens.' });
+  }
+});
+
+// PUT /api/correspondence/:id/mark-paid - Mark a payable letter as paid
+app.put('/api/correspondence/:id/mark-paid', async (req: AuthenticatedRequest, res) => {
+  try {
+    const isPaid = req.body?.is_paid !== undefined ? Boolean(req.body.is_paid) : true;
+    const updated = await correspondenceService.markPaid(String(req.params.id), isPaid);
+    if (!updated) {
+      return res.status(404).json({ error: 'Letter not found.' });
+    }
+    return res.json({ success: true, correspondence: updated });
+  } catch (err: any) {
+    return res.status(500).json({ error: err.message });
+  }
+});
+
+// PUT /api/correspondence/:id - Update letter details, status (NEW/IN_PROGRESS/DONE), or FinTax reply
+app.put('/api/correspondence/:id', async (req: AuthenticatedRequest, res) => {
+  try {
+    const updated = await correspondenceService.updateLetter(String(req.params.id), req.body || {});
+    if (!updated) {
+      return res.status(404).json({ error: 'Letter not found.' });
+    }
+    return res.json({ success: true, correspondence: updated });
+  } catch (err: any) {
+    return res.status(500).json({ error: err.message });
   }
 });
 
