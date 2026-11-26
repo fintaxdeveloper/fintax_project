@@ -1,5 +1,4 @@
 import 'package:flutter/material.dart';
-import '../../../../core/l10n/translations.dart';
 import '../../../../core/theme/app_colors.dart';
 import '../../../../localization.dart';
 import '../../../authentication/models/user_model.dart';
@@ -9,7 +8,15 @@ import 'immediate_notification_screen.dart';
 
 class NewEmployeeChoiceScreen extends StatelessWidget {
   final UserModel user;
-  const NewEmployeeChoiceScreen({super.key, required this.user});
+  final bool sofortmeldungRequired;
+  final String companyNumber;
+
+  const NewEmployeeChoiceScreen({
+    super.key,
+    required this.user,
+    this.sofortmeldungRequired = true,
+    this.companyNumber = '',
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -56,14 +63,20 @@ class NewEmployeeChoiceScreen extends StatelessWidget {
                 ],
               ),
               const SizedBox(height: 20),
-              // Urgent Banner
-              GestureDetector(
-                onTap: () {
-                  Navigator.push(
-                    context,
-                    MaterialPageRoute(builder: (_) => ImmediateNotificationScreen(user: user)),
-                  );
-                },
+              if (sofortmeldungRequired) ...[
+                // Urgent Banner
+                GestureDetector(
+                  onTap: () {
+                    Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (_) => ImmediateNotificationScreen(
+                          user: user,
+                          initialCompanyNumber: companyNumber,
+                        ),
+                      ),
+                    );
+                  },
                 child: Container(
                   padding: const EdgeInsets.all(16),
                   decoration: BoxDecoration(
@@ -112,6 +125,7 @@ class NewEmployeeChoiceScreen extends StatelessWidget {
                 ),
               ),
               const SizedBox(height: 24),
+              ],
               Text(
                 isDe ? 'Wie möchten Sie die Angaben erfassen?' : 'How would you like to enter the details?',
                 style: const TextStyle(

@@ -1,6 +1,8 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <!-- Live in-app document scanner (camera package) -->
     <uses-permission android:name="android.permission.CAMERA" />
+    <!-- Gallery/file access for older Android versions (Android <= 12) -->
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
     <!-- Uploading documents to the FinTax backend (also needed in release builds) -->
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- Camera is optional so the app can still be installed on devices without one -->

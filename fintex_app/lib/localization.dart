@@ -16,6 +16,7 @@ class AppTranslations {
     }
   }
 
+
   static const Map<String, Map<String, String>> translations = {
     'en': {
       // Core & Auth
@@ -517,6 +518,10 @@ class AppTranslations {
       'mrSignHerePad': 'Sign here (Pad)',
       'mrSignedSuccess': 'Successfully signed!',
       'mrSignSubmit': 'Sign & Submit',
+      'missingRequiredItemsMsg': '{count} required item(s) still missing',
+      'clear': 'Clear',
+      'mrSignHint': 'Draw your signature inside the box',
+      'mrSignEmptyErr': 'Please draw your signature first',
       'welcomeMessage': 'Hello, welcome to FinTax',
       'view': 'View',
       'invoiceOverdue': 'Overdue',
@@ -1007,6 +1012,10 @@ class AppTranslations {
       'mrSignHerePad': 'Hier unterschreiben (Feld)',
       'mrSignedSuccess': 'Erfolgreich unterschrieben!',
       'mrSignSubmit': 'Unterschreiben & Senden',
+      'missingRequiredItemsMsg': 'Noch {count} Pflichtangabe(n) offen',
+      'clear': 'Löschen',
+      'mrSignHint': 'Bitte im Feld unterschreiben',
+      'mrSignEmptyErr': 'Bitte zuerst unterschreiben',
       'welcomeMessage': 'Hallo, willkommen bei FinTax',
       'view': 'Ansehen',
       'invoiceOverdue': 'Überfällig',

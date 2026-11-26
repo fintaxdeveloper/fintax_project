@@ -11,7 +11,19 @@ import 'employee_detail_screen.dart';
 
 class NewEmployeeScreen extends StatefulWidget {
   final UserModel user;
-  const NewEmployeeScreen({super.key, required this.user});
+  final PayrollEmployee? initialEmployee;
+  final int initialStep;
+  final Map<String, String>? prefilledFields;
+  final Map<String, String>? documentSources;
+
+  const NewEmployeeScreen({
+    super.key,
+    required this.user,
+    this.initialEmployee,
+    this.initialStep = 1,
+    this.prefilledFields,
+    this.documentSources,
+  });
 
   @override
   State<NewEmployeeScreen> createState() => _NewEmployeeScreenState();
@@ -21,6 +33,76 @@ class _NewEmployeeScreenState extends State<NewEmployeeScreen> {
   int _currentStep = 1;
   final int _totalSteps = 9;
   bool _submitting = false;
+  bool _savingDraft = false;
+  late Map<String, String> _docSources;
+
+  @override
+  void initState() {
+    super.initState();
+    _currentStep = widget.initialStep.clamp(1, _totalSteps);
+    _docSources = Map<String, String>.from(
+      widget.documentSources ?? widget.initialEmployee?.documentSources ?? {},
+    );
+    final emp = widget.initialEmployee;
+    if (emp != null) {
+      _firstNameCtrl.text = emp.firstName;
+      _lastNameCtrl.text = emp.lastName;
+      _birthNameCtrl.text = emp.birthName ?? emp.lastName;
+      _birthDateCtrl.text = emp.birthDate ?? '';
+      _birthPlaceCtrl.text = emp.birthPlace ?? '';
+      if ((emp.gender ?? '').isNotEmpty) _gender = emp.gender!;
+      _nationalityCtrl.text = emp.nationality ?? '';
+      _streetCtrl.text = emp.street ?? '';
+      _houseNoCtrl.text = emp.houseNumber ?? '';
+      _cityCtrl.text = emp.city ?? '';
+      _zipCtrl.text = emp.postalCode ?? '';
+      _contactCtrl.text = emp.email?.isNotEmpty == true
+          ? emp.email!
+          : (emp.phone ?? '');
+      _hasSvNumber = emp.hasSvNumber;
+      _svNumberCtrl.text = emp.svNumber ?? '';
+      _isStatutoryHealth = emp.isStatutoryHealth;
+      _healthFundCtrl.text = emp.healthFund ?? '';
+      _taxIdCtrl.text = emp.taxId ?? '';
+      if ((emp.denomination ?? '').isNotEmpty) {
+        _denomination = emp.denomination!;
+      }
+      _hasChildren = emp.hasChildren;
+      _childNameCtrl.text = emp.childName ?? '';
+      _childBirthDateCtrl.text = emp.childBirthDate ?? '';
+      _accountHolderCtrl.text = emp.accountHolder ?? emp.name;
+      _ibanCtrl.text = emp.iban ?? '';
+      _bicCtrl.text = emp.bic ?? '';
+      _startDateCtrl.text = emp.startDate;
+      _fixedTermCtrl.text = emp.fixedTermUntil ?? '';
+      _jobTitleCtrl.text = emp.position;
+      if ((emp.employmentType ?? '').isNotEmpty &&
+          emp.employmentType != 'Sofortmeldung') {
+        _employmentType = emp.employmentType!;
+      }
+      _hoursPerWeekCtrl.text = emp.hoursPerWeek ?? '';
+      _vacationDaysCtrl.text = emp.vacationDays ?? '';
+      _wageAmountCtrl.text = emp.wageAmount ?? '';
+    }
+    final pre = widget.prefilledFields;
+    if (pre != null && pre.isNotEmpty) {
+      if ((pre['first_name'] ?? '').isNotEmpty) _firstNameCtrl.text = pre['first_name']!;
+      if ((pre['last_name'] ?? '').isNotEmpty) _lastNameCtrl.text = pre['last_name']!;
+      if ((pre['birth_date'] ?? '').isNotEmpty) _birthDateCtrl.text = pre['birth_date']!;
+      if ((pre['sv_number'] ?? '').isNotEmpty) {
+        _hasSvNumber = true;
+        _svNumberCtrl.text = pre['sv_number']!;
+      }
+      if ((pre['tax_id'] ?? '').isNotEmpty) _taxIdCtrl.text = pre['tax_id']!;
+      if ((pre['iban'] ?? '').isNotEmpty) _ibanCtrl.text = pre['iban']!;
+      if ((pre['bic'] ?? '').isNotEmpty) _bicCtrl.text = pre['bic']!;
+      if ((pre['postal_code'] ?? '').isNotEmpty) _zipCtrl.text = pre['postal_code']!;
+      if ((pre['city'] ?? '').isNotEmpty) _cityCtrl.text = pre['city']!;
+      if ((pre['health_fund'] ?? '').isNotEmpty) _healthFundCtrl.text = pre['health_fund']!;
+      if ((pre['wage_amount'] ?? '').isNotEmpty) _wageAmountCtrl.text = pre['wage_amount']!;
+      if ((pre['hours_per_week'] ?? '').isNotEmpty) _hoursPerWeekCtrl.text = pre['hours_per_week']!;
+    }
+  }
 
   // Step 1: Personal
   final _lastNameCtrl = TextEditingController(text: 'Yılmaz');
@@ -113,33 +195,21 @@ class _NewEmployeeScreenState extends State<NewEmployeeScreen> {
     super.dispose();
   }
 
-  Future<void> _submit() async {
+  Map<String, dynamic> _buildPayload(String empCode) {
     final firstName = _firstNameCtrl.text.trim();
     final lastName = _lastNameCtrl.text.trim();
-    if (firstName.isEmpty || lastName.isEmpty) {
-      AppSnackbar.warning(
-        context,
-        Tr.currentLang == 'de'
-            ? 'Bitte Vor- und Nachname eingeben.'
-            : 'Please enter first and last name.',
-      );
-      return;
-    }
-
     final position = _jobTitleCtrl.text.trim().isNotEmpty
         ? _jobTitleCtrl.text.trim()
         : 'Employee';
     final contact = _contactCtrl.text.trim();
     final isEmail = contact.contains('@');
 
-    setState(() => _submitting = true);
-    final now = DateTime.now();
-    final empCode =
-        'MA-${(now.millisecondsSinceEpoch % 1000).toString().padLeft(3, '0')}';
-
-    final res = await ApiService.createPayrollEmployee({
+    return {
+      if (widget.initialEmployee != null) 'id': widget.initialEmployee!.id,
       'client_id': widget.user.id,
-      'employee_code': empCode,
+      'employee_code': widget.initialEmployee?.employeeId.isNotEmpty == true
+          ? widget.initialEmployee!.employeeId
+          : empCode,
       'first_name': firstName,
       'last_name': lastName,
       'birth_name': _birthNameCtrl.text.trim().isNotEmpty
@@ -173,7 +243,7 @@ class _NewEmployeeScreenState extends State<NewEmployeeScreen> {
       'vocational_education': _profEdu,
       'account_holder': _accountHolderCtrl.text.trim().isNotEmpty
           ? _accountHolderCtrl.text.trim()
-          : '$firstName $lastName',
+          : '$firstName $lastName'.trim(),
       'iban': _ibanCtrl.text.trim(),
       'bic': _bicCtrl.text.trim(),
       'start_date': _startDateCtrl.text.trim(),
@@ -184,7 +254,61 @@ class _NewEmployeeScreenState extends State<NewEmployeeScreen> {
       'vacation_days': _vacationDaysCtrl.text.trim(),
       'pay_type': 'Hourly wage',
       'wage_amount': _wageAmountCtrl.text.trim(),
-    });
+      'resume_step': _currentStep,
+      'document_sources': _docSources,
+    };
+  }
+
+  Future<void> _saveDraft(bool isDe) async {
+    setState(() => _savingDraft = true);
+    final now = DateTime.now();
+    final empCode =
+        'MA-${(now.millisecondsSinceEpoch % 1000).toString().padLeft(3, '0')}';
+    final payload = _buildPayload(empCode);
+    final res = await ApiService.savePayrollEmployeeDraft(payload);
+    if (!mounted) return;
+    setState(() => _savingDraft = false);
+    if (res['success'] == true) {
+      AppSnackbar.success(
+        context,
+        isDe ? 'Entwurf gespeichert' : 'Draft saved',
+      );
+      Navigator.pop(context, true);
+    } else {
+      AppSnackbar.error(
+        context,
+        (res['error'] ?? (isDe ? 'Speichern fehlgeschlagen' : 'Save failed'))
+            .toString(),
+      );
+    }
+  }
+
+  Future<void> _submit() async {
+    final firstName = _firstNameCtrl.text.trim();
+    final lastName = _lastNameCtrl.text.trim();
+    if (firstName.isEmpty || lastName.isEmpty) {
+      AppSnackbar.warning(
+        context,
+        Tr.currentLang == 'de'
+            ? 'Bitte Vor- und Nachname eingeben.'
+            : 'Please enter first and last name.',
+      );
+      return;
+    }
+
+    setState(() => _submitting = true);
+    final now = DateTime.now();
+    final empCode =
+        'MA-${(now.millisecondsSinceEpoch % 1000).toString().padLeft(3, '0')}';
+    final payload = _buildPayload(empCode);
+    payload['onboarding_status'] = 'IN_REVIEW';
+
+    final res = widget.initialEmployee != null
+        ? await ApiService.updatePayrollEmployee(
+            widget.initialEmployee!.id,
+            payload,
+          )
+        : await ApiService.createPayrollEmployee(payload);
 
     if (!mounted) return;
     setState(() => _submitting = false);
@@ -272,6 +396,34 @@ class _NewEmployeeScreenState extends State<NewEmployeeScreen> {
                                 isLast: _currentStep == _totalSteps,
                                 isSubmitting: _submitting,
                                 isDe: isDe,
+                              ),
+                              const SizedBox(height: 10),
+                              SizedBox(
+                                width: double.infinity,
+                                child: TextButton.icon(
+                                  onPressed: (_savingDraft || _submitting)
+                                      ? null
+                                      : () => _saveDraft(isDe),
+                                  icon: _savingDraft
+                                      ? const SizedBox(
+                                          width: 15,
+                                          height: 15,
+                                          child: CircularProgressIndicator(
+                                            strokeWidth: 2,
+                                            color: AppColors.primary,
+                                          ),
+                                        )
+                                      : const Icon(
+                                          Icons.save_outlined,
+                                          size: 18,
+                                        ),
+                                  label: Text(
+                                    isDe ? 'Entwurf speichern' : 'Save draft',
+                                    style: const TextStyle(
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                ),
                               ),
                             ],
                           ),

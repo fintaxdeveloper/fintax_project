@@ -54,6 +54,8 @@ class _FinancialAccountingScreenState extends State<FinancialAccountingScreen> {
   late int _month; // 0-11
   late int _year;
   List<DocumentItem> _docs = [];
+  double? _dbCashBalance;
+  bool _dbCashNegative = false;
   bool _loading = true;
 
   @override
@@ -67,13 +69,47 @@ class _FinancialAccountingScreenState extends State<FinancialAccountingScreen> {
 
   Future<void> _loadDocs() async {
     setState(() => _loading = true);
-    final all = await ApiService.fetchClientDocuments(clientId: widget.user.id);
+    final results = await Future.wait([
+      ApiService.fetchClientDocuments(clientId: widget.user.id),
+      ApiService.fetchCashMonthSummary(
+        clientId: widget.user.id,
+        month: _month + 1,
+        year: _year,
+      ),
+    ]);
     if (!mounted) return;
+    final all = results[0] as List<DocumentItem>;
+    final cashSummary = results[1] as Map<String, dynamic>?;
     setState(() {
       _docs = all
           .where((d) => d.category == FolderConfig.financialAccounting.categoryKey)
           .toList();
+      if (cashSummary != null && cashSummary['closingBalance'] is num) {
+        _dbCashBalance = (cashSummary['closingBalance'] as num).toDouble();
+        _dbCashNegative = cashSummary['hasNegativeCash'] == true;
+      } else {
+        _dbCashBalance = null;
+        _dbCashNegative = false;
+      }
       _loading = false;
+    });
+  }
+
+  Future<void> _refreshCashSummaryOnly() async {
+    final cashSummary = await ApiService.fetchCashMonthSummary(
+      clientId: widget.user.id,
+      month: _month + 1,
+      year: _year,
+    );
+    if (!mounted) return;
+    setState(() {
+      if (cashSummary != null && cashSummary['closingBalance'] is num) {
+        _dbCashBalance = (cashSummary['closingBalance'] as num).toDouble();
+        _dbCashNegative = cashSummary['hasNegativeCash'] == true;
+      } else {
+        _dbCashBalance = null;
+        _dbCashNegative = false;
+      }
     });
   }
 
@@ -86,6 +122,7 @@ class _FinancialAccountingScreenState extends State<FinancialAccountingScreen> {
         _month -= 1;
       }
     });
+    _refreshCashSummaryOnly();
   }
 
   void _nextMonth() {
@@ -97,6 +134,7 @@ class _FinancialAccountingScreenState extends State<FinancialAccountingScreen> {
         _month += 1;
       }
     });
+    _refreshCashSummaryOnly();
   }
 
   List<DocumentItem> get _monthDocs {
@@ -182,7 +220,7 @@ class _FinancialAccountingScreenState extends State<FinancialAccountingScreen> {
         final monthLabel = isDe ? _monthsDe[_month] : _monthsEn[_month];
         final hasStatement = _hasBankStatement;
         final receiptCount = _bankReceiptsCount;
-        final cashBal = _cashBalance;
+        final cashBal = _dbCashBalance ?? _cashBalance;
 
         return Scaffold(
           backgroundColor: AppColors.background,
@@ -264,9 +302,9 @@ class _FinancialAccountingScreenState extends State<FinancialAccountingScreen> {
                         label: isDe
                             ? 'Bestand €${cashBal.toStringAsFixed(2)}'
                             : 'Balance €${cashBal.toStringAsFixed(2)}',
-                        bgColor: AppColors.emeraldBox,
-                        borderColor: const Color(0xFFA7F3D0),
-                        textColor: AppColors.emeraldIcon,
+                        bgColor: _dbCashNegative ? AppColors.errorLight : AppColors.emeraldBox,
+                        borderColor: _dbCashNegative ? const Color(0xFFFCA5A5) : const Color(0xFFA7F3D0),
+                        textColor: _dbCashNegative ? AppColors.error : AppColors.emeraldIcon,
                       ),
                     ],
                     onTap: () => _openChannel(isBank: false),

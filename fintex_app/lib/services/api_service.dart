@@ -5,6 +5,7 @@ import 'package:http/http.dart' as http;
 import '../models/user_session.dart';
 import '../models/document_item.dart';
 import '../models/todo_task.dart';
+import '../models/company_master_data.dart';
 import '../core/constants/app_constants.dart';
 import 'auth_service.dart';
 
@@ -599,8 +600,218 @@ class ApiService {
   }
 
   // ---------------------------------------------------------------------------
-  // 5. PAYROLL (Employees CRUD, Events, Submissions, Payslips)
+  // 5. PAYROLL (Employees CRUD, Events, Submissions, Payslips, Timesheets)
   // ---------------------------------------------------------------------------
+  static Future<Map<String, dynamic>> fetchPayrollOverview({
+    String? clientId,
+  }) async {
+    final effectiveClientId = clientId ?? AuthService.instance.currentUser?.id;
+    try {
+      final uri = (effectiveClientId != null && effectiveClientId.isNotEmpty)
+          ? Uri.parse(
+              '$baseUrl/payroll/overview?client_id=${Uri.encodeComponent(effectiveClientId)}',
+            )
+          : Uri.parse('$baseUrl/payroll/overview');
+      final res = await _get(
+        uri,
+        headers: _authHeaders(),
+        timeout: const Duration(seconds: 15),
+      );
+      if (res.statusCode == 200) {
+        final decoded = jsonDecode(res.body);
+        if (decoded is Map) {
+          final rawEmployees = decoded['employees'] is List
+              ? (decoded['employees'] as List)
+                  .whereType<Map>()
+                  .map((e) => PayrollEmployee.fromJson(Map<String, dynamic>.from(e)))
+                  .toList()
+              : <PayrollEmployee>[];
+          final actions = decoded['actionNeeded'] is List
+              ? (decoded['actionNeeded'] as List)
+                  .whereType<Map>()
+                  .map((e) => Map<String, dynamic>.from(e))
+                  .toList()
+              : <Map<String, dynamic>>[];
+          return {
+            'success': true,
+            'employees': rawEmployees,
+            'sofortmeldungRequired': decoded['sofortmeldungRequired'] != false,
+            'companyNumber': (decoded['companyNumber'] ?? '').toString(),
+            'industry': (decoded['industry'] ?? '').toString(),
+            'actionNeeded': actions,
+          };
+        }
+      }
+    } catch (_) {}
+    final fallbackEmps = await fetchPayrollEmployees(clientId: effectiveClientId);
+    return {
+      'success': false,
+      'employees': fallbackEmps,
+      'sofortmeldungRequired': true,
+      'companyNumber': '',
+      'industry': '',
+      'actionNeeded': <Map<String, dynamic>>[],
+    };
+  }
+
+  static Future<Map<String, dynamic>> savePayrollEmployeeDraft(
+    Map<String, dynamic> payload,
+  ) async {
+    try {
+      final existingId = (payload['id'] ?? '').toString().trim();
+      final uri = existingId.isNotEmpty
+          ? Uri.parse('$baseUrl/payroll/employees/${Uri.encodeComponent(existingId)}/draft')
+          : Uri.parse('$baseUrl/payroll/employees/draft');
+      final res = existingId.isNotEmpty
+          ? await _put(uri, headers: _authHeaders(), body: jsonEncode(payload))
+          : await _post(uri, headers: _authHeaders(), body: jsonEncode(payload));
+      final decoded = jsonDecode(res.body);
+      final ok = (res.statusCode == 200 || res.statusCode == 201) &&
+          decoded is Map &&
+          decoded['success'] == true;
+      return {
+        'success': ok,
+        'employee': ok && decoded['employee'] is Map
+            ? PayrollEmployee.fromJson(Map<String, dynamic>.from(decoded['employee']))
+            : null,
+        'error': ok ? null : (decoded is Map ? decoded['error']?.toString() : 'Draft save failed'),
+      };
+    } catch (e) {
+      return {'success': false, 'error': 'Connection error: $e'};
+    }
+  }
+
+  static Future<Map<String, dynamic>> submitImmediateNotification(
+    Map<String, dynamic> payload,
+  ) async {
+    try {
+      final res = await _post(
+        Uri.parse('$baseUrl/payroll/employees/sofortmeldung'),
+        headers: _authHeaders(),
+        body: jsonEncode(payload),
+      );
+      final decoded = jsonDecode(res.body);
+      final ok = (res.statusCode == 200 || res.statusCode == 201) &&
+          decoded is Map &&
+          decoded['success'] == true;
+      return {
+        'success': ok,
+        'employee': ok && decoded['employee'] is Map
+            ? PayrollEmployee.fromJson(Map<String, dynamic>.from(decoded['employee']))
+            : null,
+        'deadlineMet': decoded is Map ? decoded['deadlineMet'] != false : true,
+        'earliestStartLabel': decoded is Map ? (decoded['earliestStartLabel'] ?? '').toString() : '',
+        'error': ok ? null : (decoded is Map ? decoded['error']?.toString() : 'Submit failed'),
+      };
+    } catch (e) {
+      return {'success': false, 'error': 'Connection error: $e'};
+    }
+  }
+
+  static Future<Map<String, dynamic>> scanEmployeeDocuments({
+    required String clientId,
+    required List<({String docType, String filename, List<int> bytes})> files,
+  }) async {
+    try {
+      final request = http.MultipartRequest(
+        'POST',
+        Uri.parse('$baseUrl/payroll/employees/scan-docs'),
+      );
+      request.headers.addAll(_authHeaders(jsonContent: false));
+      request.fields['client_id'] = clientId;
+      request.fields['doc_types'] = jsonEncode(files.map((f) => f.docType).toList());
+      for (final f in files) {
+        request.files.add(
+          http.MultipartFile.fromBytes('files', f.bytes, filename: f.filename),
+        );
+      }
+      final response = await _sendMultipart(
+        request,
+        timeout: const Duration(seconds: 90),
+      );
+      final decoded = jsonDecode(response.body);
+      final ok = response.statusCode == 200 && decoded is Map && decoded['success'] == true;
+      return {
+        'success': ok,
+        'fields': ok && decoded['fields'] is Map
+            ? Map<String, String>.from(
+                (decoded['fields'] as Map).map((k, v) => MapEntry(k.toString(), v?.toString() ?? '')),
+              )
+            : <String, String>{},
+        'sources': ok && decoded['sources'] is Map
+            ? Map<String, String>.from(
+                (decoded['sources'] as Map).map((k, v) => MapEntry(k.toString(), v?.toString() ?? '')),
+              )
+            : <String, String>{},
+        'error': ok ? null : (decoded is Map ? decoded['error']?.toString() : 'Scan failed'),
+      };
+    } catch (e) {
+      return {'success': false, 'error': 'Scan error: $e'};
+    }
+  }
+
+  static Future<Map<String, dynamic>> submitPayrollTimesheet({
+    required String clientId,
+    required String period,
+    required String mode, // 'file' or 'hours'
+    Map<String, String>? hoursMap,
+    List<int>? fileBytes,
+    String? filename,
+  }) async {
+    try {
+      final request = http.MultipartRequest(
+        'POST',
+        Uri.parse('$baseUrl/payroll/timesheets'),
+      );
+      request.headers.addAll(_authHeaders(jsonContent: false));
+      request.fields['client_id'] = clientId;
+      request.fields['period'] = period;
+      request.fields['mode'] = mode;
+      if (hoursMap != null && hoursMap.isNotEmpty) {
+        request.fields['hours_json'] = jsonEncode(hoursMap);
+      }
+      if (fileBytes != null && fileBytes.isNotEmpty && filename != null) {
+        request.files.add(
+          http.MultipartFile.fromBytes('file', fileBytes, filename: filename),
+        );
+      }
+      final response = await _sendMultipart(request, timeout: const Duration(seconds: 60));
+      final decoded = jsonDecode(response.body);
+      final ok = (response.statusCode == 200 || response.statusCode == 201) &&
+          decoded is Map &&
+          decoded['success'] == true;
+      return {
+        'success': ok,
+        'timesheet': ok ? decoded['timesheet'] : null,
+        'error': ok ? null : (decoded is Map ? decoded['error']?.toString() : 'Submit failed'),
+      };
+    } catch (e) {
+      return {'success': false, 'error': 'Connection error: $e'};
+    }
+  }
+
+  static Future<List<Map<String, dynamic>>> fetchPayrollTimesheets({
+    String? clientId,
+  }) async {
+    final effectiveClientId = clientId ?? AuthService.instance.currentUser?.id;
+    try {
+      final uri = (effectiveClientId != null && effectiveClientId.isNotEmpty)
+          ? Uri.parse('$baseUrl/payroll/timesheets?client_id=${Uri.encodeComponent(effectiveClientId)}')
+          : Uri.parse('$baseUrl/payroll/timesheets');
+      final res = await _get(uri, headers: _authHeaders(), timeout: const Duration(seconds: 12));
+      if (res.statusCode == 200) {
+        final decoded = jsonDecode(res.body);
+        if (decoded is Map && decoded['timesheets'] is List) {
+          return (decoded['timesheets'] as List)
+              .whereType<Map>()
+              .map((e) => Map<String, dynamic>.from(e))
+              .toList();
+        }
+      }
+    } catch (_) {}
+    return [];
+  }
+
   static Future<Map<String, dynamic>> createPayrollEmployee(
     Map<String, dynamic> payload,
   ) async {
@@ -1121,6 +1332,426 @@ class ApiService {
       return res.statusCode == 200;
     } catch (_) {
       return false;
+    }
+  }
+
+  static Future<Map<String, dynamic>> fetchCashBookAgendaPreview({
+    required String clientId,
+    required int month,
+    required int year,
+    double openingBalance = 500.0,
+  }) async {
+    try {
+      final uri = Uri.parse('$baseUrl/cash-entries/export-agenda').replace(
+        queryParameters: {
+          'client_id': clientId,
+          'month': month.toString(),
+          'year': year.toString(),
+          'opening_balance': openingBalance.toStringAsFixed(2),
+          'format': 'json',
+        },
+      );
+      final res = await _get(
+        uri,
+        headers: _authHeaders(),
+        timeout: const Duration(seconds: 20),
+      );
+      dynamic decoded;
+      try {
+        decoded = jsonDecode(res.body);
+      } catch (_) {
+        decoded = null;
+      }
+      if (res.statusCode == 200 && decoded is Map) {
+        return Map<String, dynamic>.from(decoded);
+      }
+      return {
+        'success': false,
+        'httpStatus': res.statusCode,
+        'error': decoded is Map && decoded['error'] != null
+            ? decoded['error'].toString()
+            : 'Server returned HTTP ${res.statusCode}',
+      };
+    } catch (e) {
+      return {'success': false, 'error': 'Connection error: $e'};
+    }
+  }
+
+  static Future<Map<String, dynamic>> submitCashBookMonth({
+    required String clientId,
+    required int month,
+    required int year,
+    double openingBalance = 500.0,
+  }) async {
+    try {
+      final res = await _post(
+        Uri.parse('$baseUrl/cash-entries/submit-month'),
+        headers: _authHeaders(),
+        body: jsonEncode({
+          'client_id': clientId,
+          'month': month,
+          'year': year,
+          'opening_balance': openingBalance,
+        }),
+        timeout: const Duration(seconds: 25),
+      );
+      dynamic decoded;
+      try {
+        decoded = jsonDecode(res.body);
+      } catch (_) {
+        decoded = null;
+      }
+      final ok = res.statusCode == 200 || res.statusCode == 201;
+      if (ok && decoded is Map) {
+        return Map<String, dynamic>.from(decoded);
+      }
+      return {
+        'success': false,
+        'httpStatus': res.statusCode,
+        'error': decoded is Map && decoded['error'] != null
+            ? decoded['error'].toString()
+            : 'Server returned HTTP ${res.statusCode}',
+      };
+    } catch (e) {
+      return {'success': false, 'error': 'Connection error: $e'};
+    }
+  }
+
+  static Future<Map<String, dynamic>?> fetchCashMonthSummary({
+    required String clientId,
+    required int month,
+    required int year,
+  }) async {
+    try {
+      final uri = Uri.parse('$baseUrl/cash-entries/summary').replace(
+        queryParameters: {
+          'client_id': clientId,
+          'month': month.toString(),
+          'year': year.toString(),
+        },
+      );
+      final res = await _get(
+        uri,
+        headers: _authHeaders(),
+        timeout: const Duration(seconds: 12),
+      );
+      if (res.statusCode == 200) {
+        final decoded = jsonDecode(res.body);
+        if (decoded is Map) {
+          return Map<String, dynamic>.from(decoded);
+        }
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  static Future<Map<String, dynamic>> updateCashOpeningBalance({
+    required String clientId,
+    required int month,
+    required int year,
+    required double openingBalance,
+  }) async {
+    try {
+      final res = await _put(
+        Uri.parse('$baseUrl/cash-entries/opening-balance'),
+        headers: _authHeaders(),
+        body: jsonEncode({
+          'client_id': clientId,
+          'month': month,
+          'year': year,
+          'opening_balance': openingBalance,
+        }),
+      );
+      final decoded = jsonDecode(res.body);
+      final ok = res.statusCode == 200 && decoded is Map && decoded['success'] == true;
+      return {
+        'success': ok,
+        if (decoded is Map) ...Map<String, dynamic>.from(decoded),
+      };
+    } catch (e) {
+      return {'success': false, 'error': 'Connection error: $e'};
+    }
+  }
+
+  static Future<Map<String, dynamic>> scanCashReceiptOrPage({
+    required String clientId,
+    required List<int> bytes,
+    required String filename,
+  }) async {
+    try {
+      final request = http.MultipartRequest(
+        'POST',
+        Uri.parse('$baseUrl/cash-entries/scan-receipt'),
+      );
+      request.headers.addAll(_authHeaders(jsonContent: false));
+      request.fields['client_id'] = clientId;
+      request.files.add(
+        http.MultipartFile.fromBytes('file', bytes, filename: filename),
+      );
+      final response = await _sendMultipart(
+        request,
+        timeout: const Duration(seconds: 90),
+      );
+      final decoded = jsonDecode(response.body);
+      final ok = (response.statusCode == 200 || response.statusCode == 201) &&
+          decoded is Map &&
+          decoded['success'] == true;
+      return {
+        'success': ok,
+        if (decoded is Map) ...Map<String, dynamic>.from(decoded),
+      };
+    } catch (e) {
+      return {'success': false, 'error': 'Scan error: $e'};
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // 5D. COMPANY MASTER DATA (STAMMDATEN)
+  // ---------------------------------------------------------------------------
+  static Future<CompanyMasterData?> fetchCompanyMasterData({
+    String? clientId,
+  }) async {
+    try {
+      final effectiveClientId = clientId ?? AuthService.instance.currentUser?.id;
+      final uri = (effectiveClientId != null && effectiveClientId.isNotEmpty)
+          ? Uri.parse(
+              '$baseUrl/master-data?client_id=${Uri.encodeComponent(effectiveClientId)}',
+            )
+          : Uri.parse('$baseUrl/master-data');
+      final res = await _get(
+        uri,
+        headers: _authHeaders(),
+        timeout: const Duration(seconds: 15),
+      );
+      if (res.statusCode == 200) {
+        final decoded = jsonDecode(res.body);
+        if (decoded is Map && decoded['masterData'] is Map) {
+          return CompanyMasterData.fromJson(
+            Map<String, dynamic>.from(decoded['masterData']),
+          );
+        }
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  static Future<Map<String, dynamic>> saveCompanyMasterDataDraft(
+    CompanyMasterData data,
+  ) async {
+    try {
+      final res = await _put(
+        Uri.parse('$baseUrl/master-data/draft'),
+        headers: _authHeaders(),
+        body: jsonEncode(data.toJson()),
+        timeout: const Duration(seconds: 20),
+      );
+      dynamic decoded;
+      try {
+        decoded = jsonDecode(res.body);
+      } catch (_) {
+        decoded = null;
+      }
+      final ok = (res.statusCode == 200 || res.statusCode == 201) &&
+          decoded is Map &&
+          decoded['success'] == true;
+      return {
+        'success': ok,
+        'masterData': ok && decoded['masterData'] is Map
+            ? CompanyMasterData.fromJson(
+                Map<String, dynamic>.from(decoded['masterData']),
+              )
+            : null,
+        'error': ok
+            ? null
+            : (decoded is Map && decoded['error'] != null
+                ? decoded['error'].toString()
+                : 'Server returned HTTP ${res.statusCode}'),
+      };
+    } catch (e) {
+      return {'success': false, 'error': 'Connection error: $e'};
+    }
+  }
+
+  static Future<Map<String, dynamic>> submitCompanyMasterData(
+    CompanyMasterData data,
+  ) async {
+    try {
+      final res = await _post(
+        Uri.parse('$baseUrl/master-data/submit'),
+        headers: _authHeaders(),
+        body: jsonEncode(data.toJson()),
+        timeout: const Duration(seconds: 25),
+      );
+      dynamic decoded;
+      try {
+        decoded = jsonDecode(res.body);
+      } catch (_) {
+        decoded = null;
+      }
+      final ok = (res.statusCode == 200 || res.statusCode == 201) &&
+          decoded is Map &&
+          decoded['success'] == true;
+      return {
+        'success': ok,
+        'masterData': decoded is Map && decoded['masterData'] is Map
+            ? CompanyMasterData.fromJson(
+                Map<String, dynamic>.from(decoded['masterData']),
+              )
+            : null,
+        'missingRequiredKeys': decoded is Map && decoded['missingRequiredKeys'] is List
+            ? List<String>.from(
+                (decoded['missingRequiredKeys'] as List).map((e) => e.toString()),
+              )
+            : <String>[],
+        'error': ok
+            ? null
+            : (decoded is Map && decoded['error'] != null
+                ? decoded['error'].toString()
+                : 'Server returned HTTP ${res.statusCode}'),
+      };
+    } catch (e) {
+      return {'success': false, 'error': 'Connection error: $e'};
+    }
+  }
+
+  static Future<Map<String, dynamic>> uploadMasterDataItem({
+    required String clientId,
+    required String itemKey,
+    required List<int> bytes,
+    required String filename,
+    String? notes,
+  }) async {
+    try {
+      final request = http.MultipartRequest(
+        'POST',
+        Uri.parse('$baseUrl/master-data/upload-item'),
+      );
+      request.headers.addAll(_authHeaders(jsonContent: false));
+      request.fields['client_id'] = clientId;
+      request.fields['item_key'] = itemKey;
+      if (notes != null && notes.trim().isNotEmpty) {
+        request.fields['notes'] = notes.trim();
+      }
+      request.files.add(
+        http.MultipartFile.fromBytes('file', bytes, filename: filename),
+      );
+
+      final response = await _sendMultipart(
+        request,
+        timeout: const Duration(seconds: 90),
+      );
+      dynamic decoded;
+      try {
+        decoded = jsonDecode(response.body);
+      } catch (_) {
+        decoded = null;
+      }
+      final ok = (response.statusCode == 200 || response.statusCode == 201) &&
+          decoded is Map &&
+          decoded['success'] == true;
+      return {
+        'success': ok,
+        'masterData': ok && decoded['masterData'] is Map
+            ? CompanyMasterData.fromJson(
+                Map<String, dynamic>.from(decoded['masterData']),
+              )
+            : null,
+        'extracted': decoded is Map && decoded['extracted'] is Map
+            ? Map<String, String>.from(
+                (decoded['extracted'] as Map).map(
+                  (k, v) => MapEntry(k.toString(), v?.toString() ?? ''),
+                ),
+              )
+            : <String, String>{},
+        'document': ok && decoded['document'] is Map<String, dynamic>
+            ? DocumentItem.fromJson(decoded['document'])
+            : null,
+        'error': ok
+            ? null
+            : (decoded is Map && decoded['error'] != null
+                ? decoded['error'].toString()
+                : 'Upload failed (HTTP ${response.statusCode})'),
+      };
+    } catch (e) {
+      return {'success': false, 'error': 'Upload error: $e'};
+    }
+  }
+
+  static Future<Map<String, dynamic>> removeMasterDataItem({
+    required String clientId,
+    required String itemKey,
+  }) async {
+    try {
+      final res = await _delete(
+        Uri.parse(
+          '$baseUrl/master-data/item/${Uri.encodeComponent(itemKey)}?client_id=${Uri.encodeComponent(clientId)}',
+        ),
+        headers: _authHeaders(),
+      );
+      dynamic decoded;
+      try {
+        decoded = jsonDecode(res.body);
+      } catch (_) {
+        decoded = null;
+      }
+      final ok = res.statusCode == 200 && decoded is Map && decoded['success'] == true;
+      return {
+        'success': ok,
+        'masterData': ok && decoded['masterData'] is Map
+            ? CompanyMasterData.fromJson(
+                Map<String, dynamic>.from(decoded['masterData']),
+              )
+            : null,
+        'error': ok
+            ? null
+            : (decoded is Map && decoded['error'] != null
+                ? decoded['error'].toString()
+                : 'Delete failed (HTTP ${res.statusCode})'),
+      };
+    } catch (e) {
+      return {'success': false, 'error': 'Connection error: $e'};
+    }
+  }
+
+  static Future<Map<String, dynamic>> signMasterDataPoa({
+    required String clientId,
+    required String signatureData,
+    String? signerName,
+  }) async {
+    try {
+      final res = await _post(
+        Uri.parse('$baseUrl/master-data/sign-poa'),
+        headers: _authHeaders(),
+        body: jsonEncode({
+          'client_id': clientId,
+          'signature_data': signatureData,
+          if (signerName != null && signerName.trim().isNotEmpty)
+            'signer_name': signerName.trim(),
+        }),
+        timeout: const Duration(seconds: 20),
+      );
+      dynamic decoded;
+      try {
+        decoded = jsonDecode(res.body);
+      } catch (_) {
+        decoded = null;
+      }
+      final ok = res.statusCode == 200 && decoded is Map && decoded['success'] == true;
+      return {
+        'success': ok,
+        'masterData': ok && decoded['masterData'] is Map
+            ? CompanyMasterData.fromJson(
+                Map<String, dynamic>.from(decoded['masterData']),
+              )
+            : null,
+        'error': ok
+            ? null
+            : (decoded is Map && decoded['error'] != null
+                ? decoded['error'].toString()
+                : 'Signature save failed (HTTP ${res.statusCode})'),
+      };
+    } catch (e) {
+      return {'success': false, 'error': 'Connection error: $e'};
     }
   }
 

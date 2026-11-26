@@ -36,6 +36,7 @@ import {
 import { monthLockService } from './monthLockService.js';
 import { dbService } from './dbService.js';
 import { skr03AccountRules } from './skr03AccountRules.js';
+import { CashEntryRecord, mapCashEntryToSkr03 } from './cashEntryService.js';
 
 // Exact 124 columns for Agenda & DATEV EXTF format (Buchungsstapel Version 700 / 12)
 const EXTF_COLUMNS = [
@@ -3296,6 +3297,211 @@ export const exportService = {
       bookingCount: activeRows.length,
       monthlyItems: allMonthlyItems,
       reviewReport,
+    };
+  },
+
+  /**
+   * Converts mobile Cash Book (Kassenbuch) entries into an Agenda / DATEV compliant
+   * 124-column EXTF Buchungsstapel CSV (Konto 1000 ↔ SKR03 Gegenkonto + BU-Schlüssel).
+   */
+  buildCashBookAgendaExport(params: {
+    clientId: string;
+    month: number; // 1-12
+    year: number;
+    openingBalance?: number;
+    entries: CashEntryRecord[];
+  }) {
+    const yearNum = Number(params.year) || new Date().getFullYear();
+    const monthNum = params.month >= 1 && params.month <= 12 ? params.month : new Date().getMonth() + 1;
+    const monthPadded = String(monthNum).padStart(2, '0');
+
+    const now = new Date();
+    const datePart = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}${String(now.getDate()).padStart(2, '0')}`;
+    const timePart = `${String(now.getHours()).padStart(2, '0')}${String(now.getMinutes()).padStart(2, '0')}${String(now.getSeconds()).padStart(2, '0')}`;
+    const msPart = String(now.getMilliseconds()).padStart(3, '0');
+    const sharedTimestamp = `${datePart}${timePart}${msPart}`;
+
+    const datumVon = `${yearNum}${monthPadded}01`;
+    const lastDay = new Date(yearNum, monthNum, 0).getDate();
+    const datumBis = `${yearNum}${monthPadded}${String(lastDay).padStart(2, '0')}`;
+
+    const clientSettings = clientRulesService.getClientSettings(params.clientId);
+    const cFolder = params.clientId ? clientFolderService.resolveClientFolderName(params.clientId) : '';
+    let mandantenNr = clientSettings.mandanten_nr || '726';
+    const numMatch = cFolder.match(/^(\d{3,6})_/);
+    if (numMatch) {
+      mandantenNr = numMatch[1];
+    } else if (/^\d{3,6}$/.test(params.clientId)) {
+      mandantenNr = params.clientId;
+    }
+
+    const beraterName = clientSettings.berater_name || process.env.DEFAULT_BERATER_NAME || 'berater';
+    let rawCompanyName = cFolder
+      .replace(/^\d+_/, '')
+      .replace(/\s*\(Mandant\)\s*$/i, '')
+      .replace(/[;"\r\n]/g, '')
+      .trim();
+    if (!rawCompanyName && clientSettings.company_name) {
+      rawCompanyName = clientSettings.company_name;
+    }
+    const bezeichnungField = rawCompanyName ? `"${rawCompanyName.substring(0, 30)}"` : '"Kassenbuch"';
+
+    const line1 = `"EXTF";700;21;"Buchungsstapel";12;${sharedTimestamp};;"AG";"${beraterName}";;1;${mandantenNr};${yearNum}0101;4;${datumVon};${datumBis};${bezeichnungField};;;;1;;;"EUR"`;
+    const line2 = EXTF_COLUMNS.map((c) => `"${c}"`).join(';');
+
+    const sorted = [...params.entries].sort((a, b) => {
+      const da = new Date(a.entry_date || a.created_at).getTime();
+      const db = new Date(b.entry_date || b.created_at).getTime();
+      return da - db;
+    });
+
+    const openingBalance = Math.round((Number(params.openingBalance ?? 0) || 0) * 100) / 100;
+    let runningBalance = openingBalance;
+    let minBalance = runningBalance;
+    let totalIncome = 0;
+    let totalExpense = 0;
+    let needsReviewCount = 0;
+
+    const bookingItems: BookingItem[] = [];
+    const csvRows: string[] = [];
+    const previewRows: Array<{
+      id: string;
+      date: string;
+      voucher: string;
+      title: string;
+      category: string;
+      amount: number;
+      isIncome: boolean;
+      skr03Account: string;
+      accountName: string;
+      buCode: string;
+      needsReview: boolean;
+      reviewNote: string | null;
+      runningBalance: number;
+      exportStatus: string;
+    }> = [];
+
+    for (let i = 0; i < sorted.length; i++) {
+      const e = sorted[i];
+      const amount = Math.round((Number(e.amount) || 0) * 100) / 100;
+      if (amount <= 0) continue;
+
+      const resolved = mapCashEntryToSkr03({
+        title: e.title,
+        category: e.category,
+        description: e.description,
+        is_income: Boolean(e.is_income),
+        vat_rate: e.vat_rate,
+        skr03_account: e.skr03_account,
+      });
+
+      const skr03Account = (e.skr03_account && /^\d{4,5}$/.test(e.skr03_account))
+        ? e.skr03_account
+        : resolved.skr03Account;
+      const buCode = e.bu_code !== undefined && e.bu_code !== null
+        ? String(e.bu_code)
+        : resolved.buCode;
+      const needsReview = e.needs_review !== undefined && e.needs_review !== null
+        ? Boolean(e.needs_review)
+        : resolved.needsReview;
+      if (needsReview) needsReviewCount++;
+
+      if (e.is_income) {
+        totalIncome += amount;
+        runningBalance += amount;
+      } else {
+        totalExpense += amount;
+        runningBalance -= amount;
+      }
+      runningBalance = Math.round(runningBalance * 100) / 100;
+      if (runningBalance < minBalance) minBalance = runningBalance;
+
+      const voucher = `K-${101 + i}`;
+      const rawDate = new Date(e.entry_date || e.created_at);
+      const dd = String(Number.isNaN(rawDate.getTime()) ? 1 : rawDate.getDate()).padStart(2, '0');
+      const mm = String(Number.isNaN(rawDate.getTime()) ? monthNum : rawDate.getMonth() + 1).padStart(2, '0');
+      const belegdatum = `${dd}${mm}`;
+      const displayDate = `${dd}.${mm}.${Number.isNaN(rawDate.getTime()) ? yearNum : rawDate.getFullYear()}`;
+      const rawText = e.description?.trim() || e.title || e.category || 'Kassenbeleg';
+      const buchungstext = cleanKassenbonBuchungstext(rawText, rawText, 'Kassenbeleg');
+
+      const item: BookingItem = {
+        amount,
+        sh: e.is_income ? 'S' : 'H',
+        konto: '1000',
+        gegenkonto: skr03Account,
+        buCode,
+        belegdatum,
+        belegfeld1: voucher,
+        buchungstext,
+        currency: 'EUR',
+      };
+      bookingItems.push(item);
+      csvRows.push(this.buildRowFromItem(item));
+
+      previewRows.push({
+        id: e.id,
+        date: displayDate,
+        voucher,
+        title: e.title,
+        category: e.category || '',
+        amount,
+        isIncome: Boolean(e.is_income),
+        skr03Account,
+        accountName: this.getAccountDescription(skr03Account) !== 'SKR03 Sachkonto'
+          ? this.getAccountDescription(skr03Account)
+          : resolved.accountName,
+        buCode,
+        needsReview,
+        reviewNote: e.review_note ?? resolved.reviewNote,
+        runningBalance,
+        exportStatus: e.export_status || 'OPEN',
+      });
+    }
+
+    const fileName = `EXTF_Buchungen_Kasse_${yearNum}_${monthPadded}_${datePart}.csv`;
+    const csvContent = '\uFEFF' + [line1, line2, ...csvRows].join('\r\n') + '\r\n';
+    const sachkontenCsvFileName = `EXTF_Sachkonten_Kasse_${yearNum}_${monthPadded}.csv`;
+    const sachkontenCsvContent = generateSachkontenCsvContent(
+      bookingItems,
+      yearNum,
+      sharedTimestamp,
+      (code) => this.getAccountDescription(code),
+      mandantenNr,
+      beraterName
+    );
+    const mandantLabel =
+      (rawCompanyName || mandantenNr || params.clientId || 'Mandant')
+        .replace(/[^A-Za-z0-9äöüÄÖÜß]+/g, '_')
+        .replace(/^_+|_+$/g, '') || 'Mandant';
+    const zipFileName = `DATEV_Kasse_${mandantLabel}_${yearNum}_${monthPadded}.zip`;
+    const zipBuffer = buildDatevZipBuffer(
+      [
+        { name: fileName, content: csvContent },
+        { name: sachkontenCsvFileName, content: sachkontenCsvContent },
+      ],
+      now
+    );
+
+    totalIncome = Math.round(totalIncome * 100) / 100;
+    totalExpense = Math.round(totalExpense * 100) / 100;
+
+    return {
+      fileName,
+      csvContent,
+      zipFileName,
+      zipBuffer,
+      summary: {
+        count: previewRows.length,
+        totalIncome,
+        totalExpense,
+        openingBalance,
+        closingBalance: runningBalance,
+        minBalance,
+        hasNegativeCash: minBalance < 0,
+        needsReviewCount,
+      },
+      rows: previewRows,
     };
   },
 };

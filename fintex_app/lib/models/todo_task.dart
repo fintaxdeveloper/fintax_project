@@ -104,6 +104,11 @@ class PayrollEmployee {
   final String employeeId;
   final bool isActive;
   final String? leavingDate;
+  final String onboardingStatus; // DRAFT, DATA_MISSING, IN_REVIEW, COMPLETE
+  final int resumeStep;
+  final String? startTime;
+  final bool isImmediateNotification;
+  final Map<String, String> documentSources;
   final List<EmployeeHistoryEvent> history;
 
   PayrollEmployee({
@@ -154,6 +159,11 @@ class PayrollEmployee {
     required this.employeeId,
     this.isActive = true,
     this.leavingDate,
+    this.onboardingStatus = 'IN_REVIEW',
+    this.resumeStep = 1,
+    this.startTime,
+    this.isImmediateNotification = false,
+    this.documentSources = const {},
     this.history = const [],
   })  : firstName = firstName ?? _splitFirst(name),
         lastName = lastName ?? _splitLast(name);
@@ -192,6 +202,26 @@ class PayrollEmployee {
     return parts.isEmpty ? 'Employee' : parts.join(' • ');
   }
 
+  bool get isDraft => onboardingStatus.toUpperCase() == 'DRAFT';
+  bool get isDataMissing => onboardingStatus.toUpperCase() == 'DATA_MISSING';
+  bool get isInReview => onboardingStatus.toUpperCase() == 'IN_REVIEW';
+
+  /// Midijob / Transition range (€603.01 – €2,000.00/month)
+  bool get isTransitionRange {
+    final raw = (wageAmount ?? '').replaceAll(',', '.').replaceAll(RegExp(r'[^0-9.]'), '');
+    final wage = double.tryParse(raw);
+    if (wage == null) return false;
+    double monthly = wage;
+    if (!(payType ?? '').toLowerCase().contains('month')) {
+      final hrsRaw = (hoursPerWeek ?? '').replaceAll(',', '.').replaceAll(RegExp(r'[^0-9.]'), '');
+      final hrs = double.tryParse(hrsRaw);
+      if (hrs != null && hrs > 0 && wage < 100) {
+        monthly = wage * hrs * 4.33;
+      }
+    }
+    return monthly > 603.0 && monthly <= 2000.0;
+  }
+
   String get monthlyApproxLabel {
     final raw = (wageAmount ?? '').replaceAll(',', '.').replaceAll(RegExp(r'[^0-9.]'), '');
     final wage = double.tryParse(raw);
@@ -224,6 +254,14 @@ class PayrollEmployee {
           historyList.add(EmployeeHistoryEvent.fromJson(Map<String, dynamic>.from(item)));
         }
       }
+    }
+
+    final rawSources = json['document_sources'];
+    final sourcesMap = <String, String>{};
+    if (rawSources is Map) {
+      rawSources.forEach((k, v) {
+        if (v != null) sourcesMap[k.toString()] = v.toString();
+      });
     }
 
     final statusStr = (json['status'] ?? 'ACTIVE').toString().toUpperCase();
@@ -275,6 +313,11 @@ class PayrollEmployee {
       employeeId: (json['employee_code'] ?? json['employee_id'] ?? '').toString(),
       isActive: statusStr != 'LEFT' && statusStr != 'INACTIVE',
       leavingDate: json['leaving_date']?.toString(),
+      onboardingStatus: (json['onboarding_status'] ?? 'IN_REVIEW').toString().toUpperCase(),
+      resumeStep: (json['resume_step'] is num) ? (json['resume_step'] as num).toInt() : 1,
+      startTime: json['start_time']?.toString(),
+      isImmediateNotification: json['is_immediate_notification'] == true,
+      documentSources: sourcesMap,
       history: historyList,
     );
   }

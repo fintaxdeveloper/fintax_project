@@ -5,7 +5,9 @@ import '../../../../core/widgets/empty_state.dart';
 import '../../../../models/todo_task.dart';
 import '../../../../services/api_service.dart';
 import '../../../authentication/models/user_model.dart';
+import '../../../documents/presentation/widgets/action_needed_card.dart';
 import 'new_employee_choice_screen.dart';
+import 'new_employee_screen.dart';
 import 'timesheets_screen.dart';
 import 'employee_detail_screen.dart';
 
@@ -20,22 +22,30 @@ class PayrollScreen extends StatefulWidget {
 class _PayrollScreenState extends State<PayrollScreen> {
   int _teamTab = 0; // 0: Active, 1: Left
   List<PayrollEmployee> _employees = [];
+  List<Map<String, dynamic>> _actionNeeded = [];
+  bool _sofortmeldungRequired = true;
+  String _companyNumber = '';
+  bool _actionDropdownOpen = false;
   bool _loading = true;
 
   @override
   void initState() {
     super.initState();
-    _loadEmployees();
+    _loadOverview();
   }
 
-  Future<void> _loadEmployees() async {
+  Future<void> _loadOverview() async {
     setState(() => _loading = true);
-    final list = await ApiService.fetchPayrollEmployees(
+    final res = await ApiService.fetchPayrollOverview(
       clientId: widget.user.id,
     );
     if (!mounted) return;
     setState(() {
-      _employees = list;
+      _employees = (res['employees'] as List<PayrollEmployee>?) ?? [];
+      _actionNeeded =
+          (res['actionNeeded'] as List<Map<String, dynamic>>?) ?? [];
+      _sofortmeldungRequired = res['sofortmeldungRequired'] != false;
+      _companyNumber = (res['companyNumber'] ?? '').toString();
       _loading = false;
     });
   }
@@ -44,30 +54,53 @@ class _PayrollScreenState extends State<PayrollScreen> {
     await Navigator.push(
       context,
       MaterialPageRoute(
-        builder: (_) => NewEmployeeChoiceScreen(user: widget.user),
-      ),
-    );
-    _loadEmployees();
-  }
-
-  void _openTimesheets() {
-    Navigator.push(
-      context,
-      MaterialPageRoute(builder: (_) => TimesheetsScreen(user: widget.user)),
-    );
-  }
-
-  Future<void> _showEmployeeDetails(PayrollEmployee emp) async {
-    await Navigator.push(
-      context,
-      MaterialPageRoute(
-        builder: (_) => EmployeeDetailScreen(
+        builder: (_) => NewEmployeeChoiceScreen(
           user: widget.user,
-          employee: emp,
+          sofortmeldungRequired: _sofortmeldungRequired,
+          companyNumber: _companyNumber,
         ),
       ),
     );
-    _loadEmployees();
+    _loadOverview();
+  }
+
+  Future<void> _openTimesheets() async {
+    await Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => TimesheetsScreen(
+          user: widget.user,
+          initialEmployees: _employees.where((e) => e.isActive).toList(),
+        ),
+      ),
+    );
+    _loadOverview();
+  }
+
+  Future<void> _openEmployee(PayrollEmployee emp) async {
+    if (emp.isDraft || emp.isDataMissing) {
+      await Navigator.push(
+        context,
+        MaterialPageRoute(
+          builder: (_) => NewEmployeeScreen(
+            user: widget.user,
+            initialEmployee: emp,
+            initialStep: emp.resumeStep,
+          ),
+        ),
+      );
+    } else {
+      await Navigator.push(
+        context,
+        MaterialPageRoute(
+          builder: (_) => EmployeeDetailScreen(
+            user: widget.user,
+            employee: emp,
+          ),
+        ),
+      );
+    }
+    _loadOverview();
   }
 
   @override
@@ -88,7 +121,7 @@ class _PayrollScreenState extends State<PayrollScreen> {
           body: SafeArea(
             child: RefreshIndicator(
               color: AppColors.primary,
-              onRefresh: _loadEmployees,
+              onRefresh: _loadOverview,
               child: ListView(
                 physics: const AlwaysScrollableScrollPhysics(
                   parent: BouncingScrollPhysics(),
@@ -142,7 +175,82 @@ class _PayrollScreenState extends State<PayrollScreen> {
                       ),
                     ],
                   ),
-                  const SizedBox(height: 18),
+                  const SizedBox(height: 16),
+
+                  // Action Needed Banner (collapsed by default)
+                  if (_actionNeeded.isNotEmpty) ...[
+                    ActionNeededCardWidget(
+                      count: _actionNeeded.length,
+                      isDe: isDeLang,
+                      onTap: () => setState(
+                        () => _actionDropdownOpen = !_actionDropdownOpen,
+                      ),
+                    ),
+                    if (_actionDropdownOpen)
+                      Container(
+                        margin: const EdgeInsets.only(top: 8),
+                        padding: const EdgeInsets.all(12),
+                        decoration: BoxDecoration(
+                          color: AppColors.surface,
+                          borderRadius: BorderRadius.circular(16),
+                          border: Border.all(color: const Color(0xFFFCA5A5)),
+                        ),
+                        child: Column(
+                          children: [
+                            for (final act in _actionNeeded)
+                              InkWell(
+                                onTap: () {
+                                  setState(() => _actionDropdownOpen = false);
+                                  if (act['type'] == 'TIMESHEET_DUE') {
+                                    _openTimesheets();
+                                  } else if (act['employee_id'] != null) {
+                                    final match = _employees.where(
+                                      (e) => e.id == act['employee_id'].toString(),
+                                    );
+                                    if (match.isNotEmpty) {
+                                      _openEmployee(match.first);
+                                    }
+                                  }
+                                },
+                                borderRadius: BorderRadius.circular(10),
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                    vertical: 8,
+                                    horizontal: 6,
+                                  ),
+                                  child: Row(
+                                    children: [
+                                      const Icon(
+                                        Icons.notifications_active_outlined,
+                                        color: Color(0xFFB91C1C),
+                                        size: 16,
+                                      ),
+                                      const SizedBox(width: 10),
+                                      Expanded(
+                                        child: Text(
+                                          (act['title'] ?? '').toString(),
+                                          style: const TextStyle(
+                                            color: AppColors.textPrimary,
+                                            fontSize: 13.5,
+                                            fontWeight: FontWeight.w700,
+                                          ),
+                                        ),
+                                      ),
+                                      const Icon(
+                                        Icons.chevron_right_rounded,
+                                        color: AppColors.textSecondary,
+                                        size: 18,
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                          ],
+                        ),
+                      ),
+                    const SizedBox(height: 16),
+                  ],
+
                   // Card 1: New employee
                   GestureDetector(
                     onTap: _openNewEmployeeChoice,
@@ -216,6 +324,7 @@ class _PayrollScreenState extends State<PayrollScreen> {
                     ),
                   ),
                   const SizedBox(height: 12),
+
                   // Card 2: Timesheets
                   GestureDetector(
                     onTap: _openTimesheets,
@@ -284,6 +393,7 @@ class _PayrollScreenState extends State<PayrollScreen> {
                     ),
                   ),
                   const SizedBox(height: 24),
+
                   Text(
                     isDeLang ? 'Ihr Team' : 'Your team',
                     style: const TextStyle(
@@ -293,6 +403,7 @@ class _PayrollScreenState extends State<PayrollScreen> {
                     ),
                   ),
                   const SizedBox(height: 12),
+
                   // Team Tabs (Active vs Left)
                   Container(
                     padding: const EdgeInsets.all(4),
@@ -361,6 +472,7 @@ class _PayrollScreenState extends State<PayrollScreen> {
                     ),
                   ),
                   const SizedBox(height: 12),
+
                   if (_loading)
                     const Padding(
                       padding: EdgeInsets.all(40),
@@ -386,103 +498,139 @@ class _PayrollScreenState extends State<PayrollScreen> {
                     )
                   else
                     for (final emp in visibleEmployees)
-                      Padding(
-                        padding: const EdgeInsets.only(bottom: 10),
-                        child: GestureDetector(
-                          onTap: () => _showEmployeeDetails(emp),
-                          child: Container(
-                            padding: const EdgeInsets.all(16),
-                            decoration: BoxDecoration(
-                              color: AppColors.surface,
-                              borderRadius: BorderRadius.circular(18),
-                              border: Border.all(color: AppColors.border),
-                            ),
-                            child: Row(
-                              children: [
-                                Container(
-                                  width: 44,
-                                  height: 44,
-                                  decoration: BoxDecoration(
-                                    color: emp.isActive
-                                        ? const Color(0xFF1E293B)
-                                        : AppColors.textTertiary,
-                                    borderRadius: BorderRadius.circular(14),
-                                  ),
-                                  alignment: Alignment.center,
-                                  child: Text(
-                                    emp.initials,
-                                    style: const TextStyle(
-                                      color: Colors.white,
-                                      fontSize: 15,
-                                      fontWeight: FontWeight.w800,
-                                    ),
-                                  ),
-                                ),
-                                const SizedBox(width: 14),
-                                Expanded(
-                                  child: Column(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.start,
-                                    children: [
-                                      Text(
-                                        emp.name,
-                                        style: const TextStyle(
-                                          color: AppColors.textPrimary,
-                                          fontSize: 15,
-                                          fontWeight: FontWeight.w800,
-                                        ),
-                                      ),
-                                      const SizedBox(height: 2),
-                                      Text(
-                                        emp.subtitleSummary,
-                                        style: const TextStyle(
-                                          color: AppColors.textSecondary,
-                                          fontSize: 12.5,
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                                if (!emp.isActive &&
-                                    (emp.leavingDate ?? '').isNotEmpty)
-                                  Container(
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 10,
-                                      vertical: 4,
-                                    ),
-                                    decoration: BoxDecoration(
-                                      color: AppColors.background,
-                                      borderRadius: BorderRadius.circular(8),
-                                      border: Border.all(
-                                        color: AppColors.border,
-                                      ),
-                                    ),
-                                    child: Text(
-                                      emp.leavingDate!,
-                                      style: const TextStyle(
-                                        color: AppColors.textSecondary,
-                                        fontSize: 11.5,
-                                        fontWeight: FontWeight.w700,
-                                      ),
-                                    ),
-                                  ),
-                                const SizedBox(width: 8),
-                                const Icon(
-                                  Icons.chevron_right_rounded,
-                                  color: AppColors.textSecondary,
-                                  size: 20,
-                                ),
-                              ],
-                            ),
-                          ),
-                        ),
-                      ),
+                      _buildEmployeeTile(emp, isDeLang),
                 ],
               ),
             ),
           ),
         );
       },
+    );
+  }
+
+  Widget _buildEmployeeTile(PayrollEmployee emp, bool isDe) {
+    final isAlert = emp.isDraft || emp.isDataMissing;
+    String? badgeLabel;
+    Color badgeBg = AppColors.background;
+    Color badgeFg = AppColors.textSecondary;
+
+    if (emp.isDraft) {
+      badgeLabel = isDe ? 'Entwurf' : 'Draft';
+      badgeBg = const Color(0xFFFEE2E2);
+      badgeFg = const Color(0xFFB91C1C);
+    } else if (emp.isDataMissing) {
+      badgeLabel = isDe ? 'Daten fehlen' : 'Data missing';
+      badgeBg = AppColors.accentGoldLight;
+      badgeFg = AppColors.accentGoldDark;
+    } else if (emp.isTransitionRange) {
+      badgeLabel = isDe ? 'Übergangsbereich' : 'Transition range';
+      badgeBg = AppColors.accentGoldLight;
+      badgeFg = AppColors.accentGoldDark;
+    } else if (!emp.isActive && (emp.leavingDate ?? '').isNotEmpty) {
+      badgeLabel = emp.leavingDate!;
+    }
+
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 10),
+      child: GestureDetector(
+        onTap: () => _openEmployee(emp),
+        child: Container(
+          padding: const EdgeInsets.all(16),
+          decoration: BoxDecoration(
+            color: AppColors.surface,
+            borderRadius: BorderRadius.circular(18),
+            border: Border.all(
+              color: isAlert ? const Color(0xFFFCA5A5) : AppColors.border,
+            ),
+          ),
+          child: Row(
+            children: [
+              Container(
+                width: 44,
+                height: 44,
+                decoration: BoxDecoration(
+                  color: emp.isDraft
+                      ? const Color(0xFF7F1D1D)
+                      : (emp.isActive
+                          ? const Color(0xFF1E293B)
+                          : AppColors.textTertiary),
+                  borderRadius: BorderRadius.circular(14),
+                ),
+                alignment: Alignment.center,
+                child: Text(
+                  emp.initials,
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 15,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      emp.name,
+                      style: TextStyle(
+                        color: emp.isDraft
+                            ? const Color(0xFFB91C1C)
+                            : AppColors.textPrimary,
+                        fontSize: 15,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      emp.isDraft
+                          ? (isDe
+                              ? 'Unvollständig – zum Fortsetzen tippen'
+                              : 'Incomplete – tap to complete')
+                          : (emp.isDataMissing
+                              ? (isDe
+                                  ? 'Sofortmeldung gesendet – Daten ergänzen'
+                                  : 'Immediate notice sent – complete details')
+                              : emp.subtitleSummary),
+                      style: const TextStyle(
+                        color: AppColors.textSecondary,
+                        fontSize: 12.5,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              if (badgeLabel != null) ...[
+                const SizedBox(width: 8),
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 9,
+                    vertical: 4,
+                  ),
+                  decoration: BoxDecoration(
+                    color: badgeBg,
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: Text(
+                    badgeLabel,
+                    style: TextStyle(
+                      color: badgeFg,
+                      fontSize: 11,
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                ),
+              ],
+              const SizedBox(width: 6),
+              const Icon(
+                Icons.chevron_right_rounded,
+                color: AppColors.textSecondary,
+                size: 20,
+              ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 }

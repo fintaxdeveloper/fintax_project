@@ -1,4 +1,7 @@
 import { pool } from './pgClient.js';
+import { ocrService } from './ocrService.js';
+import { bankAccountService } from './bankAccountService.js';
+import { companyMasterDataService } from './companyMasterDataService.js';
 
 export interface PayrollSubmission {
   id: string;
@@ -81,6 +84,11 @@ export interface PayrollEmployeeRecord {
   company_number?: string | null;
   status: 'ACTIVE' | 'LEFT';
   leaving_date?: string | null;
+  onboarding_status?: 'DRAFT' | 'DATA_MISSING' | 'IN_REVIEW' | 'COMPLETE' | null;
+  resume_step?: number | null;
+  start_time?: string | null;
+  is_immediate_notification?: boolean | null;
+  document_sources?: Record<string, string> | null;
   history_json: PayrollEmployeeHistoryEvent[];
   created_at: string;
   updated_at: string;
@@ -186,6 +194,28 @@ export const payrollService = {
 
         ALTER TABLE payroll_submissions ADD COLUMN IF NOT EXISTS submission_type VARCHAR(32) DEFAULT 'NEW_HIRE';
         ALTER TABLE payroll_submissions ADD COLUMN IF NOT EXISTS staff_notes TEXT;
+
+        ALTER TABLE payroll_employees ADD COLUMN IF NOT EXISTS onboarding_status VARCHAR(32) DEFAULT 'IN_REVIEW';
+        ALTER TABLE payroll_employees ADD COLUMN IF NOT EXISTS resume_step INTEGER DEFAULT 1;
+        ALTER TABLE payroll_employees ADD COLUMN IF NOT EXISTS start_time VARCHAR(24);
+        ALTER TABLE payroll_employees ADD COLUMN IF NOT EXISTS is_immediate_notification BOOLEAN DEFAULT FALSE;
+        ALTER TABLE payroll_employees ADD COLUMN IF NOT EXISTS document_sources JSONB DEFAULT '{}'::jsonb;
+
+        CREATE TABLE IF NOT EXISTS payroll_timesheets (
+          id VARCHAR(64) PRIMARY KEY,
+          client_id VARCHAR(64) NOT NULL,
+          period VARCHAR(16) NOT NULL,
+          mode VARCHAR(16) NOT NULL DEFAULT 'hours',
+          hours_json JSONB DEFAULT '{}'::jsonb,
+          document_id VARCHAR(64),
+          filename VARCHAR(255),
+          status VARCHAR(24) DEFAULT 'SUBMITTED',
+          created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+          updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_payroll_timesheets_client_period
+          ON payroll_timesheets (client_id, period);
       `);
       payrollTablesInitialized = true;
       console.log('[PostgreSQL] Payroll tables initialized.');
@@ -651,5 +681,381 @@ export const payrollService = {
     );
 
     return inserted;
+  },
+
+  async saveEmployeeDraft(payload: Record<string, any>): Promise<PayrollEmployeeRecord> {
+    await this.initTables();
+    const clientId = String(payload.client_id || '').trim();
+    const existingId = payload.id ? String(payload.id).trim() : '';
+    const firstName = String(payload.first_name || 'Draft').trim() || 'Draft';
+    const lastName = String(payload.last_name || 'Employee').trim() || 'Employee';
+    const resumeStep = Math.max(1, Number(payload.resume_step || 1));
+    const docSources =
+      payload.document_sources && typeof payload.document_sources === 'object'
+        ? payload.document_sources
+        : {};
+
+    if (existingId) {
+      const updated = await this.updateEmployee(existingId, {
+        ...payload,
+        first_name: firstName,
+        last_name: lastName,
+      });
+      if (updated) {
+        const res = await pool.query(
+          `UPDATE payroll_employees
+           SET onboarding_status = 'DRAFT',
+               resume_step = $1,
+               document_sources = $2::jsonb,
+               updated_at = CURRENT_TIMESTAMP
+           WHERE id = $3
+           RETURNING *`,
+          [resumeStep, JSON.stringify(docSources), existingId]
+        );
+        return res.rows[0];
+      }
+    }
+
+    const created = await this.createEmployee({
+      ...payload,
+      client_id: clientId,
+      first_name: firstName,
+      last_name: lastName,
+    });
+    const res = await pool.query(
+      `UPDATE payroll_employees
+       SET onboarding_status = 'DRAFT',
+           resume_step = $1,
+           document_sources = $2::jsonb,
+           updated_at = CURRENT_TIMESTAMP
+       WHERE id = $3
+       RETURNING *`,
+      [resumeStep, JSON.stringify(docSources), created.id]
+    );
+    return res.rows[0];
+  },
+
+  checkSofortmeldungDeadline(
+    workDateStr: string,
+    startTimeStr: string,
+    leadHours = 24
+  ): { deadlineMet: boolean; earliestStartLabel: string } {
+    const now = new Date();
+    let effectiveNow = new Date(now.getTime());
+    const day = effectiveNow.getDay(); // 0=Sun .. 5=Fri, 6=Sat
+    if (day === 5 && effectiveNow.getHours() >= 12) {
+      effectiveNow.setDate(effectiveNow.getDate() + 3);
+      effectiveNow.setHours(8, 0, 0, 0);
+    } else if (day === 6) {
+      effectiveNow.setDate(effectiveNow.getDate() + 2);
+      effectiveNow.setHours(8, 0, 0, 0);
+    } else if (day === 0) {
+      effectiveNow.setDate(effectiveNow.getDate() + 1);
+      effectiveNow.setHours(8, 0, 0, 0);
+    }
+
+    // Add weekday hours
+    let remainingHours = leadHours;
+    const earliest = new Date(effectiveNow.getTime());
+    while (remainingHours > 0) {
+      earliest.setHours(earliest.getHours() + 1);
+      const d = earliest.getDay();
+      if (d !== 0 && d !== 6) {
+        remainingHours -= 1;
+      }
+    }
+
+    const pad = (n: number) => String(n).padStart(2, '0');
+    const earliestStartLabel = `${pad(earliest.getDate())}.${pad(earliest.getMonth() + 1)}.${earliest.getFullYear()} ${pad(earliest.getHours())}:${pad(earliest.getMinutes())}`;
+
+    // Parse workDateStr (DD.MM.YYYY or DD/MM/YYYY or YYYY-MM-DD)
+    let targetDate: Date | null = null;
+    const dmy = workDateStr.match(/^(\d{1,2})[./-](\d{1,2})[./-](\d{4})$/);
+    const ymd = workDateStr.match(/^(\d{4})[./-](\d{1,2})[./-](\d{1,2})$/);
+    if (dmy) {
+      targetDate = new Date(Number(dmy[3]), Number(dmy[2]) - 1, Number(dmy[1]));
+    } else if (ymd) {
+      targetDate = new Date(Number(ymd[1]), Number(ymd[2]) - 1, Number(ymd[3]));
+    }
+    if (!targetDate || Number.isNaN(targetDate.getTime())) {
+      return { deadlineMet: true, earliestStartLabel };
+    }
+
+    const timeMatch = startTimeStr.match(/(\d{1,2}):(\d{2})(?:\s*(AM|PM))?/i);
+    if (timeMatch) {
+      let hh = Number(timeMatch[1]);
+      const mm = Number(timeMatch[2]);
+      const ampm = (timeMatch[3] || '').toUpperCase();
+      if (ampm === 'PM' && hh < 12) hh += 12;
+      if (ampm === 'AM' && hh === 12) hh = 0;
+      targetDate.setHours(hh, mm, 0, 0);
+    } else {
+      targetDate.setHours(9, 0, 0, 0);
+    }
+
+    return {
+      deadlineMet: targetDate.getTime() >= earliest.getTime(),
+      earliestStartLabel,
+    };
+  },
+
+  async createImmediateNotification(payload: {
+    client_id: string;
+    first_name: string;
+    last_name: string;
+    start_date: string;
+    start_time?: string;
+    has_sv_number?: boolean;
+    sv_number?: string;
+    company_number?: string;
+    birth_name?: string;
+    birth_date?: string;
+    birth_place?: string;
+    gender?: string;
+    nationality?: string;
+    street?: string;
+    postal_code?: string;
+    city?: string;
+  }) {
+    await this.initTables();
+    const { deadlineMet, earliestStartLabel } = this.checkSofortmeldungDeadline(
+      payload.start_date,
+      payload.start_time || '09:00'
+    );
+
+    const emp = await this.createEmployee({
+      ...payload,
+      job_title: 'Immediate notification',
+      employment_type: 'Sofortmeldung',
+      history_json: [
+        {
+          date: payload.start_date || formatTodayGerman(),
+          event: `Immediate notification sent (${payload.start_date} ${payload.start_time || ''})`.trim(),
+          type: 'IMMEDIATE_NOTIFICATION',
+          details: deadlineMet ? 'Deadline met' : 'Short notice (< 24h)',
+        },
+      ],
+    });
+
+    const updatedRes = await pool.query(
+      `UPDATE payroll_employees
+       SET onboarding_status = 'DATA_MISSING',
+           resume_step = 1,
+           start_time = $1,
+           is_immediate_notification = TRUE,
+           updated_at = CURRENT_TIMESTAMP
+       WHERE id = $2
+       RETURNING *`,
+      [payload.start_time || '09:00', emp.id]
+    );
+    const updatedEmp: PayrollEmployeeRecord = updatedRes.rows[0];
+
+    const now = new Date();
+    const period = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+    await this.createSubmission(
+      payload.client_id,
+      `${payload.first_name} ${payload.last_name}`.trim(),
+      'IMMEDIATE_NOTIFICATION',
+      period,
+      {
+        employee_db_id: updatedEmp.id,
+        start_date: payload.start_date,
+        start_time: payload.start_time || '09:00',
+        has_sv_number: Boolean(payload.has_sv_number),
+        sv_number: payload.sv_number || '',
+        company_number: payload.company_number || '',
+        deadline_met: deadlineMet,
+      }
+    ).catch(() => {});
+
+    return {
+      employee: updatedEmp,
+      deadlineMet,
+      earliestStartLabel,
+    };
+  },
+
+  async extractEmployeeFieldsFromDocs(
+    files: Array<{ docType: string; filePath: string; mimeType: string }>
+  ): Promise<{ fields: Record<string, string>; sources: Record<string, string> }> {
+    const fields: Record<string, string> = {};
+    const sources: Record<string, string> = {};
+
+    const setField = (key: string, val: string | undefined, sourceLabel: string) => {
+      const clean = (val || '').trim();
+      if (!clean || fields[key]) return;
+      fields[key] = clean;
+      sources[key] = sourceLabel;
+    };
+
+    for (const file of files) {
+      const label = `from ${file.docType}`;
+      try {
+        if (file.docType === 'bank_card') {
+          const card = await bankAccountService.scanBankCard(file.filePath, file.mimeType);
+          setField('iban', card.iban, label);
+          if (card.bic) setField('bic', card.bic, label);
+        }
+
+        const pages = await ocrService.extractPages(file.filePath, file.mimeType);
+        const text = pages.map((p) => p.text).filter(Boolean).join('\n');
+        if (!text.trim()) continue;
+
+        const svMatch = text.match(/\b(\d{2}\s?\d{6}\s?[A-Z]\s?\d{3})\b/);
+        if (svMatch?.[1]) setField('sv_number', svMatch[1].replace(/\s+/g, ' ').trim(), label);
+
+        const taxIdMatch = text.match(/(?:Steuer-?ID|Identifikationsnummer|IdNr)[^\d]*(\d{2}\s?\d{3}\s?\d{3}\s?\d{3})/i)
+          || text.match(/\b(\d{11})\b/);
+        if (taxIdMatch?.[1]) setField('tax_id', taxIdMatch[1].replace(/\s+/g, ''), label);
+
+        const dobMatch = text.match(/\b(\d{2}\.\d{2}\.\d{4})\b/);
+        if (dobMatch?.[1]) setField('birth_date', dobMatch[1], label);
+
+        const ibanMatch = text.match(/\b(DE\d{2}[\sA-Z0-9]{18,26})\b/i);
+        if (ibanMatch?.[1]) setField('iban', ibanMatch[1].replace(/\s+/g, ' ').trim(), label);
+
+        const zipCityMatch = text.match(/\b(\d{5})\s+([A-ZÄÖÜ][a-zäöüß\-]+(?:\s+[A-ZÄÖÜ][a-zäöüß\-]+)?)\b/);
+        if (zipCityMatch) {
+          setField('postal_code', zipCityMatch[1], label);
+          setField('city', zipCityMatch[2], label);
+        }
+
+        const healthMatch = text.match(/(Techniker Krankenkasse|TK|AOK[^\n,]{0,25}|Barmer|DAK|IKK[^\n,]{0,20}|KKH|Knappschaft)/i);
+        if (healthMatch?.[1]) setField('health_fund', healthMatch[1].trim(), label);
+
+        const nameMatch = text.match(/(?:Name|Vorname|Employee)[:\s]+([A-ZÄÖÜ][a-zäöüß]+)\s+([A-ZÄÖÜ][a-zäöüß]+)/);
+        if (nameMatch) {
+          setField('first_name', nameMatch[1], label);
+          setField('last_name', nameMatch[2], label);
+        }
+
+        if (file.docType === 'contract') {
+          const wageMatch = text.match(/(\d{2,4}[.,]\d{2})\s*(?:€|EUR)/i);
+          if (wageMatch?.[1]) setField('wage_amount', wageMatch[1], label);
+          const hrsMatch = text.match(/(\d{1,2})\s*(?:Stunden|Std\.?|hours)\s*(?:pro Woche|\/Woche|per week)/i);
+          if (hrsMatch?.[1]) setField('hours_per_week', hrsMatch[1], label);
+        }
+      } catch (err: any) {
+        console.warn(`[Payroll OCR] ${file.docType} warning:`, err?.message || err);
+      }
+    }
+
+    return { fields, sources };
+  },
+
+  async submitTimesheet(payload: {
+    client_id: string;
+    period: string;
+    mode: 'file' | 'hours';
+    hours_json?: Record<string, string>;
+    document_id?: string | null;
+    filename?: string | null;
+  }) {
+    await this.initTables();
+    const id = `ts_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+    const res = await pool.query(
+      `INSERT INTO payroll_timesheets (
+         id, client_id, period, mode, hours_json, document_id, filename, status, created_at, updated_at
+       ) VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7, 'SUBMITTED', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+       RETURNING *`,
+      [
+        id,
+        payload.client_id,
+        payload.period,
+        payload.mode,
+        JSON.stringify(payload.hours_json || {}),
+        payload.document_id || null,
+        payload.filename || null,
+      ]
+    );
+
+    await this.createSubmission(
+      payload.client_id,
+      `Timesheet ${payload.period}`,
+      'HOURS_OVERTIME',
+      payload.period,
+      {
+        timesheet_id: id,
+        mode: payload.mode,
+        hours_json: payload.hours_json || {},
+        filename: payload.filename || null,
+      }
+    ).catch(() => {});
+
+    return res.rows[0];
+  },
+
+  async listTimesheets(clientId: string) {
+    await this.initTables();
+    const res = await pool.query(
+      `SELECT * FROM payroll_timesheets WHERE client_id = $1 ORDER BY period DESC, created_at DESC`,
+      [clientId]
+    );
+    return res.rows;
+  },
+
+  async getOverview(clientId: string) {
+    await this.initTables();
+    const employees = await this.listEmployees(clientId);
+    const timesheets = await this.listTimesheets(clientId);
+
+    let industry = '';
+    let companyNumber = '';
+    try {
+      const md = await companyMasterDataService.getMasterData(clientId);
+      industry = md.masterData.checklist_items['company_info']?.values?.industry || '';
+      companyNumber = md.masterData.checklist_items['employer_number']?.values?.employer_number || '';
+    } catch {
+      // ignore
+    }
+
+    const lowerInd = industry.toLowerCase();
+    const sofortmeldungRequired =
+      !lowerInd ||
+      lowerInd.includes('restaurant') ||
+      lowerInd.includes('hotel') ||
+      lowerInd.includes('gastro') ||
+      lowerInd.includes('construction') ||
+      lowerInd.includes('bau') ||
+      lowerInd.includes('craft') ||
+      lowerInd.includes('logistics') ||
+      lowerInd.includes('transport');
+
+    const now = new Date();
+    const currentPeriod = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+    const hasCurrentTimesheet = timesheets.some((t: any) => t.period === currentPeriod);
+
+    const actionNeeded: Array<{ type: string; title: string; employee_id?: string }> = [];
+    for (const emp of employees) {
+      const ob = (emp.onboarding_status || '').toUpperCase();
+      if (ob === 'DRAFT') {
+        actionNeeded.push({
+          type: 'DRAFT',
+          title: `Complete draft: ${emp.first_name} ${emp.last_name}`.trim(),
+          employee_id: emp.id,
+        });
+      } else if (ob === 'DATA_MISSING') {
+        actionNeeded.push({
+          type: 'DATA_MISSING',
+          title: `Complete registration: ${emp.first_name} ${emp.last_name}`.trim(),
+          employee_id: emp.id,
+        });
+      }
+    }
+    if (!hasCurrentTimesheet && employees.some((e) => e.status === 'ACTIVE')) {
+      actionNeeded.push({
+        type: 'TIMESHEET_DUE',
+        title: `Timesheets due by 25th (${currentPeriod})`,
+      });
+    }
+
+    return {
+      employees,
+      timesheets,
+      sofortmeldungRequired,
+      companyNumber,
+      industry,
+      actionNeeded,
+    };
   },
 };

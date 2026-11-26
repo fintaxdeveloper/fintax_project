@@ -19,6 +19,7 @@ import { authService, requireAuth, requireRole, AuthenticatedRequest } from './s
 import { bankStatementService } from './services/bankStatementService.js';
 import { bankAccountService } from './services/bankAccountService.js';
 import { cashEntryService } from './services/cashEntryService.js';
+import { companyMasterDataService } from './services/companyMasterDataService.js';
 import { correspondenceService } from './services/correspondenceService.js';
 import { payrollService } from './services/payrollService.js';
 import { adminService } from './services/adminService.js';
@@ -93,7 +94,7 @@ app.use(
     exposedHeaders: ['Content-Disposition'],
   })
 );
-app.use(express.json());
+app.use(express.json({ limit: '10mb' }));
 
 // Global JWT Protection: every /api route requires authentication except login/OTP/health/public avatars
 const PUBLIC_API_PATHS = new Set(['/health', '/auth/login', '/auth/verify-otp', '/auth/resend-otp']);
@@ -622,6 +623,138 @@ app.post('/api/bank-accounts/scan-card', upload.single('card'), async (req, res)
 });
 
 // --- CASH REGISTER (KASSE) ENTRIES ENDPOINTS ---
+// GET /api/cash-entries/export-agenda - Generate Agenda / DATEV EXTF CSV (or JSON preview) from cash_entries
+app.get('/api/cash-entries/export-agenda', async (req: AuthenticatedRequest, res) => {
+  try {
+    const clientId = String(req.query.client_id || req.user?.id || '').trim();
+    if (!clientId) {
+      return res.status(400).json({ error: 'client_id is required.' });
+    }
+    if (!canAccessClient(req, clientId)) {
+      return res.status(403).json({ error: 'Zugriff verweigert (Access denied).' });
+    }
+    const now = new Date();
+    const month = req.query.month !== undefined ? Number(req.query.month) : now.getMonth() + 1;
+    const year = req.query.year !== undefined ? Number(req.query.year) : now.getFullYear();
+    const openingBalance = req.query.opening_balance !== undefined ? Number(req.query.opening_balance) : 500;
+    const format = String(req.query.format || 'json').toLowerCase();
+
+    const entries = await cashEntryService.listEntries(clientId, month, year);
+    const result = exportService.buildCashBookAgendaExport({
+      clientId,
+      month,
+      year,
+      openingBalance: Number.isFinite(openingBalance) ? openingBalance : 500,
+      entries,
+    });
+
+    if (format === 'csv') {
+      res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+      res.setHeader('Content-Disposition', `attachment; filename="${result.fileName}"`);
+      return res.send(result.csvContent);
+    }
+    if (format === 'zip') {
+      res.setHeader('Content-Type', 'application/zip');
+      res.setHeader('Content-Disposition', `attachment; filename="${result.zipFileName}"`);
+      return res.send(result.zipBuffer);
+    }
+
+    return res.json({
+      success: true,
+      fileName: result.fileName,
+      zipFileName: result.zipFileName,
+      csvContent: result.csvContent,
+      summary: result.summary,
+      rows: result.rows,
+    });
+  } catch (err: any) {
+    console.error('Export cash book Agenda CSV error:', err);
+    return res.status(500).json({ error: err.message });
+  }
+});
+
+// POST /api/cash-entries/submit-month - Finalize Cash Book month, generate Agenda EXTF CSV & sync to Drive
+app.post('/api/cash-entries/submit-month', async (req: AuthenticatedRequest, res) => {
+  try {
+    const body = req.body || {};
+    const clientId = String(body.client_id || req.user?.id || '').trim();
+    if (!clientId) {
+      return res.status(400).json({ error: 'client_id is required.' });
+    }
+    if (!canAccessClient(req, clientId)) {
+      return res.status(403).json({ error: 'Zugriff verweigert (Access denied).' });
+    }
+    const now = new Date();
+    const month = body.month !== undefined ? Number(body.month) : now.getMonth() + 1;
+    const year = body.year !== undefined ? Number(body.year) : now.getFullYear();
+    const openingBalance = body.opening_balance !== undefined ? Number(body.opening_balance) : 500;
+
+    const entries = await cashEntryService.listEntries(clientId, month, year);
+    if (entries.length === 0) {
+      return res.status(400).json({ error: 'No cash entries found for this month.' });
+    }
+
+    const result = exportService.buildCashBookAgendaExport({
+      clientId,
+      month,
+      year,
+      openingBalance: Number.isFinite(openingBalance) ? openingBalance : 500,
+      entries,
+    });
+
+    try {
+      const userRes = await pool.query('SELECT name FROM users WHERE id = $1 LIMIT 1', [clientId]);
+      const clientName = userRes.rows[0]?.name;
+      googleDriveService.syncCsv(result.csvContent, result.fileName, clientName);
+    } catch (gErr) {
+      console.warn('[Cash Book Submit] Google Drive CSV sync warning:', gErr);
+    }
+
+    await cashEntryService.markMonthExported(clientId, month, year);
+
+    return res.json({
+      success: true,
+      message: 'Cash book month finalized and Agenda EXTF CSV generated.',
+      fileName: result.fileName,
+      csvContent: result.csvContent,
+      summary: result.summary,
+      rows: result.rows,
+    });
+  } catch (err: any) {
+    console.error('Submit cash book month error:', err);
+    return res.status(500).json({ error: err.message });
+  }
+});
+
+// PUT /api/cash-entries/:id - Approve or override SKR03 account / BU code on a cash entry
+app.put('/api/cash-entries/:id', async (req: AuthenticatedRequest, res) => {
+  try {
+    const entryId = String(req.params.id || '').trim();
+    const body = req.body || {};
+    const skr03Account = String(body.skr03_account || '').trim();
+    if (!skr03Account) {
+      return res.status(400).json({ error: 'skr03_account is required.' });
+    }
+    const clientId = req.user?.role === 'CLIENT' ? req.user.id : (body.client_id as string | undefined);
+    const updated = await cashEntryService.updateEntryAccount(
+      entryId,
+      {
+        skr03_account: skr03Account,
+        bu_code: body.bu_code,
+        review_note: body.review_note,
+      },
+      clientId
+    );
+    if (!updated) {
+      return res.status(404).json({ error: 'Cash entry not found.' });
+    }
+    return res.json({ success: true, entry: updated });
+  } catch (err: any) {
+    console.error('Update cash entry SKR03 error:', err);
+    return res.status(500).json({ error: err.message });
+  }
+});
+
 // GET /api/cash-entries - List cash income/expense entries for a client & period
 app.get('/api/cash-entries', async (req: AuthenticatedRequest, res) => {
   try {
@@ -700,6 +833,348 @@ app.delete('/api/cash-entries/:id', async (req: AuthenticatedRequest, res) => {
   } catch (err: any) {
     console.error('Delete cash entry error:', err);
     return res.status(500).json({ error: err.message });
+  }
+});
+
+// GET /api/cash-entries/summary - Monthly cash balance (with carry-forward opening balance & negative guard)
+app.get('/api/cash-entries/summary', async (req: AuthenticatedRequest, res) => {
+  try {
+    const clientId = String(req.query.client_id || req.user?.id || '').trim();
+    const now = new Date();
+    const month = req.query.month ? Number(req.query.month) : now.getMonth() + 1;
+    const year = req.query.year ? Number(req.query.year) : now.getFullYear();
+    if (!clientId) {
+      return res.status(400).json({ error: 'client_id is required.' });
+    }
+    if (!canAccessClient(req, clientId)) {
+      return res.status(403).json({ error: 'Zugriff verweigert (Access denied).' });
+    }
+    const summary = await cashEntryService.getMonthSummary(clientId, month, year);
+    return res.json({ success: true, ...summary });
+  } catch (err: any) {
+    console.error('Cash summary error:', err);
+    return res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// PUT /api/cash-entries/opening-balance - Override opening balance for a specific month
+app.put('/api/cash-entries/opening-balance', async (req: AuthenticatedRequest, res) => {
+  try {
+    const body = req.body || {};
+    const clientId = String(body.client_id || req.user?.id || '').trim();
+    const month = Number(body.month);
+    const year = Number(body.year);
+    const openingBalance = Number(body.opening_balance);
+    if (!clientId || Number.isNaN(month) || Number.isNaN(year) || Number.isNaN(openingBalance)) {
+      return res.status(400).json({ success: false, error: 'client_id, month, year, and opening_balance are required.' });
+    }
+    if (!canAccessClient(req, clientId)) {
+      return res.status(403).json({ error: 'Zugriff verweigert (Access denied).' });
+    }
+    await cashEntryService.setOpeningBalance(clientId, month, year, openingBalance);
+    const summary = await cashEntryService.getMonthSummary(clientId, month, year);
+    return res.json({ success: true, ...summary });
+  } catch (err: any) {
+    console.error('Set opening balance error:', err);
+    return res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// POST /api/cash-entries/scan-receipt - OCR scan cash receipt or cash book page & store in 01_FiBu
+app.post('/api/cash-entries/scan-receipt', upload.single('file'), async (req: AuthenticatedRequest, res) => {
+  try {
+    if (!req.file) {
+      return res.status(400).json({ success: false, error: 'No file uploaded.' });
+    }
+    const clientId = String(req.body?.client_id || req.user?.id || '').trim();
+    if (!clientId) {
+      return res.status(400).json({ success: false, error: 'client_id is required.' });
+    }
+    if (!canAccessClient(req, clientId)) {
+      return res.status(403).json({ error: 'Zugriff verweigert (Access denied).' });
+    }
+
+    const { originalname, filename, path: tempFilePath, mimetype, size } = req.file;
+    const { storedPath, relativePath } = clientFolderService.storeDocumentFile(
+      clientId,
+      '01_FiBu',
+      tempFilePath,
+      originalname
+    );
+    const docId = uuidv4();
+    dbService.create({
+      id: docId,
+      client_id: clientId,
+      category: '01_FiBu',
+      sub_types: ['Kassebelege'],
+      paymentChannel: 'kasse',
+      uploadSlot: 'Kassebelege',
+      original_filename: originalname,
+      stored_filename: filename,
+      file_path: storedPath,
+      relative_path: relativePath,
+      file_checksum: validationService.calculateChecksum(storedPath),
+      mime_type: mimetype,
+      size_bytes: size,
+      uploaded_at: new Date().toISOString(),
+      status: 'APPROVED',
+      staff_notes: 'Kassenbeleg / Kassenbuch Scan',
+    });
+
+    const scanResult = await cashEntryService.scanCashPageOrReceipt(
+      storedPath,
+      mimetype || 'image/jpeg'
+    );
+
+    return res.status(201).json({
+      success: true,
+      documentId: docId,
+      filename: originalname,
+      rows: scanResult.rows,
+      rawText: scanResult.rawText,
+    });
+  } catch (err: any) {
+    console.error('Cash receipt scan error:', err);
+    return res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// --- COMPANY MASTER DATA (STAMMDATEN) ENDPOINTS ---
+const resolveMasterDataClientId = (req: AuthenticatedRequest, explicit?: unknown): string => {
+  const requested = String(explicit || '').trim();
+  if (req.user?.role === 'CLIENT') {
+    return req.user.id;
+  }
+  return requested || req.user?.id || '';
+};
+
+// GET /api/master-data - Fetch client's company master data & computed progress
+app.get('/api/master-data', async (req: AuthenticatedRequest, res) => {
+  try {
+    const clientId = resolveMasterDataClientId(req, req.query.client_id);
+    if (!clientId) {
+      return res.status(400).json({ error: 'client_id is required.' });
+    }
+    if (!canAccessClient(req, req.query.client_id ? String(req.query.client_id) : clientId)) {
+      return res.status(403).json({ error: 'Zugriff verweigert (Access denied).' });
+    }
+    const result = await companyMasterDataService.getMasterData(clientId);
+    return res.json({ success: true, ...result });
+  } catch (err: any) {
+    console.error('Get master data error:', err);
+    return res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// PUT & POST /api/master-data/draft - Save partial master data draft
+const handleSaveMasterDataDraft = async (req: AuthenticatedRequest, res: express.Response) => {
+  try {
+    const body = req.body || {};
+    const requestedClientId = body.client_id ? String(body.client_id).trim() : '';
+    const clientId = resolveMasterDataClientId(req, requestedClientId);
+    if (!clientId) {
+      return res.status(400).json({ error: 'client_id is required.' });
+    }
+    if (requestedClientId && !canAccessClient(req, requestedClientId)) {
+      return res.status(403).json({ error: 'Zugriff verweigert (Access denied).' });
+    }
+    const result = await companyMasterDataService.saveDraft(clientId, body);
+    return res.json({ success: true, message: 'Draft saved.', ...result });
+  } catch (err: any) {
+    console.error('Save master data draft error:', err);
+    return res.status(500).json({ success: false, error: err.message });
+  }
+};
+app.put('/api/master-data/draft', handleSaveMasterDataDraft);
+app.post('/api/master-data/draft', handleSaveMasterDataDraft);
+
+// POST /api/master-data/submit - Validate all required items & submit master data to FinTax
+app.post('/api/master-data/submit', async (req: AuthenticatedRequest, res) => {
+  try {
+    const body = req.body || {};
+    const requestedClientId = body.client_id ? String(body.client_id).trim() : '';
+    const clientId = resolveMasterDataClientId(req, requestedClientId);
+    if (!clientId) {
+      return res.status(400).json({ error: 'client_id is required.' });
+    }
+    if (requestedClientId && !canAccessClient(req, requestedClientId)) {
+      return res.status(403).json({ error: 'Zugriff verweigert (Access denied).' });
+    }
+
+    const result = await companyMasterDataService.submitMasterData(clientId, body);
+    if (!result.ok) {
+      return res.status(400).json({
+        success: false,
+        error: result.error,
+        missingRequiredKeys: result.missingRequiredKeys,
+        missingPreviousAdviserFields: result.missingPreviousAdviserFields,
+        masterData: result.masterData,
+        progress: result.progress,
+      });
+    }
+
+    // Store JSON snapshot in 00_Stammdaten folder for tax office / Agenda setup
+    try {
+      const { absoluteDir } = clientFolderService.resolveTargetFolder(clientId, '00_Stammdaten');
+      if (!fs.existsSync(absoluteDir)) {
+        fs.mkdirSync(absoluteDir, { recursive: true });
+      }
+      const snapshotPath = path.join(absoluteDir, 'company_master_data.json');
+      fs.writeFileSync(snapshotPath, JSON.stringify(result.masterData, null, 2), 'utf-8');
+    } catch (snapErr) {
+      console.warn('[MasterData] Snapshot write warning:', snapErr);
+    }
+
+    return res.json({
+      success: true,
+      message: 'Company details submitted successfully.',
+      masterData: result.masterData,
+      progress: result.progress,
+    });
+  } catch (err: any) {
+    console.error('Submit master data error:', err);
+    return res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// POST /api/master-data/upload-item - Upload image/PDF for a checklist item & extract OCR fields
+app.post('/api/master-data/upload-item', upload.single('file'), async (req: AuthenticatedRequest, res) => {
+  try {
+    if (!req.file) {
+      return res.status(400).json({ success: false, error: 'No file uploaded.' });
+    }
+    const { originalname, filename, path: tempFilePath, mimetype, size } = req.file;
+    const requestedClientId = String(req.body?.client_id || '').trim();
+    const clientId = resolveMasterDataClientId(req, requestedClientId);
+    const itemKey = String(req.body?.item_key || '').trim();
+    const notes = String(req.body?.notes || '').trim();
+
+    if (!clientId || !itemKey) {
+      return res.status(400).json({ success: false, error: 'client_id and item_key are required.' });
+    }
+    if (requestedClientId && !canAccessClient(req, requestedClientId)) {
+      return res.status(403).json({ success: false, error: 'Zugriff verweigert (Access denied).' });
+    }
+
+    const checksum = validationService.calculateChecksum(tempFilePath);
+    let clientName = clientId;
+    try {
+      const uRes = await pool
+        .query('SELECT name, client_number FROM users WHERE id = $1 LIMIT 1', [clientId])
+        .catch(() => null);
+      if (uRes && uRes.rows.length > 0 && uRes.rows[0].name) {
+        clientName = clientFolderService.registerClientName(clientId, uRes.rows[0].name, uRes.rows[0].client_number);
+      }
+    } catch {
+      // fallback to clientId
+    }
+
+    const { storedPath, relativePath } = clientFolderService.storeDocumentFile(
+      clientId,
+      '00_Stammdaten',
+      tempFilePath,
+      originalname
+    );
+
+    const docId = uuidv4();
+    const newDoc: DocumentRecord = {
+      id: docId,
+      client_id: clientId,
+      category: '00_Stammdaten',
+      sub_types: [itemKey],
+      original_filename: originalname,
+      stored_filename: filename,
+      file_path: storedPath,
+      relative_path: relativePath,
+      file_checksum: checksum,
+      mime_type: mimetype,
+      size_bytes: size,
+      uploaded_at: new Date().toISOString(),
+      status: 'APPROVED',
+      staff_notes: notes || `Stammdaten (${itemKey})`,
+    };
+    dbService.create(newDoc);
+
+    try {
+      googleDriveService.syncDocument(storedPath, originalname, '00_Stammdaten', clientName, undefined, [itemKey]);
+    } catch (gErr) {
+      console.warn('[MasterData Upload] Google Drive sync warning:', gErr);
+    }
+
+    let extractedValues: Record<string, string> = {};
+    try {
+      extractedValues = await companyMasterDataService.extractFieldsForMasterItem(
+        itemKey,
+        storedPath,
+        mimetype || 'application/octet-stream'
+      );
+    } catch (ocrErr) {
+      console.warn('[MasterData Upload] OCR warning:', ocrErr);
+    }
+
+    const saved = await companyMasterDataService.saveUploadedItem(clientId, itemKey, {
+      documentId: docId,
+      filename: originalname,
+      extractedValues,
+    });
+
+    return res.status(201).json({
+      success: true,
+      document: newDoc,
+      extracted: extractedValues,
+      masterData: saved.masterData,
+      progress: saved.progress,
+    });
+  } catch (err: any) {
+    console.error('Upload master data item error:', err);
+    return res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// DELETE /api/master-data/item/:itemKey - Reset/remove a checklist item
+app.delete('/api/master-data/item/:itemKey', async (req: AuthenticatedRequest, res) => {
+  try {
+    const itemKey = String(req.params.itemKey || '').trim();
+    const requestedClientId = req.query.client_id ? String(req.query.client_id).trim() : '';
+    const clientId = resolveMasterDataClientId(req, requestedClientId);
+    if (!clientId || !itemKey) {
+      return res.status(400).json({ success: false, error: 'client_id and itemKey are required.' });
+    }
+    if (requestedClientId && !canAccessClient(req, requestedClientId)) {
+      return res.status(403).json({ success: false, error: 'Zugriff verweigert (Access denied).' });
+    }
+    const result = await companyMasterDataService.removeItem(clientId, itemKey);
+    return res.json({ success: true, ...result });
+  } catch (err: any) {
+    console.error('Delete master data item error:', err);
+    return res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// POST /api/master-data/sign-poa - Save digital Power of Attorney signature
+app.post('/api/master-data/sign-poa', async (req: AuthenticatedRequest, res) => {
+  try {
+    const body = req.body || {};
+    const requestedClientId = body.client_id ? String(body.client_id).trim() : '';
+    const clientId = resolveMasterDataClientId(req, requestedClientId);
+    const signatureData = String(body.signature_data || '').trim();
+    const signerName = body.signer_name ? String(body.signer_name).trim() : undefined;
+
+    if (!clientId) {
+      return res.status(400).json({ success: false, error: 'client_id is required.' });
+    }
+    if (requestedClientId && !canAccessClient(req, requestedClientId)) {
+      return res.status(403).json({ error: 'Zugriff verweigert (Access denied).' });
+    }
+    if (!signatureData) {
+      return res.status(400).json({ success: false, error: 'signature_data is required.' });
+    }
+
+    const result = await companyMasterDataService.saveSignature(clientId, signatureData, signerName);
+    return res.json({ success: true, ...result });
+  } catch (err: any) {
+    console.error('Sign POA error:', err);
+    return res.status(500).json({ success: false, error: err.message });
   }
 });
 
@@ -3359,6 +3834,222 @@ app.get('/api/tasks', async (req, res) => {
 });
 
 // --- PAYROLL & LOHNABRECHNUNG (PDF PAGE 9) ---
+// GET /api/payroll/overview - Combined payroll dashboard data (employees, company info, action needed)
+app.get('/api/payroll/overview', async (req: AuthenticatedRequest, res) => {
+  try {
+    const clientId = String(req.query.client_id || req.user?.id || '').trim();
+    if (!clientId) {
+      return res.status(400).json({ error: 'client_id is required.' });
+    }
+    if (!canAccessClient(req, clientId)) {
+      return res.status(403).json({ error: 'Zugriff verweigert (Access denied).' });
+    }
+    const overview = await payrollService.getOverview(clientId);
+    return res.json({ success: true, ...overview });
+  } catch (err: any) {
+    console.error('Payroll overview error:', err);
+    return res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// POST /api/payroll/employees/draft - Save or update employee draft at any wizard step
+const handleSaveEmployeeDraft = async (req: AuthenticatedRequest, res: express.Response) => {
+  try {
+    const body = req.body || {};
+    const clientId = String(body.client_id || req.user?.id || '').trim();
+    if (!clientId) {
+      return res.status(400).json({ error: 'client_id is required.' });
+    }
+    if (!canAccessClient(req, clientId)) {
+      return res.status(403).json({ error: 'Zugriff verweigert (Access denied).' });
+    }
+    const employee = await payrollService.saveEmployeeDraft({
+      ...body,
+      id: req.params.id || body.id,
+      client_id: clientId,
+    });
+    return res.json({ success: true, employee });
+  } catch (err: any) {
+    console.error('Save employee draft error:', err);
+    return res.status(500).json({ success: false, error: err.message });
+  }
+};
+app.post('/api/payroll/employees/draft', handleSaveEmployeeDraft);
+app.put('/api/payroll/employees/:id/draft', handleSaveEmployeeDraft);
+
+// POST /api/payroll/employees/sofortmeldung - Immediate notification (§ 28a Abs. 4 SGB IV)
+app.post('/api/payroll/employees/sofortmeldung', async (req: AuthenticatedRequest, res) => {
+  try {
+    const body = req.body || {};
+    const clientId = String(body.client_id || req.user?.id || '').trim();
+    const firstName = String(body.first_name || '').trim();
+    const lastName = String(body.last_name || '').trim();
+    const startDate = String(body.start_date || '').trim();
+    if (!clientId || !firstName || !lastName || !startDate) {
+      return res.status(400).json({
+        success: false,
+        error: 'client_id, first_name, last_name and start_date are required.',
+      });
+    }
+    if (!canAccessClient(req, clientId)) {
+      return res.status(403).json({ error: 'Zugriff verweigert (Access denied).' });
+    }
+    const result = await payrollService.createImmediateNotification({
+      ...body,
+      client_id: clientId,
+      first_name: firstName,
+      last_name: lastName,
+      start_date: startDate,
+    });
+    return res.status(201).json({ success: true, ...result });
+  } catch (err: any) {
+    console.error('Sofortmeldung error:', err);
+    return res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// POST /api/payroll/employees/scan-docs - Upload & OCR extract new employee documents
+app.post('/api/payroll/employees/scan-docs', upload.array('files', 8), async (req: AuthenticatedRequest, res) => {
+  try {
+    const files = (req.files as Express.Multer.File[]) || [];
+    const clientId = String(req.body?.client_id || req.user?.id || '').trim();
+    if (!clientId || files.length === 0) {
+      return res.status(400).json({ success: false, error: 'client_id and files are required.' });
+    }
+    if (!canAccessClient(req, clientId)) {
+      return res.status(403).json({ error: 'Zugriff verweigert (Access denied).' });
+    }
+
+    let docTypes: string[] = [];
+    try {
+      docTypes = req.body?.doc_types ? JSON.parse(String(req.body.doc_types)) : [];
+    } catch {
+      docTypes = [];
+    }
+
+    const mappedFiles: Array<{ docType: string; filePath: string; mimeType: string }> = [];
+    for (let i = 0; i < files.length; i++) {
+      const f = files[i];
+      const docType = docTypes[i] || 'document';
+      const { storedPath, relativePath } = clientFolderService.storeDocumentFile(
+        clientId,
+        '02_LoBu',
+        f.path,
+        f.originalname
+      );
+      const docId = uuidv4();
+      dbService.create({
+        id: docId,
+        client_id: clientId,
+        category: '02_LoBu',
+        sub_types: [docType],
+        original_filename: f.originalname,
+        stored_filename: f.filename,
+        file_path: storedPath,
+        relative_path: relativePath,
+        file_checksum: validationService.calculateChecksum(storedPath),
+        mime_type: f.mimetype,
+        size_bytes: f.size,
+        uploaded_at: new Date().toISOString(),
+        status: 'APPROVED',
+        staff_notes: `Employee Onboarding (${docType})`,
+      });
+      mappedFiles.push({ docType, filePath: storedPath, mimeType: f.mimetype || 'image/jpeg' });
+    }
+
+    const extracted = await payrollService.extractEmployeeFieldsFromDocs(mappedFiles);
+    return res.json({ success: true, ...extracted });
+  } catch (err: any) {
+    console.error('Scan employee docs error:', err);
+    return res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// GET /api/payroll/timesheets - List submitted timesheets
+app.get('/api/payroll/timesheets', async (req: AuthenticatedRequest, res) => {
+  try {
+    const clientId = String(req.query.client_id || req.user?.id || '').trim();
+    if (!clientId) return res.status(400).json({ error: 'client_id is required.' });
+    if (!canAccessClient(req, clientId)) {
+      return res.status(403).json({ error: 'Zugriff verweigert (Access denied).' });
+    }
+    const list = await payrollService.listTimesheets(clientId);
+    return res.json({ success: true, timesheets: list });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// POST /api/payroll/timesheets - Submit monthly hours or upload timesheet file
+app.post('/api/payroll/timesheets', upload.single('file'), async (req: AuthenticatedRequest, res) => {
+  try {
+    const body = req.body || {};
+    const clientId = String(body.client_id || req.user?.id || '').trim();
+    const period = String(body.period || '').trim();
+    const mode = body.mode === 'file' ? 'file' : 'hours';
+
+    if (!clientId || !period) {
+      return res.status(400).json({ success: false, error: 'client_id and period are required.' });
+    }
+    if (!canAccessClient(req, clientId)) {
+      return res.status(403).json({ error: 'Zugriff verweigert (Access denied).' });
+    }
+
+    let documentId: string | null = null;
+    let filename: string | null = null;
+
+    if (req.file) {
+      const { storedPath, relativePath } = clientFolderService.storeDocumentFile(
+        clientId,
+        '02_LoBu',
+        req.file.path,
+        req.file.originalname
+      );
+      documentId = uuidv4();
+      filename = req.file.originalname;
+      dbService.create({
+        id: documentId,
+        client_id: clientId,
+        category: '02_LoBu',
+        sub_types: ['Timesheet'],
+        original_filename: req.file.originalname,
+        stored_filename: req.file.filename,
+        file_path: storedPath,
+        relative_path: relativePath,
+        file_checksum: validationService.calculateChecksum(storedPath),
+        mime_type: req.file.mimetype,
+        size_bytes: req.file.size,
+        uploaded_at: new Date().toISOString(),
+        status: 'APPROVED',
+        staff_notes: `Stundenzettel ${period}`,
+      });
+    }
+
+    let hoursJson: Record<string, string> = {};
+    if (body.hours_json) {
+      try {
+        hoursJson = typeof body.hours_json === 'string' ? JSON.parse(body.hours_json) : body.hours_json;
+      } catch {
+        hoursJson = {};
+      }
+    }
+
+    const timesheet = await payrollService.submitTimesheet({
+      client_id: clientId,
+      period,
+      mode,
+      hours_json: hoursJson,
+      document_id: documentId,
+      filename,
+    });
+
+    return res.status(201).json({ success: true, timesheet });
+  } catch (err: any) {
+    console.error('Submit timesheet error:', err);
+    return res.status(500).json({ success: false, error: err.message });
+  }
+});
+
 // POST /api/payroll/employees - Create a new employee in PostgreSQL
 app.post('/api/payroll/employees', async (req, res) => {
   try {
@@ -3700,6 +4391,7 @@ app.listen(PORT, async () => {
   await adminService.initTables();
   await bankAccountService.initTables();
   await cashEntryService.initTables();
+  await companyMasterDataService.initTables();
   try {
     const allDocsOnStartup = dbService.getAll();
     const clientIds = Array.from(new Set(allDocsOnStartup.map((d) => d.client_id).filter(Boolean))) as string[];
