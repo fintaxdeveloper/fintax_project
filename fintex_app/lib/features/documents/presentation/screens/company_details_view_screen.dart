@@ -62,7 +62,7 @@ class _CompanyDetailsViewScreenState extends State<CompanyDetailsViewScreen> {
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) {  
     return ValueListenableBuilder<String>(
       valueListenable: AppTranslations.languageNotifier,
       builder: (context, lang, _) {

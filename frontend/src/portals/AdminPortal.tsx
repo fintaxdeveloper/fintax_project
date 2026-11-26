@@ -3,6 +3,7 @@ import { useAuth } from '../context/AuthContext';
 import { useSnackbar } from '../context/SnackbarContext';
 import type { Language } from '../translations';
 import { FileExplorer } from '../components/FileExplorer';
+import { AdminClientWorkspace } from '../components/AdminClientWorkspace';
 import { openAuthenticatedFileInNewTab, downloadAuthenticatedFile, fetchAuthenticatedBlobUrl } from '../utils/authFile';
 import {
   ShieldCheck,
@@ -743,6 +744,18 @@ export const AdminPortal: React.FC<{
           </div>
         </div>
 
+        {/* 3-Option Client Workspace (Financial Accounting, Payroll, Master Records) */}
+        <AdminClientWorkspace
+          apiBase={API_BASE}
+          lang={lang}
+          client={selectedClientForDocs}
+          clientDocs={currentClientDocs}
+          token={token}
+          onPreviewDoc={(doc) => setPreviewDoc(doc)}
+          onError={(msg) => error(msg)}
+          onSuccess={(msg) => success(msg)}
+          renderAllDocsSection={() => (
+            <>
         {/* Filter Toolbar Card */}
         <div style={{
           background: '#ffffff',
@@ -1195,6 +1208,9 @@ export const AdminPortal: React.FC<{
             </div>
           )}
         </div>
+            </>
+          )}
+        />
 
         {/* Inline Document Preview Modal */}
         {previewDoc && (

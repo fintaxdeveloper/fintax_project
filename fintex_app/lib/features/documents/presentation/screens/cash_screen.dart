@@ -1048,6 +1048,11 @@ class _CashLedgerTable extends StatelessWidget {
     required this.onDelete,
   });
 
+  String _formatAmount(double value) {
+    final fixed = value.toStringAsFixed(2);
+    return isDe ? fixed.replaceAll('.', ',') : fixed;
+  }
+
   @override
   Widget build(BuildContext context) {
     final sorted = List.of(entries)..sort((a, b) => a.createdAt.compareTo(b.createdAt));
@@ -1056,55 +1061,66 @@ class _CashLedgerTable extends StatelessWidget {
     double totalIncome = 0;
     double totalExpense = 0;
     final shortMonth = monthLabel.length >= 3 ? monthLabel.substring(0, 3) : monthLabel;
+    final pageNum = sorted.isNotEmpty
+        ? sorted.first.createdAt.month.toString().padLeft(2, '0')
+        : '01';
+    final openingDateStr = sorted.isNotEmpty
+        ? '01.${sorted.first.createdAt.month.toString().padLeft(2, '0')}.'
+        : (isDe ? '01. $shortMonth' : '01 $shortMonth');
 
     final rows = <Widget>[];
 
     // Opening balance row
     rows.add(
       Container(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-        decoration: const BoxDecoration(
-          border: Border(bottom: BorderSide(color: AppColors.borderLight)),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+        decoration: BoxDecoration(
+          color: AppColors.primary.withValues(alpha: 0.05),
+          border: const Border(bottom: BorderSide(color: AppColors.borderLight)),
         ),
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.center,
           children: [
-            Expanded(
-              flex: 2,
+            SizedBox(
+              width: 56,
               child: Text(
-                isDe ? '01. $shortMonth' : '01 $shortMonth',
-                style: const TextStyle(color: AppColors.textSecondary, fontSize: 11, fontWeight: FontWeight.w700),
+                openingDateStr,
+                style: const TextStyle(
+                  color: AppColors.textSecondary,
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w700,
+                ),
               ),
             ),
             Expanded(
-              flex: 4,
+              flex: 5,
               child: Text(
                 isDe ? 'Anfangsbestand' : 'Opening balance',
-                style: const TextStyle(color: AppColors.textPrimary, fontSize: 11.5, fontWeight: FontWeight.w800),
+                style: const TextStyle(
+                  color: AppColors.textPrimary,
+                  fontSize: 12,
+                  fontWeight: FontWeight.w800,
+                ),
               ),
             ),
             const Expanded(
               flex: 2,
-              child: Text(
-                '-',
-                textAlign: TextAlign.right,
-                style: TextStyle(color: AppColors.textSecondary, fontSize: 11),
-              ),
+              child: SizedBox.shrink(),
             ),
             const Expanded(
               flex: 2,
-              child: Text(
-                '-',
-                textAlign: TextAlign.right,
-                style: TextStyle(color: AppColors.textSecondary, fontSize: 11),
-              ),
+              child: SizedBox.shrink(),
             ),
             Expanded(
               flex: 2,
               child: Text(
-                '${runningBalance.toStringAsFixed(2)} €',
+                _formatAmount(runningBalance),
                 textAlign: TextAlign.right,
-                style: const TextStyle(color: AppColors.textPrimary, fontSize: 11.5, fontWeight: FontWeight.w900),
+                style: const TextStyle(
+                  color: AppColors.textPrimary,
+                  fontSize: 12,
+                  fontWeight: FontWeight.w900,
+                ),
               ),
             ),
           ],
@@ -1122,115 +1138,173 @@ class _CashLedgerTable extends StatelessWidget {
         runningBalance -= e.amount;
       }
 
-      final dateStr = '${e.createdAt.day.toString().padLeft(2, '0')}.${e.createdAt.month.toString().padLeft(2, '0')}.';
+      final dateStr =
+          '${e.createdAt.day.toString().padLeft(2, '0')}.${e.createdAt.month.toString().padLeft(2, '0')}.';
+      final voucher = 'K-${101 + i}';
       final skrTag = e.skr03Account != null && e.skr03Account!.isNotEmpty
           ? 'SKR03 ${e.skr03Account}${e.buCode != null && e.buCode!.isNotEmpty ? ' • BU ${e.buCode}' : ''}'
           : '';
+      final isNegativeBalance = runningBalance < -0.005;
 
       rows.add(
         Container(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
           decoration: BoxDecoration(
-            color: i.isEven ? Colors.transparent : AppColors.background.withOpacity(0.5),
+            color: i.isEven ? AppColors.surface : AppColors.background.withValues(alpha: 0.45),
             border: const Border(bottom: BorderSide(color: AppColors.borderLight)),
           ),
           child: Row(
-            crossAxisAlignment: CrossAxisAlignment.center,
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Expanded(
-                flex: 2,
+              SizedBox(
+                width: 56,
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisAlignment: MainAxisAlignment.center,
                   children: [
                     Text(
                       dateStr,
-                      style: const TextStyle(color: AppColors.textPrimary, fontSize: 11, fontWeight: FontWeight.w700),
+                      style: const TextStyle(
+                        color: AppColors.textPrimary,
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w700,
+                      ),
                     ),
+                    const SizedBox(height: 2),
                     Text(
-                      'K-${101 + i}',
-                      style: const TextStyle(color: AppColors.textSecondary, fontSize: 9.5, fontWeight: FontWeight.w600),
+                      voucher,
+                      style: const TextStyle(
+                        color: AppColors.textSecondary,
+                        fontSize: 10,
+                        fontWeight: FontWeight.w600,
+                      ),
                     ),
                   ],
                 ),
               ),
               Expanded(
-                flex: 4,
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: Column(
+                flex: 5,
+                child: Padding(
+                  padding: const EdgeInsets.only(right: 6),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
                         crossAxisAlignment: CrossAxisAlignment.start,
-                        mainAxisAlignment: MainAxisAlignment.center,
                         children: [
-                          Text(
-                            e.title,
-                            style: const TextStyle(color: AppColors.textPrimary, fontSize: 11.5, fontWeight: FontWeight.w700),
-                          ),
-                          if (e.category != null && e.category!.isNotEmpty)
-                            Text(
-                              e.category!,
-                              style: const TextStyle(color: AppColors.textSecondary, fontSize: 10),
-                            ),
-                          if (skrTag.isNotEmpty)
-                            Text(
-                              skrTag,
-                              style: TextStyle(
-                                color: e.needsReview ? AppColors.warning : AppColors.primary,
-                                fontSize: 9.5,
-                                fontWeight: FontWeight.w700,
-                              ),
-                            ),
-                          if (e.receiptFilename != null && e.receiptFilename!.isNotEmpty)
-                            Text(
-                              '📎 ${e.receiptFilename!}',
-                              maxLines: 1,
+                          Expanded(
+                            child: Text(
+                              e.title,
+                              maxLines: 2,
                               overflow: TextOverflow.ellipsis,
                               style: const TextStyle(
-                                color: AppColors.emeraldIcon,
-                                fontSize: 9.5,
+                                color: AppColors.textPrimary,
+                                fontSize: 12,
                                 fontWeight: FontWeight.w700,
+                                height: 1.25,
                               ),
                             ),
+                          ),
+                          const SizedBox(width: 4),
+                          GestureDetector(
+                            onTap: () => onDelete(e),
+                            child: Padding(
+                              padding: const EdgeInsets.only(top: 1),
+                              child: Icon(
+                                Icons.delete_outline_rounded,
+                                color: AppColors.error.withValues(alpha: 0.7),
+                                size: 14,
+                              ),
+                            ),
+                          ),
                         ],
                       ),
-                    ),
-                    GestureDetector(
-                      onTap: () => onDelete(e),
-                      child: Container(
-                        padding: const EdgeInsets.all(4),
-                        decoration: BoxDecoration(
-                          color: const Color(0xFFEF4444).withOpacity(0.1),
-                          borderRadius: BorderRadius.circular(6),
+                      if ((e.category != null && e.category!.isNotEmpty) ||
+                          skrTag.isNotEmpty ||
+                          (e.receiptFilename != null && e.receiptFilename!.isNotEmpty)) ...[
+                        const SizedBox(height: 4),
+                        Wrap(
+                          spacing: 6,
+                          runSpacing: 3,
+                          children: [
+                            if (e.category != null && e.category!.isNotEmpty)
+                              Text(
+                                e.category!,
+                                style: const TextStyle(
+                                  color: AppColors.textSecondary,
+                                  fontSize: 10,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            if (skrTag.isNotEmpty)
+                              Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                                decoration: BoxDecoration(
+                                  color: e.needsReview
+                                      ? AppColors.warningLight
+                                      : AppColors.primary.withValues(alpha: 0.08),
+                                  borderRadius: BorderRadius.circular(4),
+                                ),
+                                child: Text(
+                                  skrTag,
+                                  style: TextStyle(
+                                    color: e.needsReview ? AppColors.warning : AppColors.primary,
+                                    fontSize: 9.5,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                              ),
+                            if (e.receiptFilename != null && e.receiptFilename!.isNotEmpty)
+                              Text(
+                                '📎 ${e.receiptFilename!}',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  color: AppColors.emeraldIcon,
+                                  fontSize: 9.5,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                          ],
                         ),
-                        child: const Icon(Icons.delete_outline_rounded, color: Color(0xFFEF4444), size: 14),
-                      ),
-                    ),
-                  ],
+                      ],
+                    ],
+                  ),
                 ),
               ),
               Expanded(
                 flex: 2,
                 child: Text(
-                  e.isIncome ? '${e.amount.toStringAsFixed(2)} €' : '',
+                  e.isIncome ? _formatAmount(e.amount) : '',
                   textAlign: TextAlign.right,
-                  style: const TextStyle(color: Color(0xFF10B981), fontSize: 11.5, fontWeight: FontWeight.w800),
+                  style: const TextStyle(
+                    color: Color(0xFF059669),
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w800,
+                  ),
                 ),
               ),
               Expanded(
                 flex: 2,
                 child: Text(
-                  !e.isIncome ? '${e.amount.toStringAsFixed(2)} €' : '',
+                  !e.isIncome ? _formatAmount(e.amount) : '',
                   textAlign: TextAlign.right,
-                  style: const TextStyle(color: Color(0xFFEF4444), fontSize: 11.5, fontWeight: FontWeight.w800),
+                  style: const TextStyle(
+                    color: Color(0xFFDC2626),
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w800,
+                  ),
                 ),
               ),
               Expanded(
                 flex: 2,
                 child: Text(
-                  '${runningBalance.toStringAsFixed(2)} €',
+                  _formatAmount(runningBalance),
                   textAlign: TextAlign.right,
-                  style: const TextStyle(color: AppColors.textPrimary, fontSize: 11.5, fontWeight: FontWeight.w800),
+                  style: TextStyle(
+                    color: isNegativeBalance ? AppColors.error : AppColors.textPrimary,
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w800,
+                  ),
                 ),
               ),
             ],
@@ -1239,77 +1313,102 @@ class _CashLedgerTable extends StatelessWidget {
       );
     }
 
-    // Totals row
+    final isClosingNegative = runningBalance < -0.005;
+
+    // Totals row (Summen)
     rows.add(
       Container(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
         decoration: BoxDecoration(
           color: AppColors.background,
-          border: const Border(bottom: BorderSide(color: AppColors.border)),
+          border: const Border(
+            top: BorderSide(color: AppColors.border),
+            bottom: BorderSide(color: AppColors.borderLight),
+          ),
         ),
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.center,
           children: [
+            const SizedBox(width: 56),
             Expanded(
-              flex: 6,
+              flex: 5,
               child: Text(
                 isDe ? 'Summen' : 'Totals',
-                style: const TextStyle(color: AppColors.textPrimary, fontSize: 12, fontWeight: FontWeight.w900),
+                style: const TextStyle(
+                  color: AppColors.textPrimary,
+                  fontSize: 12,
+                  fontWeight: FontWeight.w900,
+                ),
               ),
             ),
             Expanded(
               flex: 2,
               child: Text(
-                '${totalIncome.toStringAsFixed(2)} €',
+                _formatAmount(totalIncome),
                 textAlign: TextAlign.right,
-                style: const TextStyle(color: Color(0xFF10B981), fontSize: 12, fontWeight: FontWeight.w900),
+                style: const TextStyle(
+                  color: Color(0xFF059669),
+                  fontSize: 12,
+                  fontWeight: FontWeight.w900,
+                ),
               ),
             ),
             Expanded(
               flex: 2,
               child: Text(
-                '${totalExpense.toStringAsFixed(2)} €',
+                _formatAmount(totalExpense),
                 textAlign: TextAlign.right,
-                style: const TextStyle(color: Color(0xFFEF4444), fontSize: 12, fontWeight: FontWeight.w900),
+                style: const TextStyle(
+                  color: Color(0xFFDC2626),
+                  fontSize: 12,
+                  fontWeight: FontWeight.w900,
+                ),
               ),
             ),
             const Expanded(
               flex: 2,
-              child: Text(
-                '-',
-                textAlign: TextAlign.right,
-                style: TextStyle(color: AppColors.textSecondary, fontSize: 12),
-              ),
+              child: SizedBox.shrink(),
             ),
           ],
         ),
       ),
     );
 
-    // Closing balance row
+    // Closing balance row (Endbestand)
     rows.add(
       Container(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-        decoration: const BoxDecoration(
-          color: AppColors.surface,
-          borderRadius: BorderRadius.vertical(bottom: Radius.circular(14)),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+        decoration: BoxDecoration(
+          color: isClosingNegative
+              ? AppColors.redBox.withValues(alpha: 0.5)
+              : AppColors.primary.withValues(alpha: 0.06),
+          border: const Border(bottom: BorderSide(color: AppColors.border)),
         ),
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.center,
           children: [
+            const SizedBox(width: 56),
             Expanded(
-              flex: 8,
+              flex: 7,
               child: Text(
                 isDe ? 'Endbestand' : 'Closing Balance',
-                style: const TextStyle(color: AppColors.textPrimary, fontSize: 12, fontWeight: FontWeight.w900),
+                style: const TextStyle(
+                  color: AppColors.textPrimary,
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w900,
+                ),
               ),
             ),
             Expanded(
               flex: 4,
               child: Text(
-                '${runningBalance.toStringAsFixed(2)} €',
+                '${_formatAmount(runningBalance)} €',
                 textAlign: TextAlign.right,
-                style: const TextStyle(color: AppColors.primary, fontSize: 12.5, fontWeight: FontWeight.w900),
+                style: TextStyle(
+                  color: isClosingNegative ? AppColors.error : AppColors.primary,
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.w900,
+                ),
               ),
             ),
           ],
@@ -1320,50 +1419,197 @@ class _CashLedgerTable extends StatelessWidget {
     return Container(
       decoration: BoxDecoration(
         color: AppColors.surface,
-        borderRadius: BorderRadius.circular(14),
+        borderRadius: BorderRadius.circular(16),
         border: Border.all(color: AppColors.border),
         boxShadow: const [
-          BoxShadow(color: Color(0x060A4B4E), blurRadius: 6, offset: Offset(0, 2)),
+          BoxShadow(color: Color(0x0A0A4B4E), blurRadius: 12, offset: Offset(0, 4)),
         ],
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          // Table header row
+          // Top Kassenbuch document header
           Container(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-            decoration: BoxDecoration(
-              color: AppColors.background,
-              borderRadius: const BorderRadius.vertical(top: Radius.circular(14)),
-              border: Border.all(color: AppColors.border),
+            padding: const EdgeInsets.fromLTRB(14, 14, 14, 12),
+            decoration: const BoxDecoration(
+              color: AppColors.surface,
+              borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
+              border: Border(bottom: BorderSide(color: AppColors.borderLight)),
             ),
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.center,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Expanded(
-                  flex: 2,
-                  child: Text(isDe ? 'Datum / Beleg' : 'Date / Voucher', style: const TextStyle(color: AppColors.textSecondary, fontSize: 10.5, fontWeight: FontWeight.w800)),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  crossAxisAlignment: CrossAxisAlignment.center,
+                  children: [
+                    Text(
+                      isDe ? 'Kassenbuch' : 'Cash Book',
+                      style: const TextStyle(
+                        color: AppColors.textPrimary,
+                        fontSize: 17,
+                        fontWeight: FontWeight.w900,
+                        letterSpacing: -0.3,
+                      ),
+                    ),
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                      decoration: BoxDecoration(
+                        color: AppColors.background,
+                        borderRadius: BorderRadius.circular(6),
+                        border: Border.all(color: AppColors.borderLight),
+                      ),
+                      child: Text(
+                        isDe ? 'Blatt-Nr. $pageNum' : 'Sheet #$pageNum',
+                        style: const TextStyle(
+                          color: AppColors.textSecondary,
+                          fontSize: 11,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
-                Expanded(
-                  flex: 4,
-                  child: Text(isDe ? 'Buchungstext' : 'Description', style: const TextStyle(color: AppColors.textSecondary, fontSize: 10.5, fontWeight: FontWeight.w800)),
-                ),
-                Expanded(
-                  flex: 2,
-                  child: Text(isDe ? 'Einnahme €' : 'Receipts €', textAlign: TextAlign.right, style: const TextStyle(color: AppColors.textSecondary, fontSize: 10.5, fontWeight: FontWeight.w800)),
-                ),
-                Expanded(
-                  flex: 2,
-                  child: Text(isDe ? 'Ausgabe €' : 'Payments €', textAlign: TextAlign.right, style: const TextStyle(color: AppColors.textSecondary, fontSize: 10.5, fontWeight: FontWeight.w800)),
-                ),
-                Expanded(
-                  flex: 2,
-                  child: Text(isDe ? 'Bestand €' : 'Balance €', textAlign: TextAlign.right, style: const TextStyle(color: AppColors.textSecondary, fontSize: 10.5, fontWeight: FontWeight.w800)),
+                const SizedBox(height: 3),
+                Text(
+                  isDe
+                      ? 'Hauptkasse • Monat: $monthLabel $year'
+                      : 'Main Cash • Month: $monthLabel $year',
+                  style: const TextStyle(
+                    color: AppColors.textSecondary,
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w600,
+                  ),
                 ),
               ],
             ),
           ),
+
+          // Table 5-column header
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+            decoration: const BoxDecoration(
+              color: AppColors.background,
+              border: Border(bottom: BorderSide(color: AppColors.border)),
+            ),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: [
+                SizedBox(
+                  width: 56,
+                  child: Text(
+                    isDe ? 'Datum\nBeleg' : 'Date\nVoucher',
+                    style: const TextStyle(
+                      color: AppColors.textSecondary,
+                      fontSize: 10.5,
+                      fontWeight: FontWeight.w800,
+                      height: 1.25,
+                    ),
+                  ),
+                ),
+                Expanded(
+                  flex: 5,
+                  child: Text(
+                    isDe ? 'Buchungstext' : 'Description',
+                    style: const TextStyle(
+                      color: AppColors.textSecondary,
+                      fontSize: 10.5,
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                ),
+                Expanded(
+                  flex: 2,
+                  child: Text(
+                    isDe ? 'Einnahme\n€' : 'Receipts\n€',
+                    textAlign: TextAlign.right,
+                    style: const TextStyle(
+                      color: AppColors.textSecondary,
+                      fontSize: 10.5,
+                      fontWeight: FontWeight.w800,
+                      height: 1.25,
+                    ),
+                  ),
+                ),
+                Expanded(
+                  flex: 2,
+                  child: Text(
+                    isDe ? 'Ausgabe\n€' : 'Payments\n€',
+                    textAlign: TextAlign.right,
+                    style: const TextStyle(
+                      color: AppColors.textSecondary,
+                      fontSize: 10.5,
+                      fontWeight: FontWeight.w800,
+                      height: 1.25,
+                    ),
+                  ),
+                ),
+                Expanded(
+                  flex: 2,
+                  child: Text(
+                    isDe ? 'Bestand\n€' : 'Balance\n€',
+                    textAlign: TextAlign.right,
+                    style: const TextStyle(
+                      color: AppColors.textSecondary,
+                      fontSize: 10.5,
+                      fontWeight: FontWeight.w800,
+                      height: 1.25,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+
           ...rows,
+
+          // Signature footer (Kassenführer / Geprüft)
+          Container(
+            padding: const EdgeInsets.fromLTRB(14, 18, 14, 14),
+            decoration: const BoxDecoration(
+              color: AppColors.surface,
+              borderRadius: BorderRadius.vertical(bottom: Radius.circular(16)),
+            ),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Container(height: 1, color: AppColors.border),
+                      const SizedBox(height: 6),
+                      Text(
+                        isDe ? 'Kassenführer (Unterschrift)' : 'Cashier (Signature)',
+                        style: const TextStyle(
+                          color: AppColors.textSecondary,
+                          fontSize: 10,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 16),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Container(height: 1, color: AppColors.border),
+                      const SizedBox(height: 6),
+                      Text(
+                        isDe ? 'Geprüft (Geschäftsführung)' : 'Approved (Management)',
+                        style: const TextStyle(
+                          color: AppColors.textSecondary,
+                          fontSize: 10,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
         ],
       ),
     );
