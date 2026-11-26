@@ -176,6 +176,8 @@ class _BankScreenState extends State<BankScreen> {
     final mm = (widget.month + 1).toString().padLeft(2, '0');
     final prefix = '${widget.year}-$mm';
     final dotSuffix = '.$mm.${widget.year}';
+    final mmYyyyPrefix = '$mm${widget.year}_';
+    final bank1200Prefix = '1200-bank-$mm';
     setState(() {
       _docs = all.where((d) {
         if (d.category != FolderConfig.financialAccounting.categoryKey) {
@@ -184,6 +186,8 @@ class _BankScreenState extends State<BankScreen> {
         final name = d.originalFilename.toLowerCase();
         final date = d.date.toLowerCase();
         return name.startsWith(prefix) ||
+            name.startsWith(mmYyyyPrefix) ||
+            name.startsWith(bank1200Prefix) ||
             date.startsWith(prefix) ||
             date.contains(dotSuffix);
       }).toList();
@@ -242,8 +246,10 @@ class _BankScreenState extends State<BankScreen> {
 
       setState(() => _uploading = true);
       final mm = (widget.month + 1).toString().padLeft(2, '0');
-      final filename =
-          '${widget.year}-${mm}_Kontoauszug_${account.last4}_${pf.name}';
+      final ext = pf.name.toLowerCase().endsWith('.csv') ? 'csv' : 'pdf';
+      final filename = pf.name.toLowerCase().contains('kontoauszug')
+          ? pf.name
+          : '1200-Bank-$mm Kontoauszug (${account.last4}).$ext';
       final res = await ApiService.uploadDocument(
         filename: filename,
         category: FolderConfig.financialAccounting.categoryKey,
@@ -952,14 +958,17 @@ class _BankScreenState extends State<BankScreen> {
 
     setState(() => _uploading = true);
     final mm = (widget.month + 1).toString().padLeft(2, '0');
-    final prefix = '${widget.year}-${mm}_';
+    final prefix = '$mm${widget.year}_Bankbelege_';
     int uploaded = 0;
     int failed = 0;
 
     for (final file in _queuedReceipts) {
       final bytes = await file.readAsBytes();
+      final cleanName = file.name.toLowerCase().contains('bankbeleg')
+          ? file.name
+          : '$prefix${file.name}';
       final res = await ApiService.uploadDocument(
-        filename: '$prefix${file.name}',
+        filename: cleanName,
         category: FolderConfig.financialAccounting.categoryKey,
         clientId: widget.user.id,
         bytes: bytes,

@@ -704,4 +704,173 @@ export const cashEntryService = {
 
     return { rows, rawText };
   },
+
+  async listDistinctMonths(clientId?: string): Promise<Array<{ client_id: string; month: number; year: number }>> {
+    await this.initTables();
+    const res = clientId
+      ? await pool.query(
+          `SELECT DISTINCT client_id, month, year FROM cash_entries WHERE client_id = $1 ORDER BY year DESC, month DESC`,
+          [clientId]
+        )
+      : await pool.query(`SELECT DISTINCT client_id, month, year FROM cash_entries ORDER BY year DESC, month DESC`);
+    return res.rows.map((r: any) => ({
+      client_id: String(r.client_id),
+      month: Number(r.month),
+      year: Number(r.year),
+    }));
+  },
+
+  /**
+   * Generates a real, multi-row PDF 1.4 Kassenbuch (MMYYYY_Kassebelege.pdf)
+   * so Web Client Portal, Admin Portal, and Mobile App can View, Review, and Excel-Preview it.
+   */
+  buildKassebelegePdfBuffer(params: {
+    clientName: string;
+    month: number;
+    year: number;
+    summary: {
+      openingBalance: number;
+      totalIncome: number;
+      totalExpense: number;
+      closingBalance: number;
+    };
+    rows: Array<{
+      date: string;
+      voucher: string;
+      title: string;
+      category: string;
+      amount: number;
+      isIncome: boolean;
+      skr03Account: string;
+      buCode: string;
+      runningBalance: number;
+    }>;
+  }): Buffer {
+    const monthPadded = String(params.month).padStart(2, '0');
+    const fmt = (v: number) => Number(v || 0).toFixed(2).replace('.', ',');
+    const pdfEscape = (str: string) =>
+      String(str || '')
+        .replace(/€/g, 'EUR')
+        .replace(/•/g, '-')
+        .replace(/[–—]/g, '-')
+        .replace(/ä/g, '\\344')
+        .replace(/ö/g, '\\366')
+        .replace(/ü/g, '\\374')
+        .replace(/Ä/g, '\\304')
+        .replace(/Ö/g, '\\326')
+        .replace(/Ü/g, '\\334')
+        .replace(/ß/g, '\\337')
+        .replace(/[^\x20-\x7E\\0-7]/g, '')
+        .replace(/\\/g, '\\\\')
+        .replace(/\\\\([0-7]{3})/g, '\\$1')
+        .replace(/\(/g, '\\(')
+        .replace(/\)/g, '\\)');
+
+    const cmds: string[] = [];
+    const text = (x: number, y: number, size: number, bold: boolean, s: string) => {
+      cmds.push(`BT /${bold ? 'F2' : 'F1'} ${size} Tf ${x} ${y} Td (${pdfEscape(s)}) Tj ET`);
+    };
+    const line = (x1: number, y1: number, x2: number, y2: number, w = 0.6) => {
+      cmds.push(`${w} w ${x1} ${y1} m ${x2} ${y2} l S`);
+    };
+    const rectFill = (x: number, y: number, w: number, h: number, r: number, g: number, b: number) => {
+      cmds.push(`${r} ${g} ${b} rg ${x} ${y} ${w} ${h} re f 0 0 0 rg`);
+    };
+
+    // Header
+    rectFill(36, 765, 523, 48, 0.06, 0.14, 0.26);
+    cmds.push('1 1 1 rg');
+    text(48, 792, 16, true, 'KASSENBUCH (Kassebelege)');
+    text(455, 792, 10, true, `Blatt-Nr. ${monthPadded}/${params.year}`);
+    text(48, 775, 9.5, false, `${params.clientName} - Hauptkasse (SKR03 1000) - Monat: ${monthPadded}/${params.year}`);
+    cmds.push('0 0 0 rg');
+
+    // Table header
+    let y = 742;
+    rectFill(36, y - 6, 523, 20, 0.94, 0.96, 0.98);
+    line(36, y + 14, 559, y + 14, 0.8);
+    text(42, y, 8.5, true, 'Datum / Beleg');
+    text(115, y, 8.5, true, 'Buchungstext');
+    text(305, y, 8.5, true, 'SKR03 / BU');
+    text(375, y, 8.5, true, 'Einnahme EUR');
+    text(445, y, 8.5, true, 'Ausgabe EUR');
+    text(508, y, 8.5, true, 'Bestand EUR');
+    line(36, y - 6, 559, y - 6, 0.8);
+
+    // Opening balance row
+    y -= 20;
+    rectFill(36, y - 5, 523, 18, 0.97, 0.98, 0.99);
+    text(42, y, 8.5, true, `01.${monthPadded}.${params.year}`);
+    text(115, y, 8.5, true, 'Anfangsbestand');
+    text(510, y, 8.5, true, fmt(params.summary.openingBalance));
+    line(36, y - 5, 559, y - 5, 0.4);
+
+    // Entries (up to 26 rows on single A4 page)
+    const maxRows = Math.min(params.rows.length, 26);
+    for (let i = 0; i < maxRows; i++) {
+      const r = params.rows[i];
+      y -= 20;
+      if (i % 2 === 1) {
+        rectFill(36, y - 5, 523, 18, 0.985, 0.99, 0.995);
+      }
+      text(42, y, 8, false, `${r.date.slice(0, 6)} ${r.voucher}`);
+      const desc = `${r.title}${r.category && r.category !== r.title ? ` (${r.category})` : ''}`.slice(0, 36);
+      text(115, y, 8, false, desc);
+      text(305, y, 8, false, `${r.skr03Account}${r.buCode ? ` BU ${r.buCode}` : ''}`);
+      if (r.isIncome) {
+        text(382, y, 8, true, `+${fmt(r.amount)}`);
+      } else {
+        text(452, y, 8, true, `-${fmt(r.amount)}`);
+      }
+      text(510, y, 8, false, fmt(r.runningBalance));
+      line(36, y - 5, 559, y - 5, 0.3);
+    }
+
+    // Totals row
+    y -= 22;
+    rectFill(36, y - 6, 523, 19, 0.94, 0.96, 0.98);
+    line(36, y + 13, 559, y + 13, 0.8);
+    text(115, y, 9, true, 'Summen');
+    text(380, y, 9, true, `+${fmt(params.summary.totalIncome)}`);
+    text(450, y, 9, true, `-${fmt(params.summary.totalExpense)}`);
+    line(36, y - 6, 559, y - 6, 0.8);
+
+    // Closing balance row
+    y -= 22;
+    rectFill(36, y - 6, 523, 20, 0.90, 0.96, 0.94);
+    text(115, y, 9.5, true, `Endbestand ${monthPadded}/${params.year}`);
+    text(505, y, 9.5, true, `${fmt(params.summary.closingBalance)} EUR`);
+    line(36, y - 6, 559, y - 6, 1.0);
+
+    // Signatures footer
+    const sigY = Math.max(55, y - 48);
+    line(42, sigY + 12, 230, sigY + 12, 0.5);
+    text(42, sigY, 8, false, 'Kassenfuehrer (Unterschrift)');
+    line(330, sigY + 12, 530, sigY + 12, 0.5);
+    text(330, sigY, 8, false, 'Geprueft (Geschaeftsfuehrung / Steuerberater)');
+
+    const streamData = cmds.join('\n');
+    const objects: string[] = [
+      '1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n',
+      '2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n',
+      '3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 4 0 R /F2 5 0 R >> >> /Contents 6 0 R >>\nendobj\n',
+      '4 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>\nendobj\n',
+      '5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>\nendobj\n',
+      `6 0 obj\n<< /Length ${Buffer.byteLength(streamData, 'latin1')} >>\nstream\n${streamData}\nendstream\nendobj\n`,
+    ];
+
+    let pdf = '%PDF-1.4\n';
+    const offsets: number[] = [0];
+    for (const obj of objects) {
+      offsets.push(Buffer.byteLength(pdf, 'latin1'));
+      pdf += obj;
+    }
+    const xrefStart = Buffer.byteLength(pdf, 'latin1');
+    pdf += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
+    for (let i = 1; i <= objects.length; i++) {
+      pdf += `${String(offsets[i]).padStart(10, '0')} 00000 n \n`;
+    }
+    pdf += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xrefStart}\n%%EOF\n`;
+    return Buffer.from(pdf, 'latin1');
+  },
 };

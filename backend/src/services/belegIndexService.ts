@@ -616,44 +616,6 @@ function isOwnIssuerText(text: string, clientId?: string): boolean {
   return false;
 }
 
-/**
- * Own dealer SALES contract: the client's own letterhead + dealer seller clauses
- * ("der Händler garantiert …", "1 Jahr Gewährleistung") that only the SELLING dealer gives,
- * and no Ankauf / ADAC private-sale form and no explicit "Käufer: <own company>".
- */
-export function isOwnSellerContract(rawText: string, clientId?: string): boolean {
-  if (!rawText) return false;
-  const lower = rawText.toLowerCase();
-  if (!isOwnIssuerText(rawText, clientId)) return false;
-  if (/ankauf|adac/i.test(lower)) return false;
-  const kaeuferIsOwn = /(?:käufer|kaeufer|kufer)\s*[:.]\s{0,5}(?:qa2[4qc]|oa24)/i.test(lower);
-  if (kaeuferIsOwn) return false;
-  return /h.{1,2}ndler\s+garantiert|\d\s*jahre?\s+gew.{1,2}hrleistung/i.test(lower);
-}
-
-/**
- * Independent 3rd read: the CPU OCR text confirms the booked gross amount, either directly ("119,95" / "103.30")
- * or as net + VAT printed on the receipt (e.g. 418,74 + 79,56 = 498,30).
- */
-export function amountConfirmedByText(rawText: string, amount: number): boolean {
-  if (!rawText || !(amount > 0)) return false;
-  const vals: number[] = [];
-  const re = /(\d{1,3}(?:[.\s]\d{3})*|\d+)[.,]\s?(\d{2})(?!\d)/g;
-  let m: RegExpExecArray | null;
-  while ((m = re.exec(rawText)) !== null) {
-    const v = parseFloat(`${m[1].replace(/[.\s]/g, '')}.${m[2]}`);
-    if (Number.isFinite(v) && v > 0 && v < 1000000) vals.push(v);
-    if (vals.length > 400) break;
-  }
-  if (vals.some((v) => Math.abs(v - amount) <= 0.01)) return true;
-  for (let i = 0; i < vals.length; i++) {
-    for (let j = i + 1; j < vals.length; j++) {
-      if (Math.abs(vals[i] + vals[j] - amount) <= 0.02) return true;
-    }
-  }
-  return false;
-}
-
 export function isCleanPersonOrCompany(cand: string): boolean {
   if (!cand || cand.length < 3 || cand.length > 48) return false;
   if (/[\uFFFD]|[.]{2,}|[:]{1,}/.test(cand)) return false;
@@ -1153,58 +1115,55 @@ function classifyBelegPage(rawText: string, filename: string, clientId?: string)
 
   if (isCarDealer) {
 
-  // If Verkäufer is QA24 and this is an explicit sales invoice or QA24's own sales contract ("Kaufvertrag für folgendes Fahrzeug"):
-  const isKaeuferOwn = /(?:käufer|kaeufer|k\s*ä\s*u\s*f\s*e\s*r|kufer)\s*[:.\s]{0,50}(?:qa2[4qc]|oa24|industriestr|indusrie|65439|flörsheim|florsheim)/i.test(lower) || isOwnIssuerText(lower, clientId);
-  const isExplicitSaleInvoice =
-    /(?:rechnung\s+für\s+den\s+verkauf|rechnung\s+nr\.?\s*0[1-9]\/2024|rechnungsnummer:\s*0[1-9]\/2024)/i.test(lower) ||
-    (isOwnIssuer && !isKaeuferOwn && !/ankauf/i.test(lower) && /kaufve.{1,4}g\s+f.{1,2}r\s+folgendes\s+fahrzeug/i.test(lower));
-  if (isExplicitSaleInvoice) {
-    return 'QA24_SALE';
-  }
-  if (isOwnSellerContract(rawText, clientId)) {
-    return 'QA24_SALE';
-  }
+    // If Verkäufer is QA24 and this is an explicit sales invoice or QA24's own sales contract ("Kaufvertrag für folgendes Fahrzeug"):
+    const isKaeuferOwn = /(?:käufer|kaeufer|k\s*ä\s*u\s*f\s*e\s*r|kufer)\s*[:.\s]{0,50}(?:qa2[4qc]|oa24|industriestr|indusrie|65439|flörsheim|florsheim)/i.test(lower) || isOwnIssuerText(lower, clientId);
+    const isExplicitSaleInvoice =
+      /(?:rechnung\s+für\s+den\s+verkauf|rechnung\s+nr\.?\s*0[1-9]\/2024|rechnungsnummer:\s*0[1-9]\/2024)/i.test(lower) ||
+      (isOwnIssuer && !isKaeuferOwn && !/ankauf/i.test(lower) && /kaufve.{1,4}g\s+f.{1,2}r\s+folgendes\s+fahrzeug/i.test(lower));
+    if (isExplicitSaleInvoice) {
+      return 'QA24_SALE';
+    }
 
-  // Non-financial statutory vehicle transfer notification (Veräußerungsanzeige gem. § 13 Abs. 4 FZV) or 1-cent rounding credit note
-  if (
-    (/erungsanzeige|empfangsbest.{1,3}tigung\s+gem.{1,6}13\s+abs/i.test(lower)) &&
-    !/rechnungsbetrag|gesamtbetrag|kaufpreis/i.test(lower)
-  ) {
-    return 'OTHER';
-  }
-  if (/rechnungskorrektur|rundung-?gutschn?rift/i.test(lower) && /-?\s*0[,.]0[1-5]\b/.test(lower)) {
-    return 'OTHER';
-  }
+    // Non-financial statutory vehicle transfer notification (Veräußerungsanzeige gem. § 13 Abs. 4 FZV) or 1-cent rounding credit note
+    if (
+      (/erungsanzeige|empfangsbest.{1,3}tigung\s+gem.{1,6}13\s+abs/i.test(lower)) &&
+      !/rechnungsbetrag|gesamtbetrag|kaufpreis/i.test(lower)
+    ) {
+      return 'OTHER';
+    }
+    if (/rechnungskorrektur|rundung-?gutschn?rift/i.test(lower) && /-?\s*0[,.]0[1-5]\b/.test(lower)) {
+      return 'OTHER';
+    }
 
-  // Vehicle purchase contracts (QA24 buying vehicle from private person or dealer)
-  if (/ankaufve.{1,4}g|adac\s+kaufvertrag|kaufvertrag\s+für|k\s*a\s*u\s*f\s*v\s*e\s*r\s*t\s*r\s*a\s*g|kaufver[&a-z]+g|kautv.{1,4}trag/i.test(lower)) {
-    return 'QA24_PURCHASE';
-  }
+    // Vehicle purchase contracts (QA24 buying vehicle from private person or dealer)
+    if (/ankaufve.{1,4}g|adac\s+kaufvertrag|kaufvertrag\s+für|k\s*a\s*u\s*f\s*v\s*e\s*r\s*t\s*r\s*a\s*g|kaufver[&a-z]+g|kautv.{1,4}trag/i.test(lower)) {
+      return 'QA24_PURCHASE';
+    }
 
-  // If Käufer is QA24, this is a vehicle purchase contract
-  if (isKaeuferOwn && /kaufvertrag|ankaufvertrag|bestellung/i.test(lower)) {
-    return 'QA24_PURCHASE';
-  }
+    // If Käufer is QA24, this is a vehicle purchase contract
+    if (isKaeuferOwn && /kaufvertrag|ankaufvertrag|bestellung/i.test(lower)) {
+      return 'QA24_PURCHASE';
+    }
 
-  if (/ankaufvertrag|verbindliche\s+bestellung/i.test(lower)) {
-    return 'QA24_PURCHASE';
-  }
-  if (/(?:verkauf\s+nach\s+[§s5]?\s*25a)/i.test(lower)) {
-    return 'QA24_SALE';
-  }
-  if (/adac\s+kaufvertrag|kaufvertrag\s+für\s+ein\s+gebrauchtes/i.test(lower)) {
-    return 'QA24_PURCHASE';
-  }
-  // Vehicle purchase invoice issued by a third-party dealer (has VIN + vehicle price >= 3000 EUR + vehicle specs)
-  if (
-    !isOwnIssuer &&
-    /rechnung|invoice/i.test(lower) &&
-    /fahrgestellnummer|fahrzeug-ident|erstzulassung|kilometerstand|laufleistung/i.test(lower) &&
-    extractVinFromText(rawText) &&
-    extractAmount(rawText).total >= 3000
-  ) {
-    return 'QA24_PURCHASE';
-  }
+    if (/ankaufvertrag|verbindliche\s+bestellung/i.test(lower)) {
+      return 'QA24_PURCHASE';
+    }
+    if (/(?:verkauf\s+nach\s+[§s5]?\s*25a)/i.test(lower)) {
+      return 'QA24_SALE';
+    }
+    if (/adac\s+kaufvertrag|kaufvertrag\s+für\s+ein\s+gebrauchtes/i.test(lower)) {
+      return 'QA24_PURCHASE';
+    }
+    // Vehicle purchase invoice issued by a third-party dealer (has VIN + vehicle price >= 3000 EUR + vehicle specs)
+    if (
+      !isOwnIssuer &&
+      /rechnung|invoice/i.test(lower) &&
+      /fahrgestellnummer|fahrzeug-ident|erstzulassung|kilometerstand|laufleistung/i.test(lower) &&
+      extractVinFromText(rawText) &&
+      extractAmount(rawText).total >= 3000
+    ) {
+      return 'QA24_PURCHASE';
+    }
   } // end isCarDealer
   if (/(?:gewerbeanmeldung|gewerbeamt|rathausplatz|magistrat)/i.test(lower)) {
     return 'RECEIPT';
@@ -1361,17 +1320,8 @@ export async function extractStrictReceiptWithOllama(
         passA.grossAmount !== null &&
         passB.grossAmount !== null &&
         Math.abs(Number(passA.grossAmount) - Number(passB.grossAmount)) > 0.02;
-      const normDate = (d: any): string => {
-        const t = String(d || '').trim();
-        let mm = t.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
-        if (mm) return `${mm[1]}-${mm[2].padStart(2, '0')}-${mm[3].padStart(2, '0')}`;
-        mm = t.match(/^(\d{1,2})[.\/-](\d{1,2})[.\/-](\d{2,4})/);
-        if (mm) return `${mm[3].length === 2 ? '20' + mm[3] : mm[3]}-${mm[2].padStart(2, '0')}-${mm[1].padStart(2, '0')}`;
-        return t;
-      };
-      const dateDiff = passA.date && passB.date && normDate(passA.date) !== normDate(passB.date);
-      // A handwritten VIN on a fuel/travel receipt is not part of the booking -> VIN differences never block a receipt
-      const vinDiff = false;
+      const dateDiff = passA.date && passB.date && passA.date !== passB.date;
+      const vinDiff = passA.vin && passB.vin && passA.vin.toUpperCase() !== passB.vin.toUpperCase();
       if (amtDiff || dateDiff || vinDiff) {
         passA.doubleReadMismatch = true;
         passA.needsReview = true;
@@ -1477,9 +1427,9 @@ export const belegIndexService = {
         paidBy = 'überweisung';
       } else if (
         (/(bar\s*bezahlt|in\s*bar\s*gezahlt|kaufpreis\s*bar|barzahlung|bar\s*erhalten|in\s*bar|rückgeld|bar\s*total|\[\s*x\s*\]\s*barzahlung)/i.test(lower) ||
-         /kasse[n]?beleg|kasse/i.test(meta.filename) ||
-         type === 'QA24_SALE' ||
-         /gewerbeanmeldung|gebühr/i.test(lower)) &&
+          /kasse[n]?beleg|kasse/i.test(meta.filename) ||
+          type === 'QA24_SALE' ||
+          /gewerbeanmeldung|gebühr/i.test(lower)) &&
         !/bankbeleg/i.test(meta.filename.toLowerCase())
       ) {
         paidBy = 'bar';
@@ -1499,8 +1449,8 @@ export const belegIndexService = {
         (/\b(tank\s*stel\s*le|jank\s*stel\s*le|aral|shell|esso|jet[-\s]*tank|jet\s+tankstelle|avia|total\s*energies|omv|hem\b|bft|kraftstoff|benzin|diesel|oieset|selgros|transgourmet|super\s*e\s*1[0o]|super\s*e\s*5)\b/i.test(
           combinedText
         ) ||
-        (/\b(super|diesel|oieset|selgros)\b/i.test(combinedText) && /\b(liter|eur\s*\/\s*[l1i]|zapfpunkt|lapfpunkt|pro\s*liter)\b/i.test(combinedText)) ||
-        /\d+[.,]\d+\s*liter\b/i.test(combinedText));
+          (/\b(super|diesel|oieset|selgros)\b/i.test(combinedText) && /\b(liter|eur\s*\/\s*[l1i]|zapfpunkt|lapfpunkt|pro\s*liter)\b/i.test(combinedText)) ||
+          /\d+[.,]\d+\s*liter\b/i.test(combinedText));
       const isTuvReceipt =
         /\b(t[üu]v|dekra|fsp\b|gt[üu]|k[üu]s|prüfstelle|hauptuntersuchung|hu\s*\/\s*au|fahrzeuguntersuchung|stvzo|prüfbericht)\b/i.test(combinedText);
       const isLicensePlate =
@@ -1624,13 +1574,13 @@ export const belegIndexService = {
     );
     const hasIndexedKey = Boolean(
       data.indexedFiles[fileKey] ||
-        Object.keys(data.indexedFiles).some((k) => k.toLowerCase() === fileKey.toLowerCase() || (fileChecksum && k.endsWith(`|${fileChecksum}`)))
+      Object.keys(data.indexedFiles).some((k) => k.toLowerCase() === fileKey.toLowerCase() || (fileChecksum && k.endsWith(`|${fileChecksum}`)))
     );
     if (!opts?.force && hasIndexedKey && existing.length > 0) {
       return deduplicateBelegRecords(existing);
     }
 
-    const pages = await ocrService.extractPages(filePath, mimeType, fileChecksum, opts?.force ? { forceRefresh: true } : undefined);
+    const pages = await ocrService.extractPages(filePath, mimeType, fileChecksum);
     if (pages.length === 0) return [];
 
     // Preserve previous record IDs by page list so existing review resolutions (e.g. OPEN_INVOICE:<id>) never break
@@ -1854,8 +1804,8 @@ export const belegIndexService = {
                 const cand = !isOwnIssuerText(preferred, meta.clientId)
                   ? preferred
                   : !isOwnIssuerText(alt, meta.clientId)
-                  ? alt
-                  : '';
+                    ? alt
+                    : '';
                 const existingNoisy =
                   !r.partner ||
                   /telefonnummer|zwischen|unbekannt/i.test(r.partner) ||
@@ -1994,6 +1944,7 @@ export const belegIndexService = {
     for (const d of allDocs) {
       if (clientId && d.client_id !== clientId) continue;
       if (d.is_duplicate) continue;
+      if ((d.extracted_data as any)?.is_mobile_kassenbuch || (d.extracted_data as any)?.is_cash_entry_receipt) continue;
       const fn = d.original_filename || '';
       if (!/kasse[n]?beleg|kasse|bankbeleg|kaufvertrag|rechnung|beleg/i.test(fn)) continue;
       if (!d.file_path || !fs.existsSync(d.file_path)) continue;
@@ -2001,9 +1952,9 @@ export const belegIndexService = {
       const fileKey = `${d.client_id || clientId}|${fn}|${d.file_checksum || d.size_bytes || 0}`;
       const alreadyIndexed = Boolean(
         data.indexedFiles[fileKey] ||
-          Object.keys(data.indexedFiles).some(
-            (k) => k.toLowerCase() === fileKey.toLowerCase() || (d.file_checksum && k.startsWith(`${d.client_id || clientId}|`) && k.endsWith(`|${d.file_checksum}`))
-          )
+        Object.keys(data.indexedFiles).some(
+          (k) => k.toLowerCase() === fileKey.toLowerCase() || (d.file_checksum && k.startsWith(`${d.client_id || clientId}|`) && k.endsWith(`|${d.file_checksum}`))
+        )
       );
       if (alreadyIndexed) continue;
 
@@ -2050,37 +2001,6 @@ export const belegIndexService = {
       }
       if ((r.type === 'QA24_PURCHASE' || r.type === 'QA24_SALE') && r.partner && !isCleanPersonOrCompany(r.partner)) {
         r.partner = '';
-      }
-      // Vision double-read flagged a mismatch (often only date format or a handwritten VIN on a receipt),
-      // but the CPU OCR text independently confirms the gross amount -> no extra question.
-      if (
-        (r.type === 'RECEIPT' || r.type === 'SUPPLIER_INVOICE') &&
-        r.doubleReadMismatch &&
-        !r.handwrittenCorrection &&
-        amountConfirmedByText(r.rawText || '', Number(r.amount) || 0)
-      ) {
-        r.doubleReadMismatch = false;
-      }
-      // A third-party invoice/receipt for >= 3000 EUR that carries a real vehicle VIN is a VEHICLE PURCHASE (3200),
-      // never an operating expense (e.g. dealer invoice "ACS Trade GmbH 53.000 € SALYA2BN7PA359511").
-      // Real VIN = 17 chars, no I/O/Q, at least 3 letters (meter / customer numbers like "V5500000100721772" are excluded).
-      if (
-        (r.type === 'SUPPLIER_INVOICE' || r.type === 'RECEIPT') &&
-        (Number(r.amount) || 0) >= 3000 &&
-        r.vin &&
-        /^[A-HJ-NPR-Z0-9]{17}$/i.test(r.vin) &&
-        (r.vin.match(/[A-Z]/gi) || []).length >= 3
-      ) {
-        r.type = 'QA24_PURCHASE';
-        r.skr03Account = '3200';
-        r.buCode = '';
-      }
-      // Records indexed before the seller-contract rule existed: own dealer sales contract misread as purchase
-      if (r.type === 'QA24_PURCHASE' && isOwnSellerContract(r.rawText || '', r.client_id)) {
-        r.type = 'QA24_SALE';
-        if (!r.taxClause) r.taxClause = '25a';
-        r.skr03Account = r.taxClause === '19' ? '8400' : '8193';
-        if (r.vatRate === null || r.vatRate === undefined) r.vatRate = 0;
       }
       if (r.type === 'QA24_SALE' && r.skr03Account === '8400' && r.taxClause !== '19') {
         r.skr03Account = '8193';

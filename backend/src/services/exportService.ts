@@ -1992,6 +1992,21 @@ export const exportService = {
           hasBankStatement = false;
           allMonthlyItems = [];
         }
+
+        // Mobile Cash Book (Kassenbuch) integration: include bookings from generated MMYYYY_Kassebelege.pdf
+        const mobileKasseDocs = monthDocs.filter((d) => Boolean((d.extracted_data as any)?.is_mobile_kassenbuch));
+        if (mobileKasseDocs.length > 0) {
+          for (const mkDoc of mobileKasseDocs) {
+            if (typeof mkDoc.extracted_data?.opening_balance === 'number') {
+              kasseOpeningBalance = mkDoc.extracted_data.opening_balance;
+            }
+            for (const b of extractDocItems(mkDoc)) {
+              if (Number(b.amount) > 0) {
+                allMonthlyItems.push({ ...b, konto: b.konto || '1000' });
+              }
+            }
+          }
+        }
       }
 
       // Build rich VIN & Invoice tax-regime intelligence from genuine Beleg documents (NEVER from BANK_STATEMENT docs!)
@@ -2999,12 +3014,19 @@ export const exportService = {
       allMonthlyItems = skr03AccountRules.applyExportRules(allMonthlyItems, { clientId: doc.client_id });
     } // end if (!activeLock)
 
+    const isKasseOnlyMonth =
+      !hasBankStatement &&
+      monthDocs.some((d) => Boolean((d.extracted_data as any)?.is_mobile_kassenbuch)) &&
+      allMonthlyItems.length > 0 &&
+      allMonthlyItems.every((it) => it.konto === '1000');
+
     const reviewReport = reviewService.analyze(allMonthlyItems, {
       scope: reviewScope,
       clientId: doc.client_id || 'user_client_1',
       year: yearNum,
       month: monthNum,
       hasBankStatement,
+      isKasseOnlyMonth,
       openingBalance,
       closingBalance,
       bankReconciliation: (doc.extracted_data as any)?.bank_reconciliation || (allDocs.find((d) => (d.extracted_data as any)?.bank_reconciliation)?.extracted_data as any)?.bank_reconciliation,
@@ -3141,6 +3163,7 @@ export const exportService = {
       clientName: rawCompanyName,
       isLocked: Boolean(activeLock),
       hasBankStatement,
+      isKasseOnlyMonth,
       openingBalance,
       closingBalance,
       kasseOpeningBalance,
@@ -3437,7 +3460,6 @@ export const exportService = {
         currency: 'EUR',
       };
       bookingItems.push(item);
-      csvRows.push(this.buildRowFromItem(item));
 
       previewRows.push({
         id: e.id,
@@ -3459,11 +3481,24 @@ export const exportService = {
       });
     }
 
+    // Apply strict Agenda / DATEV SKR03 account rules (AM/AV empty BU, legal form 0730 vs 1800/1890, S-account normalization)
+    const normalizedBookingItems = skr03AccountRules.applyExportRules(bookingItems, {
+      clientId: params.clientId,
+      clientName: rawCompanyName,
+    });
+    for (let i = 0; i < normalizedBookingItems.length; i++) {
+      csvRows.push(this.buildRowFromItem(normalizedBookingItems[i]));
+      if (previewRows[i]) {
+        previewRows[i].skr03Account = normalizedBookingItems[i].gegenkonto;
+        previewRows[i].buCode = normalizedBookingItems[i].buCode || '';
+      }
+    }
+
     const fileName = `EXTF_Buchungen_Kasse_${yearNum}_${monthPadded}_${datePart}.csv`;
     const csvContent = '\uFEFF' + [line1, line2, ...csvRows].join('\r\n') + '\r\n';
     const sachkontenCsvFileName = `EXTF_Sachkonten_Kasse_${yearNum}_${monthPadded}.csv`;
     const sachkontenCsvContent = generateSachkontenCsvContent(
-      bookingItems,
+      normalizedBookingItems,
       yearNum,
       sharedTimestamp,
       (code) => this.getAccountDescription(code),
@@ -3491,6 +3526,7 @@ export const exportService = {
       csvContent,
       zipFileName,
       zipBuffer,
+      bookingItems: normalizedBookingItems,
       summary: {
         count: previewRows.length,
         totalIncome,

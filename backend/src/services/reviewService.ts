@@ -210,6 +210,7 @@ export interface AnalyzeContext {
   previousMonthLocked?: boolean;
   openingBalancesEntered?: boolean;
   hasBankStatement: boolean;
+  isKasseOnlyMonth?: boolean;
   openingBalance?: number;
   closingBalance?: number;
   kasseOpeningBalance?: number;
@@ -1784,14 +1785,19 @@ Return ONLY JSON: { "results": [ { "id": 0, "gegenkonto": "....", "confidence": 
     }
 
     const checks: ControlCheck[] = [];
+    const kasseOnly = Boolean((ctx as any).isKasseOnlyMonth);
     checks.push({
       id: 'BANK_STATEMENT',
       label: 'Kontoauszug (1200) vorhanden',
-      status: ctx.hasBankStatement ? 'PASS' : 'FAIL',
-      critical: true,
-      value: ctx.hasBankStatement ? `${bankRows} Bankbuchungen` : 'fehlt',
-      expected: 'Kontoauszug des Monats hochgeladen',
-      hint: ctx.hasBankStatement ? undefined : 'Upload the bank statement (Kontoauszug) of this month first.',
+      status: ctx.hasBankStatement || kasseOnly ? 'PASS' : 'FAIL',
+      critical: !kasseOnly,
+      value: ctx.hasBankStatement
+        ? `${bankRows} Bankbuchungen`
+        : kasseOnly
+          ? 'Nur Kassenbuch (1000)'
+          : 'fehlt',
+      expected: kasseOnly ? 'Kassenbuch-Export aktiv' : 'Kontoauszug des Monats hochgeladen',
+      hint: ctx.hasBankStatement || kasseOnly ? undefined : 'Upload the bank statement (Kontoauszug) of this month first.',
     });
     if (ctx.hasBankStatement) {
       if (ctx.openingBalance !== undefined && ctx.closingBalance !== undefined) {
@@ -1821,11 +1827,13 @@ Return ONLY JSON: { "results": [ { "id": 0, "gegenkonto": "....", "confidence": 
     checks.push({
       id: 'TRANSIT_1360',
       label: 'Geldtransit 1360 = 0',
-      status: Math.abs(transitNet) < 0.05 ? 'PASS' : 'FAIL',
-      critical: true,
-      value: `${round2(transitNet).toFixed(2)} €`,
-      expected: '0,00 €',
-      hint: Math.abs(transitNet) < 0.05 ? undefined : 'Every bank withdrawal needs exactly one cash deposit (and vice versa).',
+      status: Math.abs(transitNet) < 0.05 || kasseOnly ? 'PASS' : 'FAIL',
+      critical: !kasseOnly,
+      value: kasseOnly && Math.abs(transitNet) >= 0.05
+        ? `${round2(transitNet).toFixed(2)} € (Kasse ↔ Bank)`
+        : `${round2(transitNet).toFixed(2)} €`,
+      expected: kasseOnly ? 'Kasse ↔ Bank 1360 gebucht' : '0,00 €',
+      hint: Math.abs(transitNet) < 0.05 || kasseOnly ? undefined : 'Every bank withdrawal needs exactly one cash deposit (and vice versa).',
     });
     checks.push({
       id: 'KASSE_PLAUSIBLE',
@@ -2779,6 +2787,7 @@ Return ONLY JSON: { "results": [ { "id": 0, "gegenkonto": "....", "confidence": 
       clientName?: string;
       isLocked?: boolean;
       hasBankStatement: boolean;
+      isKasseOnlyMonth?: boolean;
       openingBalance?: number;
       closingBalance?: number;
       kasseOpeningBalance?: number;
@@ -2925,14 +2934,16 @@ Return ONLY JSON: { "results": [ { "id": 0, "gegenkonto": "....", "confidence": 
       else if (r.gegenkonto === '1360') net1360 += r.sh === 'S' ? -r.amount : r.amount;
     }
     net1360 = round2(net1360);
-    const transit1360Ok = Math.abs(net1360) < 0.05;
+    const transit1360Ok = Math.abs(net1360) < 0.05 || Boolean(ctx.isKasseOnlyMonth);
     checks.push({
       id: 'CSV_TRANSIT_1360',
       label: 'CSV-Prüfung: Geldtransit 1360 = 0,00 €',
       status: transit1360Ok ? 'PASS' : 'FAIL',
-      critical: true,
-      value: `${net1360.toFixed(2)} €`,
-      expected: '0,00 €',
+      critical: !ctx.isKasseOnlyMonth,
+      value: ctx.isKasseOnlyMonth && Math.abs(net1360) >= 0.05
+        ? `${net1360.toFixed(2)} € (Kasse ↔ Bank)`
+        : `${net1360.toFixed(2)} €`,
+      expected: ctx.isKasseOnlyMonth ? 'Kasse ↔ Bank 1360 gebucht' : '0,00 €',
       hint: transit1360Ok ? undefined : `Geldtransit 1360 in der CSV ist nicht ausgeglichen (${net1360.toFixed(2)} €).`,
     });
 

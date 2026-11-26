@@ -623,6 +623,165 @@ app.post('/api/bank-accounts/scan-card', upload.single('card'), async (req, res)
 });
 
 // --- CASH REGISTER (KASSE) ENTRIES ENDPOINTS ---
+const syncedCashMonthsCache = new Set<string>();
+
+async function syncMonthlyKassebelegeDocument(clientId: string, month: number, year: number): Promise<DocumentRecord | null> {
+  try {
+    if (!clientId || !(month >= 1 && month <= 12) || !(year >= 2000 && year <= 2100)) return null;
+    const monthPadded = String(month).padStart(2, '0');
+    const pdfFilename = `${monthPadded}${year}_Kassebelege.pdf`;
+    const entries = await cashEntryService.listEntries(clientId, month, year);
+    const allDocs = dbService.getAll();
+    const existingDoc = allDocs.find(
+      (d) =>
+        d.client_id === clientId &&
+        (d.original_filename.toLowerCase() === pdfFilename.toLowerCase() ||
+          ((d.extracted_data as any)?.is_mobile_kassenbuch === true &&
+            d.extracted_data?.invoice_number === `KASSE-${year}-${monthPadded}`))
+    );
+
+    if (entries.length === 0) {
+      if (existingDoc) {
+        dbService.delete(existingDoc.id);
+        monthGateCache.clear();
+      }
+      return null;
+    }
+
+    const { openingBalance } = await cashEntryService.getOpeningBalance(clientId, month, year);
+    const result = exportService.buildCashBookAgendaExport({
+      clientId,
+      month,
+      year,
+      openingBalance,
+      entries,
+    });
+
+    let clientName = clientId;
+    try {
+      const uRes = await pool.query('SELECT name, client_number FROM users WHERE id = $1 LIMIT 1', [clientId]);
+      if (uRes.rows[0]?.name) {
+        clientName = clientFolderService.registerClientName(clientId, uRes.rows[0].name, uRes.rows[0].client_number);
+      }
+    } catch {
+      // ignore
+    }
+
+    const pdfBuffer = cashEntryService.buildKassebelegePdfBuffer({
+      clientName,
+      month,
+      year,
+      summary: result.summary,
+      rows: result.rows,
+    });
+
+    const tempPdfPath = path.join(tempDir, `tmp_${clientId}_${pdfFilename}`);
+    fs.writeFileSync(tempPdfPath, pdfBuffer);
+    const { storedPath, relativePath } = clientFolderService.storeDocumentFile(
+      clientId,
+      '01_FiBu',
+      tempPdfPath,
+      pdfFilename
+    );
+    try {
+      if (fs.existsSync(tempPdfPath) && tempPdfPath !== storedPath) fs.unlinkSync(tempPdfPath);
+    } catch {
+      // ignore
+    }
+
+    const docId = existingDoc?.id || uuidv4();
+    const lastDay = new Date(year, month, 0).getDate();
+    const bookingsWithBeleg = (result.bookingItems || []).map((b, idx) => ({
+      ...b,
+      matchedBeleg: {
+        id: `${docId}_row_${idx + 1}`,
+        source_file: pdfFilename,
+        pages: [1],
+        partner: b.buchungstext || 'Kassenbeleg',
+        invoiceNo: b.belegfeld1 || `K-${101 + idx}`,
+        amount: b.amount,
+        document_id: docId,
+      },
+    }));
+
+    const extractedData: ExtractedInvoiceData = {
+      document_type: 'RECEIPT',
+      supplier_name: `Sammelmappe ${pdfFilename}`,
+      supplier_tax_id: '',
+      invoice_number: `KASSE-${year}-${monthPadded}`,
+      invoice_date: `${year}-${monthPadded}-${String(lastDay).padStart(2, '0')}`,
+      currency: 'EUR',
+      net_amount: Math.round((result.summary.totalIncome + result.summary.totalExpense) * 100) / 100,
+      vat_rate_percent: 19,
+      vat_amount: 0,
+      total_amount: Math.round((result.summary.totalIncome + result.summary.totalExpense) * 100) / 100,
+      skr03_account_code: '1000',
+      payment_method: 'cash',
+      opening_balance: result.summary.openingBalance,
+      closing_balance: result.summary.closingBalance,
+      confidence_score: 0.99,
+      bookings: bookingsWithBeleg,
+      ...( { is_mobile_kassenbuch: true } as any ),
+    };
+
+    const docPayload: DocumentRecord = {
+      id: docId,
+      client_id: clientId,
+      category: '01_FiBu',
+      sub_types: ['Kassebelege'],
+      paymentChannel: 'kasse',
+      uploadSlot: 'Kassebelege',
+      original_filename: pdfFilename,
+      stored_filename: pdfFilename,
+      file_path: storedPath,
+      relative_path: relativePath,
+      file_checksum: validationService.calculateChecksum(storedPath),
+      mime_type: 'application/pdf',
+      size_bytes: pdfBuffer.length,
+      uploaded_at: existingDoc?.uploaded_at || new Date().toISOString(),
+      status: 'APPROVED',
+      staff_notes: `Kassenbuch ${monthPadded}/${year} (${result.rows.length} Buchungen • Endbestand ${result.summary.closingBalance.toFixed(2)} €)`,
+      extracted_data: extractedData,
+    };
+
+    if (existingDoc) {
+      dbService.update(docId, docPayload);
+    } else {
+      dbService.create(docPayload);
+    }
+    monthGateCache.clear();
+    syncedCashMonthsCache.add(`${clientId}|${year}|${month}`);
+    return docPayload;
+  } catch (err) {
+    console.warn('[CashBook PDF Sync] Failed to sync monthly Kassebelege PDF:', err);
+    return null;
+  }
+}
+
+async function ensureAllCashBookMonthsSynced(clientId?: string): Promise<void> {
+  try {
+    const distinct = await cashEntryService.listDistinctMonths(clientId);
+    const allDocs = dbService.getAll();
+    for (const item of distinct) {
+      const monthPadded = String(item.month).padStart(2, '0');
+      const pdfFilename = `${monthPadded}${item.year}_Kassebelege.pdf`;
+      const cacheKey = `${item.client_id}|${item.year}|${item.month}`;
+      const exists = allDocs.some(
+        (d) =>
+          d.client_id === item.client_id &&
+          d.original_filename.toLowerCase() === pdfFilename.toLowerCase() &&
+          Array.isArray(d.extracted_data?.bookings) &&
+          d.extracted_data!.bookings!.length > 0
+      );
+      if (!exists || !syncedCashMonthsCache.has(cacheKey)) {
+        await syncMonthlyKassebelegeDocument(item.client_id, item.month, item.year);
+      }
+    }
+  } catch {
+    // ignore
+  }
+}
+
 // GET /api/cash-entries/export-agenda - Generate Agenda / DATEV EXTF CSV (or JSON preview) from cash_entries
 app.get('/api/cash-entries/export-agenda', async (req: AuthenticatedRequest, res) => {
   try {
@@ -711,11 +870,14 @@ app.post('/api/cash-entries/submit-month', async (req: AuthenticatedRequest, res
     }
 
     await cashEntryService.markMonthExported(clientId, month, year);
+    const kasseDoc = await syncMonthlyKassebelegeDocument(clientId, month, year);
 
     return res.json({
       success: true,
       message: 'Cash book month finalized and Agenda EXTF CSV generated.',
       fileName: result.fileName,
+      documentId: kasseDoc?.id,
+      pdfFileName: kasseDoc?.original_filename,
       csvContent: result.csvContent,
       summary: result.summary,
       rows: result.rows,
@@ -748,6 +910,7 @@ app.put('/api/cash-entries/:id', async (req: AuthenticatedRequest, res) => {
     if (!updated) {
       return res.status(404).json({ error: 'Cash entry not found.' });
     }
+    await syncMonthlyKassebelegeDocument(updated.client_id, updated.month, updated.year);
     return res.json({ success: true, entry: updated });
   } catch (err: any) {
     console.error('Update cash entry SKR03 error:', err);
@@ -809,6 +972,8 @@ app.post('/api/cash-entries', async (req: AuthenticatedRequest, res) => {
       receipt_filename: body.receipt_filename,
     });
 
+    await syncMonthlyKassebelegeDocument(clientId, entry.month, entry.year);
+
     return res.status(201).json({
       success: true,
       message: 'Cash entry saved successfully.',
@@ -829,6 +994,8 @@ app.delete('/api/cash-entries/:id', async (req: AuthenticatedRequest, res) => {
     if (!deleted) {
       return res.status(404).json({ error: 'Cash entry not found.' });
     }
+    syncedCashMonthsCache.clear();
+    await ensureAllCashBookMonthsSynced(clientId);
     return res.json({ success: true });
   } catch (err: any) {
     console.error('Delete cash entry error:', err);
@@ -872,6 +1039,7 @@ app.put('/api/cash-entries/opening-balance', async (req: AuthenticatedRequest, r
       return res.status(403).json({ error: 'Zugriff verweigert (Access denied).' });
     }
     await cashEntryService.setOpeningBalance(clientId, month, year, openingBalance);
+    await syncMonthlyKassebelegeDocument(clientId, month, year);
     const summary = await cashEntryService.getMonthSummary(clientId, month, year);
     return res.json({ success: true, ...summary });
   } catch (err: any) {
@@ -895,13 +1063,29 @@ app.post('/api/cash-entries/scan-receipt', upload.single('file'), async (req: Au
     }
 
     const { originalname, filename, path: tempFilePath, mimetype, size } = req.file;
+    const isPdfUpload = mimetype === 'application/pdf' || /\.pdf$/i.test(originalname);
+    const nowDt = new Date();
+    const mmPad = String(req.body?.month ? Number(req.body.month) : nowDt.getMonth() + 1).padStart(2, '0');
+    const yyNum = Number(req.body?.year) || nowDt.getFullYear();
+    const effectiveOriginalName =
+      isPdfUpload && !/kasse[n]?beleg/i.test(originalname)
+        ? `${mmPad}${yyNum}_Kassebelege_${originalname}`
+        : originalname;
+
     const { storedPath, relativePath } = clientFolderService.storeDocumentFile(
       clientId,
       '01_FiBu',
       tempFilePath,
-      originalname
+      effectiveOriginalName
     );
+    const scanResult = await cashEntryService.scanCashPageOrReceipt(
+      storedPath,
+      mimetype || 'image/jpeg'
+    );
+
     const docId = uuidv4();
+    const scannedTotal = scanResult.rows.reduce((s, r) => s + (Number(r.amount) || 0), 0);
+    const firstRow = scanResult.rows[0];
     dbService.create({
       id: docId,
       client_id: clientId,
@@ -909,7 +1093,7 @@ app.post('/api/cash-entries/scan-receipt', upload.single('file'), async (req: Au
       sub_types: ['Kassebelege'],
       paymentChannel: 'kasse',
       uploadSlot: 'Kassebelege',
-      original_filename: originalname,
+      original_filename: effectiveOriginalName,
       stored_filename: filename,
       file_path: storedPath,
       relative_path: relativePath,
@@ -919,17 +1103,29 @@ app.post('/api/cash-entries/scan-receipt', upload.single('file'), async (req: Au
       uploaded_at: new Date().toISOString(),
       status: 'APPROVED',
       staff_notes: 'Kassenbeleg / Kassenbuch Scan',
+      extracted_data: {
+        document_type: 'RECEIPT',
+        supplier_name: firstRow?.description || `Kassenbeleg ${effectiveOriginalName}`,
+        supplier_tax_id: '',
+        invoice_number: `KB-${Date.now().toString().slice(-6)}`,
+        invoice_date: firstRow?.date || new Date().toISOString().split('T')[0],
+        currency: 'EUR',
+        net_amount: scannedTotal,
+        vat_rate_percent: 19,
+        vat_amount: 0,
+        total_amount: scannedTotal,
+        skr03_account_code: '1000',
+        payment_method: 'cash',
+        confidence_score: 0.95,
+        bookings: [],
+        ...(!isPdfUpload ? ({ is_cash_entry_receipt: true } as any) : {}),
+      },
     });
-
-    const scanResult = await cashEntryService.scanCashPageOrReceipt(
-      storedPath,
-      mimetype || 'image/jpeg'
-    );
 
     return res.status(201).json({
       success: true,
       documentId: docId,
-      filename: originalname,
+      filename: effectiveOriginalName,
       rows: scanResult.rows,
       rawText: scanResult.rawText,
     });
@@ -2432,6 +2628,11 @@ const enrichDocumentsWithMonthGate = (docs: DocumentRecord[], _allDocs: Document
       realBookingCount = created.length;
       matchedBookingCount = 0;
       displaySkr03 = '1200';
+    } else if ((d.extracted_data as any)?.is_mobile_kassenbuch === true) {
+      const ownBookings = d.extracted_data?.bookings || [];
+      realBookingCount = ownBookings.length;
+      matchedBookingCount = 0;
+      displaySkr03 = '1000';
     } else {
       const created = items.filter((it) => it.konto !== '1200' && belegMatchesDoc(it.matchedBeleg, d));
       const matched = items.filter((it) => it.konto === '1200' && belegMatchesDoc(it.matchedBeleg, d));
@@ -2464,10 +2665,17 @@ const enrichDocumentsWithMonthGate = (docs: DocumentRecord[], _allDocs: Document
 };
 
 // 3. List all documents (supports ?client_id=<id> filtering; CLIENT sees only own docs)
-app.get('/api/documents', (req: AuthenticatedRequest, res) => {
-  const allDocs = dbService.getAll();
-  let docs = allDocs;
+app.get('/api/documents', async (req: AuthenticatedRequest, res) => {
   const reqClientId = req.query.client_id as string | undefined;
+  const targetSyncClient = req.user?.role === 'CLIENT' ? req.user.id : reqClientId;
+  await ensureAllCashBookMonthsSynced(targetSyncClient);
+
+  const isOrphanCashScanTemp = (d: DocumentRecord) =>
+    Boolean((d.extracted_data as any)?.is_cash_entry_receipt) ||
+    (!d.extracted_data && d.staff_notes === 'Kassenbeleg / Kassenbuch Scan');
+
+  const allDocs = dbService.getAll().filter((d) => !isOrphanCashScanTemp(d));
+  let docs = allDocs;
   if (req.user?.role === 'CLIENT') {
     if (reqClientId && reqClientId !== req.user.id) {
       return res.status(403).json({ error: 'Zugriff verweigert.' });
