@@ -586,22 +586,34 @@ export const cashEntryService = {
       return "Don't know / other";
     };
 
-    const parseGermanDate = (text: string): string => {
-      const m = text.match(/\b(\d{2})\.(\d{2})\.(\d{2,4})\b/);
-      if (!m) return new Date().toISOString().slice(0, 10);
-      const yr = m[3].length === 2 ? `20${m[3]}` : m[3];
-      return `${yr}-${m[2]}-${m[1]}`;
+    const parseAnyDate = (text: string): string => {
+      const ymd = text.match(/\b(\d{4})[./-](\d{2})[./-](\d{2})\b/);
+      if (ymd) return `${ymd[1]}-${ymd[2]}-${ymd[3]}`;
+      const dmy = text.match(/\b(\d{2})[./-](\d{2})[./-](\d{2,4})\b/);
+      if (!dmy) return new Date().toISOString().slice(0, 10);
+      const yr = dmy[3].length === 2 ? `20${dmy[3]}` : dmy[3];
+      return `${yr}-${dmy[2]}-${dmy[1]}`;
     };
 
     const parseAmount = (raw: string): number => {
-      let c = raw.replace(/\s/g, '').replace(/[€EUR]/gi, '');
-      if (c.includes(',') && c.includes('.')) {
+      let c = raw.replace(/\s/g, '').replace(/[€₹$EUR]/gi, '');
+      // Handle German (1.234,56) vs US/Indian (15,999 or 29,996.00)
+      if (/^\d{1,3}(,\d{3})+(\.\d{1,2})?$/.test(c)) {
+        c = c.replace(/,/g, '');
+      } else if (/^\d{1,3}(\.\d{3})+(,\d{1,2})?$/.test(c)) {
         c = c.replace(/\./g, '').replace(',', '.');
-      } else if (c.includes(',')) {
-        c = c.replace(',', '.');
+      } else if (c.includes(',') && !c.includes('.')) {
+        const afterComma = c.split(',').pop() || '';
+        c = afterComma.length === 3 ? c.replace(',', '') : c.replace(',', '.');
       }
       const n = Number(c);
       return Number.isFinite(n) ? Math.round(n * 100) / 100 : 0;
+    };
+
+    const isNoisyLine = (line: string): boolean => {
+      const letters = (line.match(/[A-Za-zÄÖÜäöüß]{2,}/g) || []).length;
+      const pipes = (line.match(/[|\\/_~`]/g) || []).length;
+      return letters < 2 || pipes >= 3;
     };
 
     const rows: Array<{
@@ -618,25 +630,30 @@ export const cashEntryService = {
     }
 
     const lines = rawText.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
-    const defaultDate = parseGermanDate(rawText);
+    const defaultDate = parseAnyDate(rawText);
     const vatRate = /\b7\s*%/.test(rawText) && !/\b19\s*%/.test(rawText) ? '7 %' : '19 %';
 
-    // Check if single receipt (Kassenbon with Summe / Gesamt / Total / Bar)
-    const totalLine = lines.find((l) =>
-      /\b(summe|gesamt|total|zu\s*zahlen|endbetrag|bar)\b/i.test(l)
+    // Check if single receipt / invoice (Gesamtbetrag / Summe / Total Amount / Balance Due / Bar)
+    const totalLine = [...lines].reverse().find((l) =>
+      /(total\s*amount|grand\s*total|balance\s*due|gesamtbetrag|endsumme|endbetrag|summe|gesamt|insgesamt|zu\s*zahlen|brutto)/i.test(l) &&
+      /\d+[.,]\d{1,2}/.test(l)
     );
-    const isSingleReceipt = Boolean(totalLine) && lines.length <= 60;
+    const isSingleReceipt =
+      Boolean(totalLine) ||
+      /\b(rechnung|invoice|quittung|kassenbon|beleg|ust-idnr|steuernummer|verkäufer)\b/i.test(rawText);
 
-    if (isSingleReceipt && totalLine) {
-      const amtMatch = totalLine.match(/(\d{1,5}[.,]\d{2})/);
-      const amt = amtMatch ? parseAmount(amtMatch[1]) : 0;
+    if (totalLine) {
+      const amtMatches = [...totalLine.matchAll(/(\d[\d.,]*\d|\d+[.,]\d{1,2})/g)];
+      const lastToken = amtMatches.length > 0 ? amtMatches[amtMatches.length - 1][1] : '';
+      const amt = lastToken ? parseAmount(lastToken) : 0;
       if (amt > 0) {
         const vendor =
           lines.find(
             (l) =>
+              !isNoisyLine(l) &&
               l.length >= 3 &&
               !/^\d+[.,]\d+$/.test(l) &&
-              !/^(datum|uhrzeit|bon|beleg|kasse|summe|mwst|ust)/i.test(l)
+              !/^(sample\s*bill|rechnung|invoice|verkäufer|käufer|datum|uhrzeit|bon|beleg|kasse|summe|mwst|ust|bill\s*from|bill\s*to)/i.test(l)
           ) || 'Kassenbeleg';
         const isInc = /tageslosung|einnahme|z-bon/i.test(rawText);
         rows.push({
@@ -651,26 +668,28 @@ export const cashEntryService = {
       }
     }
 
-    // Multi-line cash book page scan
+    // Multi-line cash book page scan (skip noisy OCR artifact lines)
     for (const line of lines) {
-      if (/\b(summe|übertrag|uebertrag|anfangsbestand|endbestand|saldo)\b/i.test(line)) {
+      if (isNoisyLine(line)) continue;
+      if (/\b(summe|übertrag|uebertrag|anfangsbestand|endbestand|saldo|subtotal|taxable|discount)\b/i.test(line)) {
         continue;
       }
-      const amtMatches = [...line.matchAll(/(\d{1,5}[.,]\d{2})\s*€?/g)];
+      const amtMatches = [...line.matchAll(/(\d{1,6}[.,]\d{1,2})\s*[€₹$]?/g)];
       if (amtMatches.length === 0) continue;
       const lastAmt = parseAmount(amtMatches[amtMatches.length - 1][1]);
       if (lastAmt <= 0 || lastAmt > 100000) continue;
 
-      const lineDate = /\b\d{2}\.\d{2}\.\d{2,4}\b/.test(line)
-        ? parseGermanDate(line)
+      const lineDate = /\b\d{2}[./-]\d{2}[./-]\d{2,4}\b/.test(line)
+        ? parseAnyDate(line)
         : defaultDate;
       const isInc = /\b(einnahme|losung|tageslosung|einlage|abhebung|\+)\b/i.test(line);
       const desc = line
-        .replace(/\b\d{2}\.\d{2}\.\d{2,4}\b/g, '')
-        .replace(/(\d{1,5}[.,]\d{2})\s*€?/g, '')
+        .replace(/\b\d{2}[./-]\d{2}[./-]\d{2,4}\b/g, '')
+        .replace(/(\d{1,6}[.,]\d{1,2})\s*[€₹$]?/g, '')
+        .replace(/[|]+/g, ' ')
         .replace(/\s+/g, ' ')
         .trim();
-      if (!desc) continue;
+      if (!desc || isNoisyLine(desc)) continue;
 
       rows.push({
         date: lineDate,
@@ -680,7 +699,7 @@ export const cashEntryService = {
         description: desc.slice(0, 120),
         vat_rate: vatRate,
       });
-      if (rows.length >= 25) break;
+      if (rows.length >= (isSingleReceipt ? 10 : 25)) break;
     }
 
     return { rows, rawText };
