@@ -1,15 +1,46 @@
+import 'dart:convert';
 import 'dart:io';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:http/http.dart' as http;
 import 'package:image_picker/image_picker.dart';
 import '../../../../core/l10n/translations.dart';
 import '../../../../core/theme/app_colors.dart';
 import '../../../../core/widgets/app_snackbar.dart';
 import '../../../../models/document_item.dart';
 import '../../../../services/api_service.dart';
+import '../../../../services/auth_service.dart';
 import '../../../authentication/models/user_model.dart';
 import 'cash_screen.dart';
+
+class CashCategoryOption {
+  final String key;
+  final bool isIncome;
+  final String labelEn;
+  final String labelDe;
+
+  const CashCategoryOption({
+    required this.key,
+    required this.isIncome,
+    required this.labelEn,
+    required this.labelDe,
+  });
+
+  factory CashCategoryOption.fromJson(Map<String, dynamic> json) {
+    final typeStr = (json['type'] ?? '').toString().toLowerCase();
+    final isInc = json['is_income'] == true || typeStr == 'einnahme';
+    final key = (json['key'] ?? '').toString();
+    return CashCategoryOption(
+      key: key,
+      isIncome: isInc,
+      labelEn: (json['label_en'] ?? key).toString(),
+      labelDe: (json['label_de'] ?? json['label_en'] ?? key).toString(),
+    );
+  }
+
+  String label(bool isDe) => isDe ? labelDe : labelEn;
+}
 
 class CashBookRowData {
   DateTime date;
@@ -17,8 +48,6 @@ class CashBookRowData {
   final TextEditingController amountController;
   String category;
   final TextEditingController textController;
-  bool isGross;
-  String vatRate; // '19 %', '7 %', 'none'
   String? receiptDocumentId;
   String? receiptFilename;
 
@@ -28,8 +57,6 @@ class CashBookRowData {
     required String amount,
     required this.category,
     required String text,
-    this.isGross = true,
-    this.vatRate = '19 %',
     this.receiptDocumentId,
     this.receiptFilename,
   })  : amountController = TextEditingController(text: amount),
@@ -68,6 +95,9 @@ class AddCashEntryScreen extends StatefulWidget {
 class _AddCashEntryScreenState extends State<AddCashEntryScreen> {
   final ImagePicker _picker = ImagePicker();
   final List<CashBookRowData> _rows = [];
+  List<CashCategoryOption> _categories = [];
+  bool _loadingCategories = true;
+  String? _categoriesError;
   bool _saving = false;
   bool _scanning = false;
   int? _attachingRowIdx;
@@ -88,10 +118,72 @@ class _AddCashEntryScreenState extends State<AddCashEntryScreen> {
         isIncome: widget.isIncome,
         amount: widget.initialAmount ?? '',
         category: widget.initialCategory ??
-            (widget.isIncome ? 'Daily takings' : 'Don\'t know / other'),
+            (widget.isIncome ? 'daily_takings' : 'fuel_car'),
         text: widget.initialDescription ?? '',
       ),
     );
+    _fetchCategories();
+  }
+
+  Future<void> _fetchCategories() async {
+    setState(() {
+      _loadingCategories = true;
+      _categoriesError = null;
+    });
+    try {
+      final headers = <String, String>{'Content-Type': 'application/json'};
+      final token = AuthService.instance.token;
+      if (token != null && token.isNotEmpty) {
+        headers['Authorization'] = 'Bearer $token';
+      }
+      final res = await http
+          .get(
+            Uri.parse('${ApiService.baseUrl}/cash-categories'),
+            headers: headers,
+          )
+          .timeout(const Duration(seconds: 12));
+
+      if (!mounted) return;
+      if (res.statusCode == 200) {
+        final decoded = jsonDecode(res.body);
+        final rawList = decoded is List
+            ? decoded
+            : (decoded is Map && decoded['categories'] is List
+                  ? decoded['categories'] as List
+                  : <dynamic>[]);
+        final parsed = rawList
+            .whereType<Map>()
+            .map((e) => CashCategoryOption.fromJson(Map<String, dynamic>.from(e)))
+            .where((c) => c.key.isNotEmpty)
+            .toList();
+
+        setState(() {
+          _categories = parsed;
+          _loadingCategories = false;
+          for (final row in _rows) {
+            final allowed = _categoriesForType(row.isIncome);
+            if (allowed.isNotEmpty && !allowed.any((c) => c.key == row.category)) {
+              row.category = allowed.first.key;
+            }
+          }
+        });
+      } else {
+        setState(() {
+          _loadingCategories = false;
+          _categoriesError = 'HTTP ${res.statusCode}';
+        });
+      }
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _loadingCategories = false;
+        _categoriesError = e.toString();
+      });
+    }
+  }
+
+  List<CashCategoryOption> _categoriesForType(bool isIncome) {
+    return _categories.where((c) => c.isIncome == isIncome).toList();
   }
 
   @override
@@ -221,7 +313,6 @@ class _AddCashEntryScreenState extends State<AddCashEntryScreen> {
       final rawRows = (res['rows'] is List) ? (res['rows'] as List) : [];
 
       if (rawRows.isEmpty) {
-        // Attach receipt to first empty row if OCR couldn't parse amounts
         setState(() {
           if (_rows.isNotEmpty) {
             _rows.first.receiptDocumentId = docId;
@@ -238,7 +329,6 @@ class _AddCashEntryScreenState extends State<AddCashEntryScreen> {
       }
 
       setState(() {
-        // Replace single blank placeholder row if untouched
         if (_rows.length == 1 &&
             _rows.first.amountController.text.trim().isEmpty &&
             _rows.first.textController.text.trim().isEmpty) {
@@ -249,15 +339,23 @@ class _AddCashEntryScreenState extends State<AddCashEntryScreen> {
           if (item is! Map) continue;
           final parsedDate = DateTime.tryParse((item['date'] ?? '').toString()) ??
               DateTime.now();
+          final isInc = item['is_income'] == true;
           final amt = (item['amount'] is num)
               ? (item['amount'] as num).toDouble()
               : double.tryParse((item['amount'] ?? '0').toString()) ?? 0.0;
+          final allowed = _categoriesForType(isInc);
+          final scannedCat = (item['category'] ?? '').toString();
+          final validKey = allowed.any((c) => c.key == scannedCat)
+              ? scannedCat
+              : (allowed.isNotEmpty
+                  ? allowed.first.key
+                  : (isInc ? 'daily_takings' : 'fuel_car'));
           _rows.add(
             CashBookRowData(
               date: parsedDate,
-              isIncome: item['is_income'] == true,
+              isIncome: isInc,
               amount: amt > 0 ? amt.toStringAsFixed(2) : '',
-              category: (item['category'] ?? "Don't know / other").toString(),
+              category: validKey,
               text: (item['description'] ?? '').toString(),
               receiptDocumentId: docId,
               receiptFilename: fname,
@@ -316,39 +414,6 @@ class _AddCashEntryScreenState extends State<AddCashEntryScreen> {
     }
   }
 
-  bool _categoryHasVat(bool isIncome, String category) {
-    if (isIncome) {
-      return category == 'Daily takings' ||
-          category == "Don't know / other income";
-    }
-    return category != 'Postage & shipping' &&
-        category != 'Cash paid into bank' &&
-        category != 'Private money taken out';
-  }
-
-  double _vatPercentValue(String vatRate) {
-    if (vatRate.startsWith('19')) return 19.0;
-    if (vatRate.startsWith('7')) return 7.0;
-    return 0.0;
-  }
-
-  ({double net, double vat, double gross}) _computeBreakdown(
-    CashBookRowData row,
-  ) {
-    final entered = _parseAmount(row.amountController.text);
-    final hasVat = _categoryHasVat(row.isIncome, row.category);
-    final pct = hasVat ? _vatPercentValue(row.vatRate) : 0.0;
-    if (entered <= 0) return (net: 0.0, vat: 0.0, gross: 0.0);
-    if (pct == 0.0) return (net: entered, vat: 0.0, gross: entered);
-    if (row.isGross) {
-      final net = entered / (1.0 + pct / 100.0);
-      return (net: net, vat: entered - net, gross: entered);
-    } else {
-      final gross = entered * (1.0 + pct / 100.0);
-      return (net: entered, vat: gross - entered, gross: gross);
-    }
-  }
-
   double _parseAmount(String raw) {
     var cleaned = raw.trim().replaceAll('€', '').replaceAll(' ', '');
     if (cleaned.contains(',')) {
@@ -358,8 +423,18 @@ class _AddCashEntryScreenState extends State<AddCashEntryScreen> {
   }
 
   Future<void> _submitAll() async {
-    setState(() => _saving = true);
     final isDe = Tr.currentLang == 'de';
+    if (_categories.isEmpty) {
+      AppSnackbar.error(
+        context,
+        isDe
+            ? 'Kategorien konnten nicht vom Server geladen werden.'
+            : 'Categories could not be loaded from server.',
+      );
+      return;
+    }
+
+    setState(() => _saving = true);
     CashEntry? lastCreated;
 
     try {
@@ -367,19 +442,14 @@ class _AddCashEntryScreenState extends State<AddCashEntryScreen> {
         final amt = _parseAmount(row.amountController.text);
         if (amt <= 0) continue;
 
+        final catOption = _categories.where((c) => c.key == row.category).firstOrNull;
         final title = row.textController.text.trim().isNotEmpty
             ? row.textController.text.trim()
-            : row.category;
+            : (catOption?.label(isDe) ?? row.category);
 
         final targetMonth = widget.month ?? row.date.month;
         final targetYear = widget.year ?? row.date.year;
-
-        final hasVat = _categoryHasVat(row.isIncome, row.category);
-        final breakdown = _computeBreakdown(row);
-        final grossAmount = double.parse(breakdown.gross.toStringAsFixed(2));
-        final effectiveVatRate = hasVat
-            ? (row.vatRate == 'none' ? '0 %' : row.vatRate)
-            : '0 %';
+        final grossAmount = double.parse(amt.toStringAsFixed(2));
 
         final apiRes = await ApiService.createCashEntry(
           clientId: widget.user.id,
@@ -387,9 +457,9 @@ class _AddCashEntryScreenState extends State<AddCashEntryScreen> {
           amount: grossAmount,
           isIncome: row.isIncome,
           category: row.category,
-          description: row.textController.text.trim().isEmpty ? null : row.textController.text.trim(),
-          isGross: hasVat ? row.isGross : true,
-          vatRate: effectiveVatRate,
+          description: row.textController.text.trim().isEmpty
+              ? null
+              : row.textController.text.trim(),
           entryDate: row.date,
           month: targetMonth,
           year: targetYear,
@@ -400,20 +470,22 @@ class _AddCashEntryScreenState extends State<AddCashEntryScreen> {
         if (apiRes['success'] == true && apiRes['entry'] is Map<String, dynamic>) {
           lastCreated = CashEntry.fromJson(apiRes['entry'] as Map<String, dynamic>);
         } else {
-          lastCreated = CashEntry(
-            title: title,
-            amount: amt,
-            isIncome: row.isIncome,
-            createdAt: row.date,
-            category: row.category,
-            description: row.textController.text.trim(),
+          if (!mounted) return;
+          setState(() => _saving = false);
+          AppSnackbar.error(
+            context,
+            (apiRes['error'] ?? (isDe ? 'Speichern fehlgeschlagen' : 'Save failed')).toString(),
           );
+          return;
         }
       }
 
       if (!mounted) return;
       setState(() => _saving = false);
-      AppSnackbar.success(context, isDe ? 'Einträge erfolgreich gespeichert' : 'Entries saved successfully');
+      AppSnackbar.success(
+        context,
+        isDe ? 'Einträge erfolgreich gespeichert' : 'Entries saved successfully',
+      );
       Navigator.pop(context, lastCreated);
     } catch (e) {
       if (!mounted) return;
@@ -428,789 +500,693 @@ class _AddCashEntryScreenState extends State<AddCashEntryScreen> {
       valueListenable: Tr.languageNotifier,
       builder: (context, lang, _) {
         final isDe = lang == 'de';
+        final incomeCategories = _categoriesForType(true);
+        final expenseCategories = _categoriesForType(false);
 
-    final incomeCategories = [
-      'Daily takings',
-      'Cash withdrawn from bank',
-      'Private money put in',
-      'Don\'t know / other income',
-    ];
-
-    final expenseCategories = [
-      'Goods for resale',
-      'Fuel & car',
-      'Office supplies',
-      'Postage & shipping',
-      'Meal with business partners',
-      'Cleaning',
-      'Repair',
-      'Travel & hotel',
-      'Cash paid into bank',
-      'Private money taken out',
-      'Don\'t know / other',
-    ];
-
-    return Scaffold(
-      backgroundColor: AppColors.background,
-      body: SafeArea(
-        child: Column(
-          children: [
-            // Top App Bar Header
-            Container(
-              padding: const EdgeInsets.fromLTRB(20, 16, 20, 14),
-              decoration: BoxDecoration(
-                color: AppColors.surface,
-                border: const Border(bottom: BorderSide(color: AppColors.borderLight)),
-                boxShadow: const [
-                  BoxShadow(color: Color(0x060A4B4E), blurRadius: 8, offset: Offset(0, 2)),
-                ],
-              ),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          isDe ? 'Aus Kassenbuch hinzufügen' : 'Add entries from cash book',
-                          style: const TextStyle(
-                            color: AppColors.textPrimary,
-                            fontSize: 18,
-                            fontWeight: FontWeight.w900,
-                          ),
-                        ),
-                        const SizedBox(height: 3),
-                        Text(
-                          isDe
-                              ? 'Handschriftliche Einträge Zeile für Zeile erfassen oder Seite scannen.'
-                              : 'Capture handwritten entries line by line or scan the page.',
-                          style: const TextStyle(
-                            color: AppColors.textSecondary,
-                            fontSize: 12,
-                            fontWeight: FontWeight.w500,
-                          ),
-                        ),
-                      ],
-                    ),
+        return Scaffold(
+          backgroundColor: AppColors.background,
+          body: SafeArea(
+            child: Column(
+              children: [
+                // Top App Bar Header
+                Container(
+                  padding: const EdgeInsets.fromLTRB(20, 16, 20, 14),
+                  decoration: const BoxDecoration(
+                    color: AppColors.surface,
+                    border: Border(bottom: BorderSide(color: AppColors.borderLight)),
+                    boxShadow: [
+                      BoxShadow(color: Color(0x060A4B4E), blurRadius: 8, offset: Offset(0, 2)),
+                    ],
                   ),
-                  GestureDetector(
-                    onTap: () => Navigator.pop(context),
-                    child: Container(
-                      width: 38,
-                      height: 38,
-                      decoration: BoxDecoration(
-                        color: AppColors.background,
-                        borderRadius: BorderRadius.circular(12),
-                        border: Border.all(color: AppColors.border),
-                      ),
-                      child: const Icon(Icons.close_rounded, color: AppColors.textPrimary, size: 20),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            // Scrollable Content Area
-            Expanded(
-              child: ListView(
-                physics: const BouncingScrollPhysics(),
-                padding: const EdgeInsets.fromLTRB(16, 16, 16, 24),
-                children: [
-                  // Photograph Page Banner Card
-                  GestureDetector(
-                    onTap: _scanning ? null : _photographPage,
-                    child: Container(
-                      padding: const EdgeInsets.all(16),
-                      decoration: BoxDecoration(
-                        gradient: const LinearGradient(
-                          colors: [Color(0xFF0A4B4E), Color(0xFF10787D)],
-                          begin: Alignment.topLeft,
-                          end: Alignment.bottomRight,
-                        ),
-                        borderRadius: BorderRadius.circular(18),
-                        boxShadow: const [
-                          BoxShadow(color: Color(0x1A0A4B4E), blurRadius: 10, offset: Offset(0, 4)),
-                        ],
-                      ),
-                      child: Row(
-                        children: [
-                          Container(
-                            padding: const EdgeInsets.all(12),
-                            decoration: BoxDecoration(
-                              color: Colors.white.withOpacity(0.2),
-                              borderRadius: BorderRadius.circular(14),
-                            ),
-                            child: _scanning
-                                ? const SizedBox(
-                                    width: 24,
-                                    height: 24,
-                                    child: CircularProgressIndicator(
-                                      color: Colors.white,
-                                      strokeWidth: 2.2,
-                                    ),
-                                  )
-                                : const Icon(Icons.camera_alt_rounded, color: Colors.white, size: 24),
-                          ),
-                          const SizedBox(width: 14),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  _scanning
-                                      ? (isDe ? 'OCR scannt Beleg...' : 'Scanning receipt with OCR...')
-                                      : (isDe ? 'Beleg / Seite fotografieren (OCR)' : 'Scan receipt or page (OCR)'),
-                                  style: const TextStyle(
-                                    color: Colors.white,
-                                    fontSize: 15,
-                                    fontWeight: FontWeight.w900,
-                                  ),
-                                ),
-                                const SizedBox(height: 2),
-                                Text(
-                                  isDe ? 'KI liest das Kassenbuch und füllt Einträge aus' : 'AI reads lines and populates entries automatically',
-                                  style: const TextStyle(
-                                    color: Colors.white70,
-                                    fontSize: 11.5,
-                                    fontWeight: FontWeight.w600,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                          const Icon(Icons.arrow_forward_ios_rounded, color: Colors.white70, size: 16),
-                        ],
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 18),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  child: Row(
                     children: [
-                      Text(
-                        isDe ? 'Buchungszeilen (${_rows.length})' : 'Entry Rows (${_rows.length})',
-                        style: const TextStyle(
-                          color: AppColors.textPrimary,
-                          fontSize: 14,
-                          fontWeight: FontWeight.w800,
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              isDe ? 'Aus Kassenbuch hinzufügen' : 'Add entries from cash book',
+                              style: const TextStyle(
+                                color: AppColors.textPrimary,
+                                fontSize: 18,
+                                fontWeight: FontWeight.w900,
+                              ),
+                            ),
+                            const SizedBox(height: 3),
+                            Text(
+                              isDe
+                                  ? 'Handschriftliche Einträge Zeile für Zeile erfassen oder Seite scannen.'
+                                  : 'Capture handwritten entries line by line or scan the page.',
+                              style: const TextStyle(
+                                color: AppColors.textSecondary,
+                                fontSize: 12,
+                                fontWeight: FontWeight.w500,
+                              ),
+                            ),
+                          ],
                         ),
                       ),
-                      TextButton.icon(
-                        onPressed: () {
-                          setState(() {
-                            _rows.add(
-                              CashBookRowData(
-                                date: DateTime.now(),
-                                isIncome: widget.isIncome,
-                                amount: '',
-                                category: widget.isIncome ? 'Daily takings' : 'Don\'t know / other',
-                                text: '',
-                              ),
-                            );
-                          });
-                        },
-                        icon: const Icon(Icons.add_circle_outline_rounded, size: 16, color: AppColors.primary),
-                        label: Text(
-                          isDe ? 'Zeile hinzufügen' : 'Add Row',
-                          style: const TextStyle(color: AppColors.primary, fontWeight: FontWeight.w800, fontSize: 13),
+                      GestureDetector(
+                        onTap: () => Navigator.pop(context),
+                        child: Container(
+                          width: 38,
+                          height: 38,
+                          decoration: BoxDecoration(
+                            color: AppColors.background,
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(color: AppColors.border),
+                          ),
+                          child: const Icon(Icons.close_rounded, color: AppColors.textPrimary, size: 20),
                         ),
                       ),
                     ],
                   ),
-                  const SizedBox(height: 8),
-                  // Mobile Card List for Entries
-                  ..._rows.asMap().entries.map((entry) {
-                    final index = entry.key;
-                    final row = entry.value;
-                    final categories = row.isIncome ? incomeCategories : expenseCategories;
-                    if (!categories.contains(row.category)) {
-                      row.category = categories.first;
-                    }
-
-                    return Container(
-                      margin: const EdgeInsets.only(bottom: 14),
-                      padding: const EdgeInsets.all(14),
-                      decoration: BoxDecoration(
-                        color: AppColors.surface,
-                        borderRadius: BorderRadius.circular(16),
-                        border: Border.all(color: AppColors.border),
-                        boxShadow: const [
-                          BoxShadow(color: Color(0x060A4B4E), blurRadius: 6, offset: Offset(0, 2)),
-                        ],
-                      ),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          // Card Top Row: Number & Delete
-                          Row(
-                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                            children: [
-                              Container(
-                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                                decoration: BoxDecoration(
-                                  color: AppColors.background,
-                                  borderRadius: BorderRadius.circular(8),
-                                  border: Border.all(color: AppColors.border),
-                                ),
-                                child: Text(
-                                  '# ${index + 1}',
-                                  style: const TextStyle(
-                                    color: AppColors.textPrimary,
-                                    fontSize: 11,
-                                    fontWeight: FontWeight.w800,
-                                  ),
-                                ),
-                              ),
-                              if (_rows.length > 1)
-                                GestureDetector(
-                                  onTap: () {
-                                    setState(() {
-                                      _rows.removeAt(index);
-                                    });
-                                  },
-                                  child: Container(
-                                    padding: const EdgeInsets.all(6),
-                                    decoration: BoxDecoration(
-                                      color: const Color(0xFFEF4444).withOpacity(0.1),
-                                      borderRadius: BorderRadius.circular(8),
-                                    ),
-                                    child: const Icon(Icons.delete_outline_rounded, color: Color(0xFFEF4444), size: 16),
-                                  ),
-                                ),
-                            ],
-                          ),
-                          const SizedBox(height: 12),
-                          // Type & Amount Row
-                          Row(
-                            children: [
-                              // Type Selector
-                              Expanded(
-                                flex: 4,
+                ),
+                // Scrollable Content Area
+                Expanded(
+                  child: _loadingCategories
+                      ? const Center(
+                          child: CircularProgressIndicator(color: AppColors.primary),
+                        )
+                      : _categoriesError != null && _categories.isEmpty
+                          ? Center(
+                              child: Padding(
+                                padding: const EdgeInsets.all(24),
                                 child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  mainAxisSize: MainAxisSize.min,
                                   children: [
                                     Text(
-                                      isDe ? 'Typ' : 'Type',
-                                      style: const TextStyle(color: AppColors.textSecondary, fontSize: 11, fontWeight: FontWeight.w700),
+                                      isDe
+                                          ? 'Kategorien konnten nicht geladen werden ($_categoriesError)'
+                                          : 'Could not load categories ($_categoriesError)',
+                                      textAlign: TextAlign.center,
+                                      style: const TextStyle(
+                                        color: AppColors.textPrimary,
+                                        fontWeight: FontWeight.w700,
+                                      ),
                                     ),
-                                    const SizedBox(height: 4),
-                                    Container(
-                                      padding: const EdgeInsets.symmetric(horizontal: 10),
-                                      decoration: BoxDecoration(
-                                        color: AppColors.background,
-                                        borderRadius: BorderRadius.circular(10),
-                                        border: Border.all(color: AppColors.border),
-                                      ),
-                                      child: DropdownButtonHideUnderline(
-                                        child: DropdownButton<bool>(
-                                          value: row.isIncome,
-                                          isExpanded: true,
-                                          dropdownColor: AppColors.surface,
-                                          style: const TextStyle(color: AppColors.textPrimary, fontSize: 13, fontWeight: FontWeight.w700),
-                                          items: [
-                                            DropdownMenuItem(
-                                              value: false,
-                                              child: Text(isDe ? 'Ausgabe' : 'Expense', style: const TextStyle(color: Color(0xFFEF4444), fontWeight: FontWeight.w800)),
-                                            ),
-                                            DropdownMenuItem(
-                                              value: true,
-                                              child: Text(isDe ? 'Einnahme' : 'Income', style: const TextStyle(color: Color(0xFF10B981), fontWeight: FontWeight.w800)),
-                                            ),
-                                          ],
-                                          onChanged: (val) {
-                                            if (val != null) {
-                                              setState(() {
-                                                row.isIncome = val;
-                                                final newCats = val ? incomeCategories : expenseCategories;
-                                                row.category = newCats.first;
-                                              });
-                                            }
-                                          },
-                                        ),
-                                      ),
+                                    const SizedBox(height: 12),
+                                    ElevatedButton(
+                                      onPressed: _fetchCategories,
+                                      child: Text(isDe ? 'Erneut versuchen' : 'Retry'),
                                     ),
                                   ],
                                 ),
                               ),
-                              const SizedBox(width: 10),
-                              // Amount Field
-                              Expanded(
-                                flex: 5,
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Row(
-                                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                                      children: [
-                                        Expanded(
-                                          child: Text(
-                                            _categoryHasVat(row.isIncome, row.category)
-                                                ? (row.isGross
-                                                    ? (isDe ? 'Betrag (Brutto)' : 'Amount (Gross)')
-                                                    : (isDe ? 'Betrag (Netto)' : 'Amount (Net)'))
-                                                : (isDe ? 'Betrag (€)' : 'Amount (€)'),
-                                            overflow: TextOverflow.ellipsis,
-                                            style: const TextStyle(color: AppColors.textSecondary, fontSize: 11, fontWeight: FontWeight.w700),
-                                          ),
-                                        ),
-                                        if (_categoryHasVat(row.isIncome, row.category))
-                                          Container(
-                                            padding: const EdgeInsets.all(2),
-                                            decoration: BoxDecoration(
-                                              color: AppColors.background,
-                                              borderRadius: BorderRadius.circular(8),
-                                              border: Border.all(color: AppColors.border),
-                                            ),
-                                            child: Row(
-                                              mainAxisSize: MainAxisSize.min,
-                                              children: [
-                                                _grossNetChip(
-                                                  label: isDe ? 'Brutto' : 'Gross',
-                                                  selected: row.isGross,
-                                                  onTap: () => setState(() => row.isGross = true),
-                                                ),
-                                                _grossNetChip(
-                                                  label: isDe ? 'Netto' : 'Net',
-                                                  selected: !row.isGross,
-                                                  onTap: () => setState(() => row.isGross = false),
-                                                ),
-                                              ],
-                                            ),
-                                          ),
+                            )
+                          : ListView(
+                              physics: const BouncingScrollPhysics(),
+                              padding: const EdgeInsets.fromLTRB(16, 16, 16, 24),
+                              children: [
+                                // Photograph Page Banner Card
+                                GestureDetector(
+                                  onTap: _scanning ? null : _photographPage,
+                                  child: Container(
+                                    padding: const EdgeInsets.all(16),
+                                    decoration: BoxDecoration(
+                                      gradient: const LinearGradient(
+                                        colors: [Color(0xFF0A4B4E), Color(0xFF10787D)],
+                                        begin: Alignment.topLeft,
+                                        end: Alignment.bottomRight,
+                                      ),
+                                      borderRadius: BorderRadius.circular(18),
+                                      boxShadow: const [
+                                        BoxShadow(color: Color(0x1A0A4B4E), blurRadius: 10, offset: Offset(0, 4)),
                                       ],
                                     ),
-                                    const SizedBox(height: 4),
-                                    TextField(
-                                      controller: row.amountController,
-                                      onChanged: (_) => setState(() {}),
-                                      keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                                      style: const TextStyle(color: AppColors.textPrimary, fontSize: 14, fontWeight: FontWeight.w900),
-                                      decoration: InputDecoration(
-                                        hintText: '0,00',
-                                        hintStyle: TextStyle(color: AppColors.textSecondary.withOpacity(0.4)),
-                                        filled: true,
-                                        fillColor: AppColors.background,
-                                        contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                                        suffixText: '€',
-                                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(10), borderSide: const BorderSide(color: AppColors.border)),
-                                        enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(10), borderSide: const BorderSide(color: AppColors.border)),
-                                        focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(10), borderSide: const BorderSide(color: AppColors.primary)),
+                                    child: Row(
+                                      children: [
+                                        Container(
+                                          padding: const EdgeInsets.all(12),
+                                          decoration: BoxDecoration(
+                                            color: Colors.white.withOpacity(0.2),
+                                            borderRadius: BorderRadius.circular(14),
+                                          ),
+                                          child: _scanning
+                                              ? const SizedBox(
+                                                  width: 24,
+                                                  height: 24,
+                                                  child: CircularProgressIndicator(
+                                                    color: Colors.white,
+                                                    strokeWidth: 2.2,
+                                                  ),
+                                                )
+                                              : const Icon(Icons.camera_alt_rounded, color: Colors.white, size: 24),
+                                        ),
+                                        const SizedBox(width: 14),
+                                        Expanded(
+                                          child: Column(
+                                            crossAxisAlignment: CrossAxisAlignment.start,
+                                            children: [
+                                              Text(
+                                                _scanning
+                                                    ? (isDe ? 'OCR scannt Beleg...' : 'Scanning receipt with OCR...')
+                                                    : (isDe ? 'Beleg / Seite fotografieren (OCR)' : 'Scan receipt or page (OCR)'),
+                                                style: const TextStyle(
+                                                  color: Colors.white,
+                                                  fontSize: 15,
+                                                  fontWeight: FontWeight.w900,
+                                                ),
+                                              ),
+                                              const SizedBox(height: 2),
+                                              Text(
+                                                isDe
+                                                    ? 'KI liest das Kassenbuch und füllt Einträge aus'
+                                                    : 'AI reads lines and populates entries automatically',
+                                                style: const TextStyle(
+                                                  color: Colors.white70,
+                                                  fontSize: 11.5,
+                                                  fontWeight: FontWeight.w600,
+                                                ),
+                                              ),
+                                            ],
+                                          ),
+                                        ),
+                                        const Icon(Icons.arrow_forward_ios_rounded, color: Colors.white70, size: 16),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(height: 18),
+                                Row(
+                                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                  children: [
+                                    Text(
+                                      isDe ? 'Buchungszeilen (${_rows.length})' : 'Entry Rows (${_rows.length})',
+                                      style: const TextStyle(
+                                        color: AppColors.textPrimary,
+                                        fontSize: 14,
+                                        fontWeight: FontWeight.w800,
+                                      ),
+                                    ),
+                                    TextButton.icon(
+                                      onPressed: () {
+                                        final defaultCats = widget.isIncome ? incomeCategories : expenseCategories;
+                                        setState(() {
+                                          _rows.add(
+                                            CashBookRowData(
+                                              date: DateTime.now(),
+                                              isIncome: widget.isIncome,
+                                              amount: '',
+                                              category: defaultCats.isNotEmpty
+                                                  ? defaultCats.first.key
+                                                  : (widget.isIncome ? 'daily_takings' : 'fuel_car'),
+                                              text: '',
+                                            ),
+                                          );
+                                        });
+                                      },
+                                      icon: const Icon(Icons.add_circle_outline_rounded, size: 16, color: AppColors.primary),
+                                      label: Text(
+                                        isDe ? 'Zeile hinzufügen' : 'Add Row',
+                                        style: const TextStyle(
+                                          color: AppColors.primary,
+                                          fontWeight: FontWeight.w800,
+                                          fontSize: 13,
+                                        ),
                                       ),
                                     ),
                                   ],
                                 ),
-                              ),
-                            ],
-                          ),
-                          const SizedBox(height: 10),
-                          // Date & Category Row
-                          Row(
-                            children: [
-                              // Date Picker
-                              Expanded(
-                                flex: 5,
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Text(
-                                      isDe ? 'Datum' : 'Date',
-                                      style: const TextStyle(color: AppColors.textSecondary, fontSize: 11, fontWeight: FontWeight.w700),
+                                const SizedBox(height: 8),
+                                // Mobile Card List for Entries
+                                ..._rows.asMap().entries.map((entry) {
+                                  final index = entry.key;
+                                  final row = entry.value;
+                                  final categories = row.isIncome ? incomeCategories : expenseCategories;
+                                  if (categories.isNotEmpty && !categories.any((c) => c.key == row.category)) {
+                                    row.category = categories.first.key;
+                                  }
+
+                                  return Container(
+                                    margin: const EdgeInsets.only(bottom: 14),
+                                    padding: const EdgeInsets.all(14),
+                                    decoration: BoxDecoration(
+                                      color: AppColors.surface,
+                                      borderRadius: BorderRadius.circular(16),
+                                      border: Border.all(color: AppColors.border),
+                                      boxShadow: const [
+                                        BoxShadow(color: Color(0x060A4B4E), blurRadius: 6, offset: Offset(0, 2)),
+                                      ],
                                     ),
-                                    const SizedBox(height: 4),
-                                    GestureDetector(
-                                      onTap: () async {
-                                        final picked = await showDatePicker(
-                                          context: context,
-                                          initialDate: row.date,
-                                          firstDate: DateTime(2020),
-                                          lastDate: DateTime(2030),
-                                        );
-                                        if (picked != null) {
-                                          setState(() => row.date = picked);
-                                        }
-                                      },
-                                      child: Container(
-                                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
-                                        decoration: BoxDecoration(
-                                          color: AppColors.background,
-                                          borderRadius: BorderRadius.circular(10),
-                                          border: Border.all(color: AppColors.border),
-                                        ),
-                                        child: Row(
+                                    child: Column(
+                                      crossAxisAlignment: CrossAxisAlignment.start,
+                                      children: [
+                                        // Card Top Row: Number & Delete
+                                        Row(
                                           mainAxisAlignment: MainAxisAlignment.spaceBetween,
                                           children: [
-                                            Text(
-                                              '${row.date.day.toString().padLeft(2, '0')}.${row.date.month.toString().padLeft(2, '0')}.${row.date.year}',
-                                              style: const TextStyle(color: AppColors.textPrimary, fontSize: 12.5, fontWeight: FontWeight.w700),
+                                            Container(
+                                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                                              decoration: BoxDecoration(
+                                                color: AppColors.background,
+                                                borderRadius: BorderRadius.circular(8),
+                                                border: Border.all(color: AppColors.border),
+                                              ),
+                                              child: Text(
+                                                '# ${index + 1}',
+                                                style: const TextStyle(
+                                                  color: AppColors.textPrimary,
+                                                  fontSize: 11,
+                                                  fontWeight: FontWeight.w800,
+                                                ),
+                                              ),
                                             ),
-                                            const Icon(Icons.calendar_today_rounded, color: AppColors.textSecondary, size: 14),
+                                            if (_rows.length > 1)
+                                              GestureDetector(
+                                                onTap: () {
+                                                  setState(() {
+                                                    _rows[index].dispose();
+                                                    _rows.removeAt(index);
+                                                  });
+                                                },
+                                                child: Container(
+                                                  padding: const EdgeInsets.all(6),
+                                                  decoration: BoxDecoration(
+                                                    color: const Color(0xFFEF4444).withOpacity(0.1),
+                                                    borderRadius: BorderRadius.circular(8),
+                                                  ),
+                                                  child: const Icon(
+                                                    Icons.delete_outline_rounded,
+                                                    color: Color(0xFFEF4444),
+                                                    size: 16,
+                                                  ),
+                                                ),
+                                              ),
                                           ],
                                         ),
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                              const SizedBox(width: 10),
-                              // Category Dropdown
-                              Expanded(
-                                flex: 6,
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Text(
-                                      isDe ? 'Kategorie' : 'Category (For)',
-                                      style: const TextStyle(color: AppColors.textSecondary, fontSize: 11, fontWeight: FontWeight.w700),
-                                    ),
-                                    const SizedBox(height: 4),
-                                    Container(
-                                      padding: const EdgeInsets.symmetric(horizontal: 10),
-                                      decoration: BoxDecoration(
-                                        color: AppColors.background,
-                                        borderRadius: BorderRadius.circular(10),
-                                        border: Border.all(color: AppColors.border),
-                                      ),
-                                      child: DropdownButtonHideUnderline(
-                                        child: DropdownButton<String>(
-                                          value: row.category,
-                                          isExpanded: true,
-                                          dropdownColor: AppColors.surface,
-                                          style: const TextStyle(color: AppColors.textPrimary, fontSize: 12, fontWeight: FontWeight.w700),
-                                          items: categories.map((cat) {
-                                            return DropdownMenuItem(
-                                              value: cat,
-                                              child: Text(cat, overflow: TextOverflow.ellipsis, style: const TextStyle(color: AppColors.textPrimary)),
-                                            );
-                                          }).toList(),
-                                          onChanged: (val) {
-                                            if (val != null) {
-                                              setState(() => row.category = val);
-                                            }
-                                          },
+                                        const SizedBox(height: 12),
+                                        // Type & Amount Row
+                                        Row(
+                                          children: [
+                                            // Type Selector
+                                            Expanded(
+                                              flex: 4,
+                                              child: Column(
+                                                crossAxisAlignment: CrossAxisAlignment.start,
+                                                children: [
+                                                  Text(
+                                                    isDe ? 'Typ' : 'Type',
+                                                    style: const TextStyle(
+                                                      color: AppColors.textSecondary,
+                                                      fontSize: 11,
+                                                      fontWeight: FontWeight.w700,
+                                                    ),
+                                                  ),
+                                                  const SizedBox(height: 4),
+                                                  Container(
+                                                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                                                    decoration: BoxDecoration(
+                                                      color: AppColors.background,
+                                                      borderRadius: BorderRadius.circular(10),
+                                                      border: Border.all(color: AppColors.border),
+                                                    ),
+                                                    child: DropdownButtonHideUnderline(
+                                                      child: DropdownButton<bool>(
+                                                        value: row.isIncome,
+                                                        isExpanded: true,
+                                                        dropdownColor: AppColors.surface,
+                                                        style: const TextStyle(
+                                                          color: AppColors.textPrimary,
+                                                          fontSize: 13,
+                                                          fontWeight: FontWeight.w700,
+                                                        ),
+                                                        items: [
+                                                          DropdownMenuItem(
+                                                            value: false,
+                                                            child: Text(
+                                                              isDe ? 'Ausgabe' : 'Expense',
+                                                              style: const TextStyle(
+                                                                color: Color(0xFFEF4444),
+                                                                fontWeight: FontWeight.w800,
+                                                              ),
+                                                            ),
+                                                          ),
+                                                          DropdownMenuItem(
+                                                            value: true,
+                                                            child: Text(
+                                                              isDe ? 'Einnahme' : 'Income',
+                                                              style: const TextStyle(
+                                                                color: Color(0xFF10B981),
+                                                                fontWeight: FontWeight.w800,
+                                                              ),
+                                                            ),
+                                                          ),
+                                                        ],
+                                                        onChanged: (val) {
+                                                          if (val != null) {
+                                                            setState(() {
+                                                              row.isIncome = val;
+                                                              final newCats = val ? incomeCategories : expenseCategories;
+                                                              if (newCats.isNotEmpty) {
+                                                                row.category = newCats.first.key;
+                                                              }
+                                                            });
+                                                          }
+                                                        },
+                                                      ),
+                                                    ),
+                                                  ),
+                                                ],
+                                              ),
+                                            ),
+                                            const SizedBox(width: 10),
+                                            // Amount Field
+                                            Expanded(
+                                              flex: 5,
+                                              child: Column(
+                                                crossAxisAlignment: CrossAxisAlignment.start,
+                                                children: [
+                                                  Text(
+                                                    isDe ? 'Betrag (€)' : 'Amount (€)',
+                                                    overflow: TextOverflow.ellipsis,
+                                                    style: const TextStyle(
+                                                      color: AppColors.textSecondary,
+                                                      fontSize: 11,
+                                                      fontWeight: FontWeight.w700,
+                                                    ),
+                                                  ),
+                                                  const SizedBox(height: 4),
+                                                  TextField(
+                                                    controller: row.amountController,
+                                                    onChanged: (_) => setState(() {}),
+                                                    keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                                                    style: const TextStyle(
+                                                      color: AppColors.textPrimary,
+                                                      fontSize: 14,
+                                                      fontWeight: FontWeight.w900,
+                                                    ),
+                                                    decoration: InputDecoration(
+                                                      hintText: '0,00',
+                                                      hintStyle: TextStyle(
+                                                        color: AppColors.textSecondary.withOpacity(0.4),
+                                                      ),
+                                                      filled: true,
+                                                      fillColor: AppColors.background,
+                                                      contentPadding: const EdgeInsets.symmetric(
+                                                        horizontal: 12,
+                                                        vertical: 10,
+                                                      ),
+                                                      suffixText: '€',
+                                                      border: OutlineInputBorder(
+                                                        borderRadius: BorderRadius.circular(10),
+                                                        borderSide: const BorderSide(color: AppColors.border),
+                                                      ),
+                                                      enabledBorder: OutlineInputBorder(
+                                                        borderRadius: BorderRadius.circular(10),
+                                                        borderSide: const BorderSide(color: AppColors.border),
+                                                      ),
+                                                      focusedBorder: OutlineInputBorder(
+                                                        borderRadius: BorderRadius.circular(10),
+                                                        borderSide: const BorderSide(color: AppColors.primary),
+                                                      ),
+                                                    ),
+                                                  ),
+                                                ],
+                                              ),
+                                            ),
+                                          ],
                                         ),
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                            ],
-                          ),
-                          if (_categoryHasVat(row.isIncome, row.category)) ...[
-                            const SizedBox(height: 12),
-                            _buildVatSection(row, isDe),
-                          ],
-                          const SizedBox(height: 10),
-                          // Text Field
-                          Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                isDe ? 'Buchungstext / Beschreibung' : 'Text / Description',
-                                style: const TextStyle(color: AppColors.textSecondary, fontSize: 11, fontWeight: FontWeight.w700),
-                              ),
-                              const SizedBox(height: 4),
-                              TextField(
-                                controller: row.textController,
-                                style: const TextStyle(color: AppColors.textPrimary, fontSize: 12.5),
-                                decoration: InputDecoration(
-                                  hintText: isDe ? 'z. B. Büromaterial gekauft' : 'e.g. bought stationery',
-                                  hintStyle: TextStyle(color: AppColors.textSecondary.withOpacity(0.4)),
-                                  filled: true,
-                                  fillColor: AppColors.background,
-                                  contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(10), borderSide: const BorderSide(color: AppColors.border)),
-                                  enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(10), borderSide: const BorderSide(color: AppColors.border)),
-                                  focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(10), borderSide: const BorderSide(color: AppColors.primary)),
-                                ),
-                              ),
-                              const SizedBox(height: 10),
-                              OutlinedButton.icon(
-                                onPressed: _attachingRowIdx == index
-                                    ? null
-                                    : () => _attachReceiptToRow(index),
-                                style: OutlinedButton.styleFrom(
-                                  foregroundColor: row.receiptFilename != null
-                                      ? AppColors.emeraldIcon
-                                      : AppColors.primary,
-                                  side: BorderSide(
-                                    color: row.receiptFilename != null
-                                        ? AppColors.emeraldIcon
-                                        : AppColors.border,
-                                  ),
-                                  shape: RoundedRectangleBorder(
-                                    borderRadius: BorderRadius.circular(10),
-                                  ),
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 12,
-                                    vertical: 10,
-                                  ),
-                                ),
-                                icon: _attachingRowIdx == index
-                                    ? const SizedBox(
-                                        width: 16,
-                                        height: 16,
-                                        child: CircularProgressIndicator(
-                                          strokeWidth: 2,
-                                          color: AppColors.primary,
+                                        const SizedBox(height: 10),
+                                        // Date & Category Row (Only category list from GET /api/cash-categories)
+                                        Row(
+                                          children: [
+                                            // Date Picker
+                                            Expanded(
+                                              flex: 5,
+                                              child: Column(
+                                                crossAxisAlignment: CrossAxisAlignment.start,
+                                                children: [
+                                                  Text(
+                                                    isDe ? 'Datum' : 'Date',
+                                                    style: const TextStyle(
+                                                      color: AppColors.textSecondary,
+                                                      fontSize: 11,
+                                                      fontWeight: FontWeight.w700,
+                                                    ),
+                                                  ),
+                                                  const SizedBox(height: 4),
+                                                  GestureDetector(
+                                                    onTap: () async {
+                                                      final picked = await showDatePicker(
+                                                        context: context,
+                                                        initialDate: row.date,
+                                                        firstDate: DateTime(2020),
+                                                        lastDate: DateTime(2030),
+                                                      );
+                                                      if (picked != null) {
+                                                        setState(() => row.date = picked);
+                                                      }
+                                                    },
+                                                    child: Container(
+                                                      padding: const EdgeInsets.symmetric(
+                                                        horizontal: 12,
+                                                        vertical: 11,
+                                                      ),
+                                                      decoration: BoxDecoration(
+                                                        color: AppColors.background,
+                                                        borderRadius: BorderRadius.circular(10),
+                                                        border: Border.all(color: AppColors.border),
+                                                      ),
+                                                      child: Row(
+                                                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                                        children: [
+                                                          Text(
+                                                            '${row.date.day.toString().padLeft(2, '0')}.${row.date.month.toString().padLeft(2, '0')}.${row.date.year}',
+                                                            style: const TextStyle(
+                                                              color: AppColors.textPrimary,
+                                                              fontSize: 12.5,
+                                                              fontWeight: FontWeight.w700,
+                                                            ),
+                                                          ),
+                                                          const Icon(
+                                                            Icons.calendar_today_rounded,
+                                                            color: AppColors.textSecondary,
+                                                            size: 14,
+                                                          ),
+                                                        ],
+                                                      ),
+                                                    ),
+                                                  ),
+                                                ],
+                                              ),
+                                            ),
+                                            const SizedBox(width: 10),
+                                            // Category Dropdown (strictly from GET /api/cash-categories, no account/BU or free category)
+                                            Expanded(
+                                              flex: 6,
+                                              child: Column(
+                                                crossAxisAlignment: CrossAxisAlignment.start,
+                                                children: [
+                                                  Text(
+                                                    isDe ? 'Kategorie' : 'Category (For)',
+                                                    style: const TextStyle(
+                                                      color: AppColors.textSecondary,
+                                                      fontSize: 11,
+                                                      fontWeight: FontWeight.w700,
+                                                    ),
+                                                  ),
+                                                  const SizedBox(height: 4),
+                                                  Container(
+                                                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                                                    decoration: BoxDecoration(
+                                                      color: AppColors.background,
+                                                      borderRadius: BorderRadius.circular(10),
+                                                      border: Border.all(color: AppColors.border),
+                                                    ),
+                                                    child: DropdownButtonHideUnderline(
+                                                      child: DropdownButton<String>(
+                                                        value: categories.any((c) => c.key == row.category)
+                                                            ? row.category
+                                                            : (categories.isNotEmpty ? categories.first.key : null),
+                                                        isExpanded: true,
+                                                        dropdownColor: AppColors.surface,
+                                                        style: const TextStyle(
+                                                          color: AppColors.textPrimary,
+                                                          fontSize: 12,
+                                                          fontWeight: FontWeight.w700,
+                                                        ),
+                                                        items: categories.map((cat) {
+                                                          return DropdownMenuItem<String>(
+                                                            value: cat.key,
+                                                            child: Text(
+                                                              cat.label(isDe),
+                                                              overflow: TextOverflow.ellipsis,
+                                                              style: const TextStyle(color: AppColors.textPrimary),
+                                                            ),
+                                                          );
+                                                        }).toList(),
+                                                        onChanged: (val) {
+                                                          if (val != null) {
+                                                            setState(() => row.category = val);
+                                                          }
+                                                        },
+                                                      ),
+                                                    ),
+                                                  ),
+                                                ],
+                                              ),
+                                            ),
+                                          ],
                                         ),
-                                      )
-                                    : Icon(
-                                        row.receiptFilename != null
-                                            ? Icons.check_circle_rounded
-                                            : Icons.attach_file_rounded,
-                                        size: 16,
-                                      ),
-                                label: Text(
-                                  row.receiptFilename != null
-                                      ? '📎 ${row.receiptFilename}'
-                                      : (isDe
-                                          ? 'Kassenbon / PDF anhängen (optional)'
-                                          : 'Attach receipt / PDF (optional)'),
-                                  overflow: TextOverflow.ellipsis,
-                                  style: const TextStyle(
-                                    fontSize: 12,
-                                    fontWeight: FontWeight.w700,
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
-                        ],
-                      ),
-                    );
-                  }),
-                ],
-              ),
-            ),
-            // Bottom Action Bar
-            Container(
-              padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
-              decoration: BoxDecoration(
-                color: AppColors.surface,
-                border: const Border(top: BorderSide(color: AppColors.borderLight)),
-              ),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: OutlinedButton(
-                      onPressed: () => Navigator.pop(context),
-                      style: OutlinedButton.styleFrom(
-                        padding: const EdgeInsets.symmetric(vertical: 13),
-                        side: const BorderSide(color: AppColors.border),
-                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                      ),
-                      child: Text(
-                        isDe ? 'Abbrechen' : 'Cancel',
-                        style: const TextStyle(color: AppColors.textPrimary, fontWeight: FontWeight.w800, fontSize: 13.5),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    flex: 2,
-                    child: ElevatedButton(
-                      onPressed: _saving ? null : _submitAll,
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: const Color(0xFF10B981),
-                        foregroundColor: Colors.white,
-                        elevation: 0,
-                        padding: const EdgeInsets.symmetric(vertical: 13),
-                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                      ),
-                      child: _saving
-                          ? const SizedBox(
-                              width: 20,
-                              height: 20,
-                              child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
-                            )
-                          : Text(
-                              isDe ? 'Alle Zeilen hinzufügen' : 'Add all rows',
-                              style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 14),
+                                        const SizedBox(height: 10),
+                                        // Text Field
+                                        Column(
+                                          crossAxisAlignment: CrossAxisAlignment.start,
+                                          children: [
+                                            Text(
+                                              isDe ? 'Buchungstext / Beschreibung' : 'Text / Description',
+                                              style: const TextStyle(
+                                                color: AppColors.textSecondary,
+                                                fontSize: 11,
+                                                fontWeight: FontWeight.w700,
+                                              ),
+                                            ),
+                                            const SizedBox(height: 4),
+                                            TextField(
+                                              controller: row.textController,
+                                              style: const TextStyle(color: AppColors.textPrimary, fontSize: 12.5),
+                                              decoration: InputDecoration(
+                                                hintText: isDe ? 'z. B. Tankbeleg' : 'e.g. fuel receipt',
+                                                hintStyle: TextStyle(color: AppColors.textSecondary.withOpacity(0.4)),
+                                                filled: true,
+                                                fillColor: AppColors.background,
+                                                contentPadding: const EdgeInsets.symmetric(
+                                                  horizontal: 12,
+                                                  vertical: 10,
+                                                ),
+                                                border: OutlineInputBorder(
+                                                  borderRadius: BorderRadius.circular(10),
+                                                  borderSide: const BorderSide(color: AppColors.border),
+                                                ),
+                                                enabledBorder: OutlineInputBorder(
+                                                  borderRadius: BorderRadius.circular(10),
+                                                  borderSide: const BorderSide(color: AppColors.border),
+                                                ),
+                                                focusedBorder: OutlineInputBorder(
+                                                  borderRadius: BorderRadius.circular(10),
+                                                  borderSide: const BorderSide(color: AppColors.primary),
+                                                ),
+                                              ),
+                                            ),
+                                            const SizedBox(height: 10),
+                                            OutlinedButton.icon(
+                                              onPressed: _attachingRowIdx == index
+                                                  ? null
+                                                  : () => _attachReceiptToRow(index),
+                                              style: OutlinedButton.styleFrom(
+                                                foregroundColor: row.receiptFilename != null
+                                                    ? AppColors.emeraldIcon
+                                                    : AppColors.primary,
+                                                side: BorderSide(
+                                                  color: row.receiptFilename != null
+                                                      ? AppColors.emeraldIcon
+                                                      : AppColors.border,
+                                                ),
+                                                shape: RoundedRectangleBorder(
+                                                  borderRadius: BorderRadius.circular(10),
+                                                ),
+                                                padding: const EdgeInsets.symmetric(
+                                                  horizontal: 12,
+                                                  vertical: 10,
+                                                ),
+                                              ),
+                                              icon: _attachingRowIdx == index
+                                                  ? const SizedBox(
+                                                      width: 16,
+                                                      height: 16,
+                                                      child: CircularProgressIndicator(
+                                                        strokeWidth: 2,
+                                                        color: AppColors.primary,
+                                                      ),
+                                                    )
+                                                  : Icon(
+                                                      row.receiptFilename != null
+                                                          ? Icons.check_circle_rounded
+                                                          : Icons.attach_file_rounded,
+                                                      size: 16,
+                                                    ),
+                                              label: Text(
+                                                row.receiptFilename != null
+                                                    ? '📎 ${row.receiptFilename}'
+                                                    : (isDe
+                                                        ? 'Kassenbon / PDF anhängen (optional)'
+                                                        : 'Attach receipt / PDF (optional)'),
+                                                overflow: TextOverflow.ellipsis,
+                                                style: const TextStyle(
+                                                  fontSize: 12,
+                                                  fontWeight: FontWeight.w700,
+                                                ),
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      ],
+                                    ),
+                                  );
+                                }),
+                              ],
                             ),
-                    ),
+                ),
+                // Bottom Action Bar
+                Container(
+                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+                  decoration: const BoxDecoration(
+                    color: AppColors.surface,
+                    border: Border(top: BorderSide(color: AppColors.borderLight)),
                   ),
-                ],
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-      },
-    );
-  }
-
-  Widget _grossNetChip({
-    required String label,
-    required bool selected,
-    required VoidCallback onTap,
-  }) {
-    return GestureDetector(
-      onTap: onTap,
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
-        decoration: BoxDecoration(
-          color: selected ? const Color(0xFF10B981) : Colors.transparent,
-          borderRadius: BorderRadius.circular(6),
-        ),
-        child: Text(
-          label,
-          style: TextStyle(
-            color: selected ? Colors.white : AppColors.textSecondary,
-            fontSize: 10,
-            fontWeight: FontWeight.w800,
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _buildVatSection(CashBookRowData row, bool isDe) {
-    final breakdown = _computeBreakdown(row);
-    final pct = _vatPercentValue(row.vatRate).round();
-    final hasAmt = breakdown.gross > 0;
-
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(
-          isDe ? 'MwSt.-Satz auf dem Beleg' : 'VAT rate on the receipt',
-          style: const TextStyle(
-            color: AppColors.textPrimary,
-            fontSize: 12,
-            fontWeight: FontWeight.w800,
-          ),
-        ),
-        const SizedBox(height: 6),
-        Row(
-          children: [
-            for (final opt in const ['19 %', '7 %', 'none']) ...[
-              GestureDetector(
-                onTap: () => setState(() => row.vatRate = opt),
-                child: Container(
-                  margin: const EdgeInsets.only(right: 8),
-                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
-                  decoration: BoxDecoration(
-                    color: row.vatRate == opt
-                        ? const Color(0xFF0F2C24)
-                        : AppColors.background,
-                    borderRadius: BorderRadius.circular(18),
-                    border: Border.all(
-                      color: row.vatRate == opt
-                          ? const Color(0xFF10B981)
-                          : AppColors.border,
-                      width: row.vatRate == opt ? 1.5 : 1,
-                    ),
-                  ),
-                  child: Text(
-                    opt == 'none' ? (isDe ? 'keine' : 'none') : opt,
-                    style: TextStyle(
-                      color: row.vatRate == opt
-                          ? const Color(0xFF10B981)
-                          : AppColors.textPrimary,
-                      fontSize: 12,
-                      fontWeight: FontWeight.w800,
-                    ),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: OutlinedButton(
+                          onPressed: () => Navigator.pop(context),
+                          style: OutlinedButton.styleFrom(
+                            padding: const EdgeInsets.symmetric(vertical: 13),
+                            side: const BorderSide(color: AppColors.border),
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                          ),
+                          child: Text(
+                            isDe ? 'Abbrechen' : 'Cancel',
+                            style: const TextStyle(
+                              color: AppColors.textPrimary,
+                              fontWeight: FontWeight.w800,
+                              fontSize: 13.5,
+                            ),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        flex: 2,
+                        child: ElevatedButton(
+                          onPressed: (_saving || _loadingCategories || _categories.isEmpty) ? null : _submitAll,
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: const Color(0xFF10B981),
+                            foregroundColor: Colors.white,
+                            elevation: 0,
+                            padding: const EdgeInsets.symmetric(vertical: 13),
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                          ),
+                          child: _saving
+                              ? const SizedBox(
+                                  width: 20,
+                                  height: 20,
+                                  child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                                )
+                              : Text(
+                                  isDe ? 'Alle Zeilen hinzufügen' : 'Add all rows',
+                                  style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 14),
+                                ),
+                        ),
+                      ),
+                    ],
                   ),
                 ),
-              ),
-            ],
-          ],
-        ),
-        const SizedBox(height: 6),
-        Text(
-          isDe
-              ? 'Steht unten auf dem Beleg. Im Zweifel 19 % lassen.'
-              : 'Printed at the bottom of the receipt. If unsure, keep 19 %.',
-          style: const TextStyle(
-            color: AppColors.textSecondary,
-            fontSize: 11,
+              ],
+            ),
           ),
-        ),
-        const SizedBox(height: 8),
-        Container(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-          decoration: BoxDecoration(
-            color: AppColors.background,
-            borderRadius: BorderRadius.circular(12),
-            border: Border.all(color: AppColors.border),
-          ),
-          child: Column(
-            children: [
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  Text(
-                    isDe ? 'Netto' : 'Net',
-                    style: const TextStyle(
-                      color: AppColors.textSecondary,
-                      fontSize: 11.5,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                  Text(
-                    hasAmt ? '${breakdown.net.toStringAsFixed(2)} €' : '– €',
-                    style: const TextStyle(
-                      color: AppColors.textPrimary,
-                      fontSize: 11.5,
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 4),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  Text(
-                    isDe ? 'MwSt $pct %' : 'VAT $pct %',
-                    style: const TextStyle(
-                      color: AppColors.textSecondary,
-                      fontSize: 11.5,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                  Text(
-                    hasAmt ? '${breakdown.vat.toStringAsFixed(2)} €' : '– €',
-                    style: const TextStyle(
-                      color: AppColors.textPrimary,
-                      fontSize: 11.5,
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
-                ],
-              ),
-              const Divider(height: 12, color: AppColors.border),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  Text(
-                    row.isIncome
-                        ? (isDe
-                            ? 'Brutto – geht in die Kasse'
-                            : 'Gross – goes into the till')
-                        : (isDe
-                            ? 'Brutto – geht aus der Kasse'
-                            : 'Gross – comes out of the till'),
-                    style: const TextStyle(
-                      color: AppColors.textPrimary,
-                      fontSize: 12,
-                      fontWeight: FontWeight.w800,
-                    ),
-                  ),
-                  Text(
-                    hasAmt ? '${breakdown.gross.toStringAsFixed(2)} €' : '– €',
-                    style: const TextStyle(
-                      color: AppColors.primary,
-                      fontSize: 12.5,
-                      fontWeight: FontWeight.w900,
-                    ),
-                  ),
-                ],
-              ),
-            ],
-          ),
-        ),
-      ],
+        );
+      },
     );
   }
 }

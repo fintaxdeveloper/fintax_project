@@ -1,6 +1,30 @@
+import fs from 'fs';
+import path from 'path';
 import { pool } from './pgClient.js';
-import { skr03Mapper } from './skr03Mapper.js';
 import { ocrService } from './ocrService.js';
+import { skr03AccountRules } from './skr03AccountRules.js';
+
+export interface CashCategoryConfig {
+  key: string;
+  type: 'Einnahme' | 'Ausgabe';
+  is_income: boolean;
+  account: string;
+  account_name: string;
+  bu: string;
+  needs_review: boolean;
+  gmbh_needs_review?: boolean;
+  label_en: string;
+  label_de: string;
+}
+
+export class CashCategoryError extends Error {
+  statusCode: number;
+  constructor(message: string, statusCode = 400) {
+    super(message);
+    this.name = 'CashCategoryError';
+    this.statusCode = statusCode;
+  }
+}
 
 export interface CashEntryRecord {
   id: string;
@@ -21,60 +45,52 @@ export interface CashEntryRecord {
   bu_code?: string | null;
   needs_review?: boolean;
   review_note?: string | null;
+  review_question?: {
+    type: 'STAMMKAPITAL_UNCLEAR' | 'MISSING_BELEG_INCOMING';
+    question: string;
+  } | null;
   export_status?: string | null;
   exported_at?: string | null;
   created_at: string;
 }
 
 export interface CashSkr03Resolution {
+  categoryKey: string;
   skr03Account: string;
   accountName: string;
   buCode: string;
   vatPercent: number;
+  isIncome: boolean;
   needsReview: boolean;
   reviewNote: string | null;
+  reviewQuestion: {
+    type: 'STAMMKAPITAL_UNCLEAR' | 'MISSING_BELEG_INCOMING';
+    question: string;
+  } | null;
 }
 
-interface CategoryRule {
-  account: string;
-  name: string;
-  /** Override VAT rate when category has fixed tax handling (e.g. 0 for Geldtransit/Private/Porto) */
-  fixedVat?: number;
-  /** DATEV Automatik-Konten (e.g. 8400/8300/3400) keep BU-Schlüssel empty */
-  autoVatAccount?: boolean;
+const CASH_CATEGORIES_PATHS = [
+  path.resolve(process.cwd(), 'config/cash_categories.json'),
+  path.resolve(process.cwd(), 'backend/config/cash_categories.json'),
+  path.resolve(process.cwd(), 'fintax_project-main/backend/config/cash_categories.json'),
+];
+
+let cachedCategoriesMap: Record<string, CashCategoryConfig> | null = null;
+
+export function loadCashCategoriesMap(): Record<string, CashCategoryConfig> {
+  if (cachedCategoriesMap) return cachedCategoriesMap;
+  const foundPath = CASH_CATEGORIES_PATHS.find((p) => fs.existsSync(p));
+  if (!foundPath) {
+    throw new Error('Missing backend/config/cash_categories.json');
+  }
+  const parsed = JSON.parse(fs.readFileSync(foundPath, 'utf-8')) as Record<string, CashCategoryConfig>;
+  cachedCategoriesMap = parsed;
+  return parsed;
 }
 
-const INCOME_CATEGORY_MAP: Record<string, CategoryRule> = {
-  'daily takings': { account: '8400', name: 'Erlöse 19 % USt', autoVatAccount: true },
-  tageslosung: { account: '8400', name: 'Erlöse 19 % USt', autoVatAccount: true },
-  'cash withdrawn from bank': { account: '1360', name: 'Geldtransit', fixedVat: 0 },
-  bankabhebung: { account: '1360', name: 'Geldtransit', fixedVat: 0 },
-  'private money put in': { account: '1890', name: 'Privateinlagen', fixedVat: 0 },
-  privateinlage: { account: '1890', name: 'Privateinlagen', fixedVat: 0 },
-};
-
-const EXPENSE_CATEGORY_MAP: Record<string, CategoryRule> = {
-  'goods for resale': { account: '3400', name: 'Wareneingang 19 % Vorsteuer', autoVatAccount: true },
-  wareneinkauf: { account: '3400', name: 'Wareneingang 19 % Vorsteuer', autoVatAccount: true },
-  'fuel & car': { account: '4530', name: 'Laufende Kfz-Betriebskosten' },
-  'kfz & benzin': { account: '4530', name: 'Laufende Kfz-Betriebskosten' },
-  'office supplies': { account: '4930', name: 'Bürobedarf' },
-  büromaterial: { account: '4930', name: 'Bürobedarf' },
-  'postage & shipping': { account: '4910', name: 'Porto, Telefon und Internet', fixedVat: 0 },
-  'porto & versand': { account: '4910', name: 'Porto, Telefon und Internet', fixedVat: 0 },
-  'meal with business partners': { account: '4650', name: 'Bewirtungskosten' },
-  bewirtungskosten: { account: '4650', name: 'Bewirtungskosten' },
-  cleaning: { account: '4250', name: 'Reinigung' },
-  reinigung: { account: '4250', name: 'Reinigung' },
-  repair: { account: '4805', name: 'Reparaturen und Instandhaltung' },
-  reparaturen: { account: '4805', name: 'Reparaturen und Instandhaltung' },
-  'travel & hotel': { account: '4660', name: 'Reisekosten' },
-  'reise & hotel': { account: '4660', name: 'Reisekosten' },
-  'cash paid into bank': { account: '1360', name: 'Geldtransit', fixedVat: 0 },
-  bankeinzahlung: { account: '1360', name: 'Geldtransit', fixedVat: 0 },
-  'private money taken out': { account: '1800', name: 'Privatentnahmen allgemein', fixedVat: 0 },
-  privatentnahme: { account: '1800', name: 'Privatentnahmen allgemein', fixedVat: 0 },
-};
+export function getCashCategories(): CashCategoryConfig[] {
+  return Object.values(loadCashCategoriesMap());
+}
 
 export function parseCashVatPercent(raw?: string | null): number {
   const s = String(raw || '').trim();
@@ -85,104 +101,79 @@ export function parseCashVatPercent(raw?: string | null): number {
   return num === 19 || num === 7 ? num : 0;
 }
 
+/**
+ * Resolves a cash entry category strictly from backend/config/cash_categories.json.
+ * IGNORES any skr03_account, bu_code, or vat_rate sent by the app.
+ * Unknown category -> throws CashCategoryError (HTTP 400).
+ * needs_review=true (or gmbh_needs_review=true for GmbH/UG) -> creates a review question and does not auto-book silently.
+ */
 export function mapCashEntryToSkr03(input: {
-  title: string;
+  title?: string;
   category?: string | null;
   description?: string | null;
-  is_income: boolean;
+  is_income?: boolean;
   vat_rate?: string | null;
   skr03_account?: string | null;
+  bu_code?: string | null;
+  client_id?: string | null;
+  legal_form?: string | null;
+  is_gmbh?: boolean;
 }): CashSkr03Resolution {
-  const catLower = String(input.category || '').trim().toLowerCase();
-  const parsedVat = parseCashVatPercent(input.vat_rate);
+  const rawKey = String(input.category || '').trim().toLowerCase();
+  const categoriesMap = loadCashCategoriesMap();
+  const cat = categoriesMap[rawKey];
 
-  // Explicit advisor override
-  if (input.skr03_account && /^\d{4,5}$/.test(input.skr03_account.trim())) {
-    const code = input.skr03_account.trim();
-    const isAuto = ['8400', '8300', '8200', '8100', '3400', '1360', '1800', '1890'].includes(code);
-    return {
-      skr03Account: code,
-      accountName: `SKR03 ${code}`,
-      buCode: isAuto ? '' : skr03Mapper.getBuSchluessel(parsedVat),
-      vatPercent: parsedVat,
-      needsReview: false,
-      reviewNote: null,
-    };
+  if (!cat) {
+    throw new CashCategoryError(
+      `Unknown cash category "${input.category ?? ''}". Allowed categories: ${Object.keys(categoriesMap).join(', ')}`,
+      400
+    );
   }
 
-  const isUnknownCategory =
-    !catLower ||
-    catLower.includes("don't know") ||
-    catLower.includes('weiß nicht') ||
-    catLower.includes('sonstiges') ||
-    catLower.includes('other');
+  const isGmbh =
+    Boolean(input.is_gmbh) ||
+    /\b(gmbh|ug)\b/i.test(String(input.legal_form || '')) ||
+    (input.client_id ? skr03AccountRules.isGmbhOrUg(input.client_id) : false);
 
-  if (!isUnknownCategory) {
-    const table = input.is_income ? INCOME_CATEGORY_MAP : EXPENSE_CATEGORY_MAP;
-    const rule = table[catLower];
-    if (rule) {
-      let account = rule.account;
-      let accountName = rule.name;
-      const vatPercent = rule.fixedVat !== undefined ? rule.fixedVat : (input.vat_rate ? parsedVat : 19);
+  const needsReview = Boolean(cat.needs_review) || (Boolean(cat.gmbh_needs_review) && isGmbh);
+  const vatPercent = cat.bu === '9' ? 19 : cat.bu === '8' ? 7 : 0;
 
-      // Adjust 19% vs 7% vs 0% automatik accounts where applicable
-      if (account === '8400') {
-        if (vatPercent === 7) {
-          account = '8300';
-          accountName = 'Erlöse 7 % USt';
-        } else if (vatPercent === 0 && input.vat_rate) {
-          account = '8120';
-          accountName = 'Steuerfreie Erlöse';
-        }
-      } else if (account === '3400') {
-        if (vatPercent === 7) {
-          account = '3300';
-          accountName = 'Wareneingang 7 % Vorsteuer';
-        } else if (vatPercent === 0 && input.vat_rate) {
-          account = '3200';
-          accountName = 'Wareneingang steuerfrei';
-        }
-      }
+  let reviewNote: string | null = null;
+  let reviewQuestion: CashSkr03Resolution['reviewQuestion'] = null;
 
-      const skipBu = rule.autoVatAccount === true && (account === '8400' || account === '8300' || account === '3400');
-      const buCode = skipBu ? '' : skr03Mapper.getBuSchluessel(vatPercent);
-
-      return {
-        skr03Account: account,
-        accountName,
-        buCode,
-        vatPercent,
-        needsReview: false,
-        reviewNote: null,
+  if (needsReview) {
+    const label = (input.title || input.description || cat.label_de || cat.key).trim();
+    if (cat.key === 'private_money_in' && isGmbh) {
+      reviewNote = `Privateinlage bei GmbH/UG ("${label}") — Konto 1890 bei Kapitalgesellschaft nicht zulässig; bitte Gesellschafterkonto (0730) oder Stammkapital (0800) bestätigen.`;
+      reviewQuestion = {
+        type: 'STAMMKAPITAL_UNCLEAR',
+        question: reviewNote,
+      };
+    } else if (cat.key === 'fines_penalties') {
+      reviewNote = `Bußgeld / Strafe ("${label}") — steuerlich nicht abzugsfähig, vorläufig Konto ${cat.account}; bitte Zuordnung prüfen und bestätigen.`;
+      reviewQuestion = {
+        type: 'MISSING_BELEG_INCOMING',
+        question: reviewNote,
+      };
+    } else {
+      reviewNote = `Unklare Kassenbuchung ("${label}", Kategorie ${cat.key}) — vorläufig SKR03 ${cat.account}; bitte Konto prüfen und bestätigen.`;
+      reviewQuestion = {
+        type: 'MISSING_BELEG_INCOMING',
+        question: reviewNote,
       };
     }
   }
 
-  // Fallback for "Don't know / other" using SKR03 keyword mapper
-  const vatPercent = input.vat_rate ? parsedVat : 19;
-  const searchText = `${input.description || ''} ${input.title || ''}`.trim();
-
-  if (input.is_income) {
-    const code = vatPercent === 7 ? '8300' : vatPercent === 0 && input.vat_rate ? '8120' : '8400';
-    return {
-      skr03Account: code,
-      accountName: vatPercent === 7 ? 'Erlöse 7 % USt' : 'Erlöse 19 % USt',
-      buCode: '',
-      vatPercent,
-      needsReview: true,
-      reviewNote: `Unclear income category ("${input.category || input.title}") — suggested SKR03 ${code}`,
-    };
-  }
-
-  const suggested = skr03Mapper.suggestAccount(searchText, input.title || '', vatPercent);
-  const skipBu = ['8400', '8300', '3400'].includes(suggested.code);
   return {
-    skr03Account: suggested.code,
-    accountName: suggested.name,
-    buCode: skipBu ? '' : skr03Mapper.getBuSchluessel(vatPercent),
+    categoryKey: cat.key,
+    skr03Account: cat.account,
+    accountName: cat.account_name,
+    buCode: cat.bu,
     vatPercent,
-    needsReview: true,
-    reviewNote: `Unclear expense category ("${input.category || input.title}") — suggested SKR03 ${suggested.code} (${suggested.name})`,
+    isIncome: cat.is_income,
+    needsReview,
+    reviewNote,
+    reviewQuestion,
   };
 }
 
@@ -270,18 +261,30 @@ export const cashEntryService = {
     query += ` ORDER BY entry_date DESC, created_at DESC`;
     const res = await pool.query(query, params);
     return res.rows.map((row: CashEntryRecord) => {
-      if (!row.skr03_account) {
-        const mapped = mapCashEntryToSkr03(row);
-        return {
-          ...row,
-          skr03_account: mapped.skr03Account,
-          bu_code: mapped.buCode,
-          needs_review: mapped.needsReview,
-          review_note: mapped.reviewNote,
-        };
+      if (!row.skr03_account && row.category) {
+        try {
+          const mapped = mapCashEntryToSkr03({
+            ...row,
+            client_id: row.client_id,
+          });
+          return {
+            ...row,
+            skr03_account: mapped.skr03Account,
+            bu_code: mapped.buCode,
+            needs_review: mapped.needsReview,
+            review_note: mapped.reviewNote,
+            review_question: mapped.reviewQuestion,
+          };
+        } catch {
+          return row;
+        }
       }
       return row;
     });
+  },
+
+  getCashCategories(): CashCategoryConfig[] {
+    return getCashCategories();
   },
 
   async createEntry(payload: {
@@ -290,7 +293,7 @@ export const cashEntryService = {
     category?: string;
     description?: string;
     amount: number;
-    is_income: boolean;
+    is_income?: boolean;
     is_gross?: boolean;
     vat_rate?: string;
     entry_date?: string;
@@ -299,7 +302,18 @@ export const cashEntryService = {
     receipt_document_id?: string;
     receipt_filename?: string;
     skr03_account?: string;
+    bu_code?: string;
+    legal_form?: string;
   }): Promise<CashEntryRecord> {
+    // Validate category & resolve fixed SKR03 account + BU before touching DB (ignores any skr03_account/bu_code/vat_rate sent by client)
+    const mapped = mapCashEntryToSkr03({
+      title: payload.title,
+      category: payload.category,
+      description: payload.description,
+      client_id: payload.client_id,
+      legal_form: payload.legal_form,
+    });
+
     await this.initTables();
     const id = `cash_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
     const now = new Date();
@@ -312,14 +326,8 @@ export const cashEntryService = {
       ? payload.year
       : validDate.getFullYear();
 
-    const mapped = mapCashEntryToSkr03({
-      title: payload.title,
-      category: payload.category,
-      description: payload.description,
-      is_income: Boolean(payload.is_income),
-      vat_rate: payload.vat_rate,
-      skr03_account: payload.skr03_account,
-    });
+    const fixedVatRate = `${mapped.vatPercent} %`;
+    const exportStatus = mapped.needsReview ? 'NEEDS_REVIEW' : 'OPEN';
 
     const res = await pool.query(
       `INSERT INTO cash_entries (
@@ -332,7 +340,7 @@ export const cashEntryService = {
          $1, $2, $3, $4, $5, $6,
          $7, $8, $9, $10, $11, $12,
          $13, $14,
-         $15, $16, $17, $18, 'OPEN',
+         $15, $16, $17, $18, $19,
          CURRENT_TIMESTAMP
        )
        RETURNING id, client_id, title, category, description,
@@ -344,12 +352,12 @@ export const cashEntryService = {
         id,
         payload.client_id,
         payload.title.trim(),
-        payload.category?.trim() || null,
+        mapped.categoryKey,
         payload.description?.trim() || null,
         Number(payload.amount),
-        Boolean(payload.is_income),
-        payload.is_gross !== false,
-        payload.vat_rate?.trim() || null,
+        mapped.isIncome,
+        true,
+        fixedVatRate,
         validDate.toISOString(),
         month,
         year,
@@ -359,9 +367,13 @@ export const cashEntryService = {
         mapped.buCode,
         mapped.needsReview,
         mapped.reviewNote,
+        exportStatus,
       ]
     );
-    return res.rows[0];
+    return {
+      ...res.rows[0],
+      review_question: mapped.reviewQuestion,
+    };
   },
 
   async updateEntryAccount(
@@ -569,21 +581,19 @@ export const cashEntryService = {
     const inferCategory = (line: string, isIncome: boolean): string => {
       const l = line.toLowerCase();
       if (isIncome) {
-        if (/abhebung|bank|1360/.test(l)) return 'Cash withdrawn from bank';
-        if (/privateinlage|einlage|1890/.test(l)) return 'Private money put in';
-        return 'Daily takings';
+        if (/abhebung|bank|1360/.test(l)) return 'cash_from_bank';
+        if (/privateinlage|einlage|1890/.test(l)) return 'private_money_in';
+        if (/sonstig|unklar|other/.test(l)) return 'other_income_unknown';
+        return 'daily_takings';
       }
-      if (/aral|shell|total|esso|jet|avia|tank|diesel|benzin|kraftstoff/.test(l)) return 'Fuel & car';
-      if (/büro|buero|papier|staples|otto|toner|drucker/.test(l)) return 'Office supplies';
-      if (/post|dhl|porto|dpd|hermes|ups/.test(l)) return 'Postage & shipping';
-      if (/bewirt|restaurant|caf[eé]|essen|bistro/.test(l)) return 'Meal with business partners';
-      if (/reinig|putz|dm\b|rossmann/.test(l)) return 'Cleaning';
-      if (/reparatur|werkstatt|atu/.test(l)) return 'Repair';
-      if (/hotel|bahn|db\b|flug|reise/.test(l)) return 'Travel & hotel';
-      if (/einzahlung|bank|1360/.test(l)) return 'Cash paid into bank';
-      if (/privat|entnahme|1800/.test(l)) return 'Private money taken out';
-      if (/ware|metro|selgros|rewe|edeka|lidl|aldi|kaufland/.test(l)) return 'Goods for resale';
-      return "Don't know / other";
+      if (/aral|shell|total|esso|jet|avia|tank|diesel|benzin|kraftstoff|kfz/.test(l)) return 'fuel_car';
+      if (/post|dhl|porto|dpd|hermes|ups|briefmarke/.test(l)) return 'postage';
+      if (/bewirt|restaurant|caf[eé]|essen|bistro/.test(l)) return 'meal_business';
+      if (/hotel|übernacht|uebernacht|motel|pension/.test(l)) return 'hotel_overnight';
+      if (/bahn|db\b|flug|reise|taxi|uber|fahrt|ticket/.test(l)) return 'travel';
+      if (/einzahlung|bank|1360/.test(l)) return 'cash_to_bank';
+      if (/bußgeld|bussgeld|strafe|strafzettel|verwarnung|ordnungswidrig/.test(l)) return 'fines_penalties';
+      return 'fuel_car';
     };
 
     const parseAnyDate = (text: string): string => {

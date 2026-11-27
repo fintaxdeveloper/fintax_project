@@ -1,6 +1,114 @@
 import fs from 'fs';
 import { GoldenFile, compareLines, computeMonth, goldenPath, listGoldenNames } from './goldenLib.js';
 import { runAntiHardcodeCheck } from './antiHardcode.js';
+import {
+  CashCategoryError,
+  getCashCategories,
+  loadCashCategoriesMap,
+  mapCashEntryToSkr03,
+} from '../src/services/cashEntryService.js';
+
+function runCashCategoryDeterminismTest() {
+  const expectedMapping: Record<
+    string,
+    { account: string; bu: string; isIncome: boolean; needsReview: boolean; gmbhNeedsReview?: boolean }
+  > = {
+    daily_takings: { account: '8400', bu: '', isIncome: true, needsReview: false },
+    other_income_unknown: { account: '8400', bu: '', isIncome: true, needsReview: true },
+    private_money_in: { account: '1890', bu: '', isIncome: true, needsReview: false, gmbhNeedsReview: true },
+    cash_from_bank: { account: '1360', bu: '', isIncome: true, needsReview: false },
+    cash_to_bank: { account: '1360', bu: '', isIncome: false, needsReview: false },
+    fuel_car: { account: '4530', bu: '9', isIncome: false, needsReview: false },
+    meal_business: { account: '4650', bu: '9', isIncome: false, needsReview: false },
+    travel: { account: '4673', bu: '9', isIncome: false, needsReview: false },
+    hotel_overnight: { account: '4676', bu: '8', isIncome: false, needsReview: false },
+    postage: { account: '4910', bu: '', isIncome: false, needsReview: false },
+    fines_penalties: { account: '1800', bu: '', isIncome: false, needsReview: true },
+  };
+
+  const configMap = loadCashCategoriesMap();
+  const list = getCashCategories();
+  if (list.length !== Object.keys(expectedMapping).length) {
+    throw new Error(
+      `[CashCategories Test] Expected ${Object.keys(expectedMapping).length} categories in cash_categories.json, got ${list.length}`
+    );
+  }
+
+  // 1. Verify every category always resolves to the exact same fixed SKR03 account + BU,
+  //    ignoring any skr03_account, bu_code, or vat_rate sent by the app.
+  const appOverridesToIgnore = [
+    { skr03_account: undefined, bu_code: undefined, vat_rate: undefined },
+    { skr03_account: '8300', bu_code: '8', vat_rate: '7 %' },
+    { skr03_account: '8120', bu_code: '', vat_rate: '0 %' },
+    { skr03_account: '9999', bu_code: '9', vat_rate: 'none' },
+    { skr03_account: '4900', bu_code: '8', vat_rate: '19 %' },
+  ];
+
+  for (const [key, exp] of Object.entries(expectedMapping)) {
+    if (!configMap[key]) {
+      throw new Error(`[CashCategories Test] Missing category "${key}" in cash_categories.json`);
+    }
+    for (const override of appOverridesToIgnore) {
+      const res = mapCashEntryToSkr03({
+        title: `Test ${key}`,
+        category: key,
+        is_income: !exp.isIncome, // even if caller passes wrong is_income, config wins
+        skr03_account: override.skr03_account,
+        bu_code: override.bu_code,
+        vat_rate: override.vat_rate,
+        legal_form: 'Einzelunternehmer',
+      });
+      if (res.skr03Account !== exp.account || res.buCode !== exp.bu) {
+        throw new Error(
+          `[CashCategories Test] Category "${key}" with override ${JSON.stringify(override)} returned ${res.skr03Account}/BU="${res.buCode}", expected ${exp.account}/BU="${exp.bu}"`
+        );
+      }
+      if (res.isIncome !== exp.isIncome) {
+        throw new Error(`[CashCategories Test] Category "${key}" isIncome=${res.isIncome}, expected ${exp.isIncome}`);
+      }
+      if (res.needsReview !== exp.needsReview) {
+        throw new Error(
+          `[CashCategories Test] Category "${key}" needsReview=${res.needsReview}, expected ${exp.needsReview}`
+        );
+      }
+      if (exp.needsReview && !res.reviewQuestion) {
+        throw new Error(`[CashCategories Test] Category "${key}" has needs_review=true but no reviewQuestion was created`);
+      }
+    }
+
+    // Check GmbH flag for private_money_in
+    if (exp.gmbhNeedsReview) {
+      const gmbhRes = mapCashEntryToSkr03({
+        title: 'Gesellschafter Einlage',
+        category: key,
+        is_gmbh: true,
+      });
+      if (!gmbhRes.needsReview || !gmbhRes.reviewQuestion) {
+        throw new Error(`[CashCategories Test] Category "${key}" for GmbH must set needsReview=true and create a reviewQuestion`);
+      }
+      if (gmbhRes.skr03Account !== exp.account || gmbhRes.buCode !== exp.bu) {
+        throw new Error(`[CashCategories Test] Category "${key}" for GmbH changed account/BU unexpectedly`);
+      }
+    }
+  }
+
+  // 2. Verify unknown or empty category is rejected with 400 (CashCategoryError)
+  for (const invalidCat of ['', 'unknown_category', 'free_text_category', 'Daily takings']) {
+    let threw400 = false;
+    try {
+      mapCashEntryToSkr03({ title: 'Invalid test', category: invalidCat });
+    } catch (err: any) {
+      if (err instanceof CashCategoryError && err.statusCode === 400) {
+        threw400 = true;
+      }
+    }
+    if (!threw400) {
+      throw new Error(`[CashCategories Test] Expected unknown category "${invalidCat}" to be rejected with 400`);
+    }
+  }
+
+  console.log('[CashCategories] PASS: all 11 categories deterministic (fixed SKR03 account + BU, 400 on unknown) ✅');
+}
 
 /**
  * npm run test:months
@@ -20,6 +128,7 @@ function main() {
     process.exit(1);
   }
   console.log('[Anti-Hardcode] PASS: 0 person names, 0 VINs, 0 reference amounts in src/ ✅');
+  runCashCategoryDeterminismTest();
 
   console.log('====================================================');
   console.log(' FinTax golden month check (npm run test:months)');

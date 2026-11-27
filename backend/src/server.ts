@@ -96,8 +96,8 @@ app.use(
 );
 app.use(express.json({ limit: '10mb' }));
 
-// Global JWT Protection: every /api route requires authentication except login/OTP/health/public avatars
-const PUBLIC_API_PATHS = new Set(['/health', '/auth/login', '/auth/verify-otp', '/auth/resend-otp']);
+// Global JWT Protection: every /api route requires authentication except login/OTP/health/public avatars/cash-categories
+const PUBLIC_API_PATHS = new Set(['/health', '/auth/login', '/auth/verify-otp', '/auth/resend-otp', '/cash-categories']);
 app.use('/api', (req: AuthenticatedRequest, res, next) => {
   if (PUBLIC_API_PATHS.has(req.path) || req.path.startsWith('/auth/avatar/')) return next();
   return requireAuth(req, res, next);
@@ -691,19 +691,38 @@ async function syncMonthlyKassebelegeDocument(clientId: string, month: number, y
 
     const docId = existingDoc?.id || uuidv4();
     const lastDay = new Date(year, month, 0).getDate();
-    const bookingsWithBeleg = (result.bookingItems || []).map((b, idx) => ({
-      ...b,
-      matchedBeleg: {
-        id: `${docId}_row_${idx + 1}`,
-        source_file: pdfFilename,
-        pages: [1],
-        partner: b.buchungstext || 'Kassenbeleg',
-        invoiceNo: b.belegfeld1 || `K-${101 + idx}`,
-        amount: b.amount,
-        document_id: docId,
-      },
-    }));
+    const bookingsWithBeleg = (result.bookingItems || []).map((b, idx) => {
+      const rowMeta = result.rows[idx];
+      const needsReview = Boolean(rowMeta?.needsReview);
+      const reviewType =
+        rowMeta?.category === 'private_money_in'
+          ? ('STAMMKAPITAL_UNCLEAR' as const)
+          : ('MISSING_BELEG_INCOMING' as const);
+      return {
+        ...b,
+        ...(needsReview
+          ? {
+              reviewHint: {
+                type: reviewType,
+                question:
+                  rowMeta?.reviewNote ||
+                  `Kassenbuch-Eintrag "${b.buchungstext}" (${rowMeta?.category || 'Kasse'}): Bitte SKR03-Konto prüfen und bestätigen.`,
+              },
+            }
+          : {}),
+        matchedBeleg: {
+          id: `${docId}_row_${idx + 1}`,
+          source_file: pdfFilename,
+          pages: [1],
+          partner: b.buchungstext || 'Kassenbeleg',
+          invoiceNo: b.belegfeld1 || `K-${101 + idx}`,
+          amount: b.amount,
+          document_id: docId,
+        },
+      };
+    });
 
+    const hasOpenReviews = (result.summary.needsReviewCount || 0) > 0;
     const extractedData: ExtractedInvoiceData = {
       document_type: 'RECEIPT',
       supplier_name: `Sammelmappe ${pdfFilename}`,
@@ -720,6 +739,8 @@ async function syncMonthlyKassebelegeDocument(clientId: string, month: number, y
       opening_balance: result.summary.openingBalance,
       closing_balance: result.summary.closingBalance,
       confidence_score: 0.99,
+      review_blocked: hasOpenReviews,
+      review_open_issues: result.summary.needsReviewCount || 0,
       bookings: bookingsWithBeleg,
       ...( { is_mobile_kassenbuch: true } as any ),
     };
@@ -739,7 +760,7 @@ async function syncMonthlyKassebelegeDocument(clientId: string, month: number, y
       mime_type: 'application/pdf',
       size_bytes: pdfBuffer.length,
       uploaded_at: existingDoc?.uploaded_at || new Date().toISOString(),
-      status: 'APPROVED',
+      status: hasOpenReviews ? 'NEEDS_ATTENTION' : 'APPROVED',
       staff_notes: `Kassenbuch ${monthPadded}/${year} (${result.rows.length} Buchungen • Endbestand ${result.summary.closingBalance.toFixed(2)} €)`,
       extracted_data: extractedData,
     };
@@ -773,7 +794,7 @@ async function ensureAllCashBookMonthsSynced(clientId?: string): Promise<void> {
           Array.isArray(d.extracted_data?.bookings) &&
           d.extracted_data!.bookings!.length > 0
       );
-      if (!exists || !syncedCashMonthsCache.has(cacheKey)) {
+      if (!exists && !syncedCashMonthsCache.has(cacheKey)) {
         await syncMonthlyKassebelegeDocument(item.client_id, item.month, item.year);
       }
     }
@@ -918,6 +939,17 @@ app.put('/api/cash-entries/:id', async (req: AuthenticatedRequest, res) => {
   }
 });
 
+// GET /api/cash-categories - Return fixed SKR03 cash category definitions from backend/config/cash_categories.json
+app.get('/api/cash-categories', (_req, res) => {
+  try {
+    const categories = cashEntryService.getCashCategories();
+    return res.json(categories);
+  } catch (err: any) {
+    console.error('Get cash categories error:', err);
+    return res.status(500).json({ error: err.message });
+  }
+});
+
 // GET /api/cash-entries - List cash income/expense entries for a client & period
 app.get('/api/cash-entries', async (req: AuthenticatedRequest, res) => {
   try {
@@ -962,9 +994,6 @@ app.post('/api/cash-entries', async (req: AuthenticatedRequest, res) => {
       category: body.category,
       description: body.description,
       amount,
-      is_income: body.is_income !== false,
-      is_gross: body.is_gross !== false,
-      vat_rate: body.vat_rate,
       entry_date: body.entry_date,
       month: body.month !== undefined ? Number(body.month) : undefined,
       year: body.year !== undefined ? Number(body.year) : undefined,
@@ -976,10 +1005,16 @@ app.post('/api/cash-entries', async (req: AuthenticatedRequest, res) => {
 
     return res.status(201).json({
       success: true,
-      message: 'Cash entry saved successfully.',
+      message: entry.needs_review
+        ? 'Cash entry saved with review question — requires confirmation before auto-booking.'
+        : 'Cash entry saved successfully.',
       entry,
+      review_question: entry.review_question || null,
     });
   } catch (err: any) {
+    if (err?.statusCode === 400 || err?.name === 'CashCategoryError') {
+      return res.status(400).json({ error: err.message });
+    }
     console.error('Create cash entry error:', err);
     return res.status(500).json({ error: err.message });
   }
