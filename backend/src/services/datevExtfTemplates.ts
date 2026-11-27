@@ -323,7 +323,7 @@ export function generatePersonenkontenCsvContent(
   beraterName = 'niazi',
   clientId?: string
 ): string {
-  const line1 = `"EXTF";700;16;"Debitoren/Kreditoren";4;${timestamp17};;"AG";"${beraterName}";;1;${mandantenNr};${yearNum}0101;4;;;;;;;;;;;;;;;;;`;
+  const line1 = `"EXTF";700;16;"Debitoren/Kreditoren";4;${timestamp17};;"AG";"${beraterName}";;${/^\d{1,7}$/.test(String(process.env.DATEV_BERATER_NR || '')) ? process.env.DATEV_BERATER_NR : '1'};${mandantenNr};${yearNum}0101;4;;;;;;;;;;;;;;;;;`;
   const line2 = EXTF_PERSONENKONTEN_COLUMNS.map((c) => `"${c}"`).join(';');
 
   const entriesMap = new Map<string, PersonenkontoEntry>();
@@ -929,7 +929,7 @@ export function generateSachkontenCsvContent(
   mandantenNr = '710',
   beraterName = 'niazi'
 ): string {
-  const line1 = `"EXTF";700;20;"Kontenbeschriftungen";2;${timestamp17};;"AG";"${beraterName}";;1;${mandantenNr};${yearNum}0101;4;;;;;;;;;;;;;;;`;
+  const line1 = `"EXTF";700;20;"Kontenbeschriftungen";2;${timestamp17};;"AG";"${beraterName}";;${/^\d{1,7}$/.test(String(process.env.DATEV_BERATER_NR || '')) ? process.env.DATEV_BERATER_NR : '1'};${mandantenNr};${yearNum}0101;4;;;;;;;;;;;;;;;`;
   const line2 = `"Konto";"Kontobeschriftung";"SprachId";"Kontenbeschriftung lang"`;
 
   const catalogMap = new Map<string, string>();

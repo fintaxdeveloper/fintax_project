@@ -173,6 +173,53 @@ const UNQUOTED_EMPTY_INDICES = new Set([
   110, 112, 114, 115, 116, 118, 121, 123
 ]);
 
+/**
+ * DATEV Mandantennummer (numeric, max 5 digits): numeric client folder prefix ("726_QA24 GmbH"),
+ * or the digits of a code prefix ("WS-85210_Wilson" -> 85210), else client settings / rules,
+ * else a numeric client id. Never a silent default of another client.
+ */
+function resolveDatevMandantNr(cFolder: string, clientId: string | undefined, settingsNr?: string, rulesNr?: string): string {
+  const folder = String(cFolder || '');
+  const m1 = folder.match(/^(\d{1,5})_/);
+  if (m1) return m1[1];
+  const m2 = folder.match(/^[A-Za-z]{1,4}-(\d{1,5})_/);
+  if (m2) return m2[1];
+  const s = String(settingsNr || rulesNr || '').trim();
+  if (/^\d{1,5}$/.test(s)) return s;
+  if (clientId && /^\d{1,5}$/.test(clientId)) return clientId;
+  console.error(`[DATEV Header] ERROR: no Mandantennummer for client "${clientId}" (folder "${folder}") - set mandanten_nr in client rules`);
+  return '0';
+}
+
+/** DATEV Beraternummer: client rules (berater_nr) or env DATEV_BERATER_NR. */
+function resolveDatevBeraterNr(settings: any): string {
+  const s = String(settings?.berater_nr || process.env.DATEV_BERATER_NR || '').trim();
+  return /^\d{1,7}$/.test(s) ? s : '1';
+}
+
+/**
+ * Full 31-field DATEV EXTF v700 Buchungsstapel header:
+ * 19 Buchungstyp=1 (Finanzbuchführung), 21 Festschreibung=0 (Steuerberater can still edit),
+ * 22 WKZ="EUR", 27 SKR="03".
+ */
+function buildBuchungsstapelHeader(p: {
+  timestamp: string;
+  exportedBy: string;
+  beraterNr: string;
+  mandantenNr: string;
+  wjBeginn: string;
+  datumVon: string;
+  datumBis: string;
+  bezeichnung: string;
+}): string {
+  const f: string[] = [
+    '"EXTF"', '700', '21', '"Buchungsstapel"', '12', p.timestamp, '', '"AG"', `"${p.exportedBy}"`, '',
+    p.beraterNr, p.mandantenNr, p.wjBeginn, '4', p.datumVon, p.datumBis, p.bezeichnung, '',
+    '1', '', '0', '"EUR"', '', '', '', '', '"03"', '', '', '', '',
+  ];
+  return f.join(';');
+}
+
 export const exportService = {
   getExportDir(): string {
     const candidates = [
@@ -670,14 +717,9 @@ export const exportService = {
     console.log(
       `[ClientRules] Export client_id=${doc.client_id || 'NONE'} -> rules=${exportClientRules?.client_id || 'NONE'} (eu_dealers: ${clientSettings.eu_dealers?.length || 0}, company_name: "${clientSettings.company_name || 'NONE'}")`
     );
-    let mandantenNr = clientSettings.mandanten_nr || '726';
     const cFolder = doc.client_id ? clientFolderService.resolveClientFolderName(doc.client_id) : '';
-    const numMatch = cFolder.match(/^(\d{3,6})_/);
-    if (numMatch) {
-      mandantenNr = numMatch[1];
-    } else if (doc.client_id && /^\d{3,6}$/.test(doc.client_id)) {
-      mandantenNr = doc.client_id;
-    }
+    const mandantenNr = resolveDatevMandantNr(cFolder, doc.client_id, clientSettings.mandanten_nr, (exportClientRules as any)?.mandant_nr);
+    const beraterNr = resolveDatevBeraterNr(clientSettings);
 
     const beraterName = clientSettings.berater_name || process.env.DEFAULT_BERATER_NAME || 'berater';
     let rawCompanyName = cFolder
@@ -694,7 +736,16 @@ export const exportService = {
     const bezeichnungField = rawCompanyName ? `"${rawCompanyName.substring(0, 30)}"` : '';
 
     // Exact Agenda / DATEV EXTF Header (Version 700 / 12): "EUR" at index 23, 1 at index 20
-    const line1 = `"EXTF";700;21;"Buchungsstapel";12;${timestampBuchungen};;"AG";"${beraterName}";;1;${mandantenNr};${yearNum}0101;4;${datumVon};${datumBis};${bezeichnungField};;;;1;;;"EUR"`;
+    const line1 = buildBuchungsstapelHeader({
+      timestamp: timestampBuchungen,
+      exportedBy: beraterName,
+      beraterNr,
+      mandantenNr,
+      wjBeginn: `${yearNum}0101`,
+      datumVon,
+      datumBis,
+      bezeichnung: bezeichnungField,
+    });
     const line2 = EXTF_COLUMNS.map((c) => `"${c}"`).join(';');
 
     // Collect all documents matching that client + year + month (strict client isolation + no duplicates)
@@ -3350,13 +3401,13 @@ export const exportService = {
 
     const clientSettings = clientRulesService.getClientSettings(params.clientId);
     const cFolder = params.clientId ? clientFolderService.resolveClientFolderName(params.clientId) : '';
-    let mandantenNr = clientSettings.mandanten_nr || '726';
-    const numMatch = cFolder.match(/^(\d{3,6})_/);
-    if (numMatch) {
-      mandantenNr = numMatch[1];
-    } else if (/^\d{3,6}$/.test(params.clientId)) {
-      mandantenNr = params.clientId;
-    }
+    const mandantenNr = resolveDatevMandantNr(
+      cFolder,
+      params.clientId,
+      clientSettings.mandanten_nr,
+      (clientRulesService.getRules(params.clientId) as any)?.mandant_nr
+    );
+    const beraterNr = resolveDatevBeraterNr(clientSettings);
 
     const beraterName = clientSettings.berater_name || process.env.DEFAULT_BERATER_NAME || 'berater';
     let rawCompanyName = cFolder
@@ -3369,7 +3420,16 @@ export const exportService = {
     }
     const bezeichnungField = rawCompanyName ? `"${rawCompanyName.substring(0, 30)}"` : '"Kassenbuch"';
 
-    const line1 = `"EXTF";700;21;"Buchungsstapel";12;${sharedTimestamp};;"AG";"${beraterName}";;1;${mandantenNr};${yearNum}0101;4;${datumVon};${datumBis};${bezeichnungField};;;;1;;;"EUR"`;
+    const line1 = buildBuchungsstapelHeader({
+      timestamp: sharedTimestamp,
+      exportedBy: beraterName,
+      beraterNr,
+      mandantenNr,
+      wjBeginn: `${yearNum}0101`,
+      datumVon,
+      datumBis,
+      bezeichnung: bezeichnungField,
+    });
     const line2 = EXTF_COLUMNS.map((c) => `"${c}"`).join(';');
 
     const sorted = [...params.entries].sort((a, b) => {
