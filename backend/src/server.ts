@@ -10,6 +10,7 @@ import { getVaultDir, getTempDir, getExportsDir, isLocalTestMode, printStartupMo
 
 import { dbService } from './services/dbService.js';
 import { aiService } from './services/aiService.js';
+import { kassenbuchService } from './services/kassenbuchService.js';
 import { documentClassifier } from './services/documentClassifier.js';
 import { validationService } from './services/validationService.js';
 import { exportService } from './services/exportService.js';
@@ -37,6 +38,7 @@ import { clientRulesService } from './services/clientRulesService.js';
 import { monthLockService } from './services/monthLockService.js';
 import { DocumentRecord, ExtractedInvoiceData, BookingItem } from './types/document.js';
 
+const exportResultCache = new Map<string, any>();
 // ---------- Timing diagnostics (speed analysis) -> storage_local/timing.log + console ----------
 const TIMING_LOG_FILE = path.join(
   fs.existsSync(path.join(process.cwd(), 'storage_local')) ? path.join(process.cwd(), 'storage_local') : process.cwd(),
@@ -53,12 +55,43 @@ const timingLog = (msg: string) => {
 };
 {
   const origGen = exportService.generateDocumentAndMonthlySKR03Csv;
+  // SPEED: read-only month reports (writeFiles:false — review gate, dashboard polling) are cached until one
+  // of their input files changes. Before, the dashboard re-ran every month export (15-45 s each) on every poll,
+  // which blocked the single Node thread and made a 1-page upload wait for minutes.
+  // Real exports (files written) always run fresh and clear the caches.
   (exportService as any).generateDocumentAndMonthlySKR03Csv = function (this: any, ...args: any[]) {
     const t0 = Date.now();
+    const opts = args[4] || {};
+    const readOnly = opts.writeFiles === false;
+    let cacheKey = '';
+    if (readOnly) {
+      try {
+        const d = args[0] || {};
+        cacheKey = `${d.client_id || ''}|${d.id || ''}|${args[2]}|${args[3]}|${opts.allowBlocked ? 1 : 0}|${opts.ignoreLock ? 1 : 0}|${monthGateInputSignature()}`;
+        const hit = exportResultCache.get(cacheKey);
+        if (hit) return hit;
+      } catch {
+        cacheKey = '';
+      }
+    }
+    let result: any;
     try {
-      return (origGen as any).apply(this, args);
+      result = (origGen as any).apply(this, args);
+      return result;
     } finally {
-      timingLog(`[Timing] export ${args[2]}-${String(args[3]).padStart(2, '0')}: ${Date.now() - t0} ms`);
+      const clientTag = args[0]?.client_id || '';
+      timingLog(`[Timing] export ${args[2]}-${String(args[3]).padStart(2, '0')} ${clientTag}${readOnly ? '' : ' (write)'}: ${Date.now() - t0} ms`);
+      if (result && cacheKey) {
+        if (exportResultCache.size > 300) exportResultCache.clear();
+        exportResultCache.set(cacheKey, result);
+      } else if (result && !readOnly) {
+        exportResultCache.clear();
+        try {
+          monthGateCache.clear();
+        } catch {
+          // monthGateCache not initialised yet
+        }
+      }
     }
   };
   const origIdx = belegIndexService.ensureClientIndexed;
@@ -1097,7 +1130,19 @@ app.post('/api/cash-entries/scan-receipt', upload.single('file'), async (req: Au
       return res.status(403).json({ error: 'Zugriff verweigert (Access denied).' });
     }
 
-    const { originalname, filename, path: tempFilePath, mimetype, size } = req.file;
+    const { originalname, filename, path: tempFilePath, size } = req.file;
+    const mimetype =
+      !req.file.mimetype || req.file.mimetype === 'application/octet-stream'
+        ? /\.pdf$/i.test(originalname)
+          ? 'application/pdf'
+          : /\.(jpe?g)$/i.test(originalname)
+          ? 'image/jpeg'
+          : /\.png$/i.test(originalname)
+          ? 'image/png'
+          : /\.csv$/i.test(originalname)
+          ? 'text/csv'
+          : req.file.mimetype
+        : req.file.mimetype;
     const isPdfUpload = mimetype === 'application/pdf' || /\.pdf$/i.test(originalname);
     const nowDt = new Date();
     const mmPad = String(req.body?.month ? Number(req.body.month) : nowDt.getMonth() + 1).padStart(2, '0');
@@ -1274,7 +1319,19 @@ app.post('/api/master-data/upload-item', upload.single('file'), async (req: Auth
     if (!req.file) {
       return res.status(400).json({ success: false, error: 'No file uploaded.' });
     }
-    const { originalname, filename, path: tempFilePath, mimetype, size } = req.file;
+    const { originalname, filename, path: tempFilePath, size } = req.file;
+    const mimetype =
+      !req.file.mimetype || req.file.mimetype === 'application/octet-stream'
+        ? /\.pdf$/i.test(originalname)
+          ? 'application/pdf'
+          : /\.(jpe?g)$/i.test(originalname)
+          ? 'image/jpeg'
+          : /\.png$/i.test(originalname)
+          ? 'image/png'
+          : /\.csv$/i.test(originalname)
+          ? 'text/csv'
+          : req.file.mimetype
+        : req.file.mimetype;
     const requestedClientId = String(req.body?.client_id || '').trim();
     const clientId = resolveMasterDataClientId(req, requestedClientId);
     const itemKey = String(req.body?.item_key || '').trim();
@@ -1553,7 +1610,19 @@ app.post('/api/documents/upload', upload.single('document'), async (req, res) =>
       return res.status(400).json({ error: 'Keine Datei ausgewählt (No file uploaded).' });
     }
 
-    const { originalname, filename, path: tempFilePath, mimetype, size } = req.file;
+    const { originalname, filename, path: tempFilePath, size } = req.file;
+    const mimetype =
+      !req.file.mimetype || req.file.mimetype === 'application/octet-stream'
+        ? /\.pdf$/i.test(originalname)
+          ? 'application/pdf'
+          : /\.(jpe?g)$/i.test(originalname)
+          ? 'image/jpeg'
+          : /\.png$/i.test(originalname)
+          ? 'image/png'
+          : /\.csv$/i.test(originalname)
+          ? 'text/csv'
+          : req.file.mimetype
+        : req.file.mimetype;
     const authReq = req as AuthenticatedRequest;
     const requestedClientId = (req.body.client_id || '').trim();
     if (authReq.user?.role === 'CLIENT' && requestedClientId && requestedClientId !== authReq.user.id) {
@@ -1887,6 +1956,38 @@ app.post('/api/documents/upload', upload.single('document'), async (req, res) =>
 
       __lap('OCR + AI extraction done');
 
+      // KASSENBUCH (list of cash entries, any layout): OCR reads -> rules parse the standard table ->
+      // Qwen reads any other layout -> account/BU from cash_categories.json -> sum check. One booking per line.
+      // A single receipt returns null and keeps the normal OCR + Qwen receipt extraction.
+      if (paymentChannel === 'kasse') {
+        try {
+          const monthRaw = String(req.body.month || '').trim().toLowerCase();
+          const monthNamesKb = ['januar','februar','märz','april','mai','juni','juli','august','september','oktober','november','dezember'];
+          const monthNamesKbEn = ['january','february','march','april','may','june','july','august','september','october','november','december'];
+          const selMonth =
+            Number(monthRaw) ||
+            (monthNamesKb.indexOf(monthRaw) + 1) ||
+            (monthNamesKbEn.indexOf(monthRaw) + 1) ||
+            undefined;
+          const selYear = Number(req.body.year) || undefined;
+          const kb = await kassenbuchService.extractFromDocument(storedPath, mimetype, originalname, {
+            checksum,
+            month: selMonth && selMonth >= 1 && selMonth <= 12 ? selMonth : undefined,
+            year: selYear && selYear >= 2000 ? selYear : undefined,
+          });
+          if (kb) {
+            extracted = kb;
+          } else if (
+            !/(?:kasse|kassen|bank).*(?:beleg|bericht)|belege/i.test(originalname) &&
+            Number(extracted.total_amount || 0) === 0
+          ) {
+            extracted = await aiService.processInvoice(storedPath, mimetype, clientId);
+          }
+        } catch (kbErr) {
+          console.warn('[Kassenbuch] extraction failed, falling back to receipt extraction:', kbErr);
+        }
+      }
+
       // Bankbelege / Kassebelege are BUNDLES of many Belege: the single date the AI picks for the whole PDF is
       // unreliable (e.g. 11/2024 for a July bundle). The month/year the user selected in the upload dialog is
       // authoritative for these drop zones, so the bundle is filed in the selected month.
@@ -1902,7 +2003,14 @@ app.post('/api/documents/upload', upload.single('document'), async (req, res) =>
         const selY = parseInt(String(req.body.year || '').trim(), 10) || 0;
         if (selM >= 1 && selM <= 12 && selY >= 2000) {
           const ym = `${selY}-${String(selM).padStart(2, '0')}`;
-          if (!String(extracted.invoice_date || '').startsWith(ym)) {
+          const isKbTable = Boolean((extracted as any)?.is_mobile_kassenbuch);
+          if (isKbTable && !String(extracted.invoice_date || '').startsWith(ym)) {
+            // A Kassenbuch states its own month on every line (Belegdatum). Filing it in another month would put
+            // all bookings outside the DATEV Stapel period -> keep the Kassenbuch month and log the mismatch.
+            console.warn(
+              `[Kassenbuch] ${originalname}: Kassenbuch-Monat ${String(extracted.invoice_date || '').slice(0, 7)} ≠ gewählter Monat ${ym} -> Kassenbuch-Monat wird verwendet`
+            );
+          } else if (!String(extracted.invoice_date || '').startsWith(ym)) {
             console.log(
               `[Upload] ${originalname}: bundle date "${extracted.invoice_date || ''}" replaced by selected period ${ym} (${paymentChannel} drop zone)`
             );
@@ -1959,6 +2067,7 @@ app.post('/api/documents/upload', upload.single('document'), async (req, res) =>
         if (
           classification.category !== 'BANK_STATEMENT' &&
           !bankStmtResult &&
+          !(extracted as any)?.is_mobile_kassenbuch &&
           !/(?:kasse|kassen|bank).*(?:beleg|bericht)|kontoausz|1200[-_ ]?bank|belege/i.test(originalname)
         ) {
           try {
@@ -1971,10 +2080,14 @@ app.post('/api/documents/upload', upload.single('document'), async (req, res) =>
         // Store the AI result so a re-upload of the identical file is instant
         aiCacheService.set(checksum, originalname, extracted, splitBills);
       }
+      if ((extracted as any)?.is_mobile_kassenbuch) splitBills = [];
 
       // Offline CPU OCR Beleg Index (index the uploaded Beleg document directly with its resolved period)
       try {
-        if (classification.category !== 'BANK_STATEMENT' && !bankStmtResult && !isExplicitStatement) {
+        // A Kassenbuch table already has one booking per line (kassenbuchService) -> do NOT let the per-page
+        // Beleg index overwrite those bookings (it read the list as receipts with amount 0).
+        const isKassenbuchTable = Boolean((extracted as any)?.is_mobile_kassenbuch);
+        if (classification.category !== 'BANK_STATEMENT' && !bankStmtResult && !isExplicitStatement && !isKassenbuchTable) {
           const hintYm = googleDriveService.resolveYearAndMonth(
             extracted?.invoice_date,
             originalname,
@@ -2596,11 +2709,8 @@ const monthGateInputSignature = (): string => {
   for (const f of ['database.json', 'beleg_index.json', 'review_resolutions.json', 'month_locks.json']) {
     addMtime(path.join(storageDir, f));
   }
-  try {
-    addMtime(exportService.getExportDir());
-  } catch {
-    // ignore
-  }
+  // NOTE: the exports folder is NOT part of the signature any more — every export writes new CSVs there,
+  // so its mtime changed constantly and the cache never hit (export storm on every poll).
   const rulesDirs = [
     path.join(storageDir, 'rules'),
     path.resolve(process.cwd(), 'storage/rules'),
@@ -3550,7 +3660,19 @@ const handleUpdateDocument = async (req: any, res: any) => {
 
   // If a replacement file was uploaded (PDF or Image)
   if (req.file) {
-    const { originalname, filename, path: tempFilePath, mimetype, size } = req.file;
+    const { originalname, filename, path: tempFilePath, size } = req.file;
+    const mimetype =
+      !req.file.mimetype || req.file.mimetype === 'application/octet-stream'
+        ? /\.pdf$/i.test(originalname)
+          ? 'application/pdf'
+          : /\.(jpe?g)$/i.test(originalname)
+          ? 'image/jpeg'
+          : /\.png$/i.test(originalname)
+          ? 'image/png'
+          : /\.csv$/i.test(originalname)
+          ? 'text/csv'
+          : req.file.mimetype
+        : req.file.mimetype;
     const clientId = doc.client_id || 'user_client_1';
     const targetCategory = (updates.category || doc.category || '00_Stammdaten') as any;
 
@@ -3781,8 +3903,12 @@ async function syncAllDocumentsToInboxStructure(): Promise<number> {
     // ignore
   }
 
+  // SPEED: one month export per client+month (before: once per document → QA24 July ran 7×).
+  const monthExportMemo = new Map<string, ReturnType<typeof exportService.generateDocumentAndMonthlySKR03Csv>>();
   for (const doc of allDocs) {
     if (doc.file_path && fs.existsSync(doc.file_path)) {
+      // let pending HTTP requests (uploads, polling) run between documents
+      await new Promise<void>((resolve) => setImmediate(resolve));
       const cId = doc.client_id || 'user_client_1';
       const cName = clientNameMap[cId] || clientFolderService.resolveClientFolderName(cId);
       const cat = String(doc.category || '01_FiBu');
@@ -3797,7 +3923,12 @@ async function syncAllDocumentsToInboxStructure(): Promise<number> {
             doc.extracted_data.invoice_date,
             doc.original_filename
           );
-          const csvData = exportService.generateDocumentAndMonthlySKR03Csv(doc, allDocs, year, monthNum);
+          const memoKey = `${cId}|${year}|${monthNum}`;
+          let csvData = monthExportMemo.get(memoKey);
+          if (!csvData) {
+            csvData = exportService.generateDocumentAndMonthlySKR03Csv(doc, allDocs, year, monthNum);
+            monthExportMemo.set(memoKey, csvData);
+          }
 
           const vaultResult = clientFolderService.storeFinancialAccountingByYearMonth({
             clientId: cId,
@@ -3992,7 +4123,19 @@ app.post('/api/correspondence/upload', upload.single('letter'), async (req: Auth
       return res.status(400).json({ error: 'Keine Datei ausgewählt (No file uploaded).' });
     }
 
-    const { originalname, filename, path: tempFilePath, mimetype, size } = req.file;
+    const { originalname, filename, path: tempFilePath, size } = req.file;
+    const mimetype =
+      !req.file.mimetype || req.file.mimetype === 'application/octet-stream'
+        ? /\.pdf$/i.test(originalname)
+          ? 'application/pdf'
+          : /\.(jpe?g)$/i.test(originalname)
+          ? 'image/jpeg'
+          : /\.png$/i.test(originalname)
+          ? 'image/png'
+          : /\.csv$/i.test(originalname)
+          ? 'text/csv'
+          : req.file.mimetype
+        : req.file.mimetype;
     const requestedClientId = String(req.body?.client_id || '').trim();
     const clientId =
       req.user?.role === 'CLIENT'
@@ -4730,8 +4873,16 @@ app.listen(PORT, async () => {
         console.log(`[Re-Index] ${d.original_filename}: ${recs.length} Beleg record(s) in ${((Date.now() - t0) / 1000).toFixed(1)} s`);
       }
     }
-    const count = await syncAllDocumentsToInboxStructure();
-    console.log(`[Startup Sync] Synced ${count} documents into Shared with me > _INBOX > 01_Clients hierarchy.`);
+    // SPEED: in local test mode (Drive OFF) the full re-export of every document at startup blocked the server
+    // for many minutes, so uploads right after `npm start` hung. Opt in with FINTAX_STARTUP_SYNC=true.
+    const skipStartupSync =
+      process.env.LOCAL_TEST_MODE === 'true' && process.env.FINTAX_STARTUP_SYNC !== 'true';
+    if (skipStartupSync) {
+      console.log('[Startup Sync] Skipped (LOCAL_TEST_MODE). Set FINTAX_STARTUP_SYNC=true to run it.');
+    } else {
+      const count = await syncAllDocumentsToInboxStructure();
+      console.log(`[Startup Sync] Synced ${count} documents into Shared with me > _INBOX > 01_Clients hierarchy.`);
+    }
   } catch (syncErr) {
     console.warn('[Startup Sync] Note:', syncErr);
   }
