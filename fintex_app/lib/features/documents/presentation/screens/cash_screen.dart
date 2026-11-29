@@ -825,14 +825,20 @@ class _CashScreenState extends State<CashScreen> {
                               setModalState(() => submitting = false);
 
                               if (submitRes['success'] == true) {
+                                final outCsv = (submitRes['csvContent'] ?? csvContent).toString();
+                                final outName = (submitRes['fileName'] ?? fileName).toString();
                                 Navigator.pop(ctx);
                                 _refreshEntries();
-                                AppSnackbar.success(
-                                  context,
-                                  isDe
-                                      ? 'Monat abgeschlossen & Agenda CSV erstellt!'
-                                      : 'Month finalized & Agenda CSV generated!',
-                                );
+                                if (outCsv.isNotEmpty && mounted) {
+                                  await _saveAndOpenCsvFile(context, outCsv, outName, isDe);
+                                } else if (mounted) {
+                                  AppSnackbar.success(
+                                    context,
+                                    isDe
+                                        ? 'Monat abgeschlossen & Agenda CSV erstellt!'
+                                        : 'Month finalized & Agenda CSV generated!',
+                                  );
+                                }
                               } else {
                                 AppSnackbar.error(
                                   ctx,
