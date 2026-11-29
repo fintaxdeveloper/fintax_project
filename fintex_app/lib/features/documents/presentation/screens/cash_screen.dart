@@ -1,5 +1,10 @@
+import 'dart:convert';
+import 'dart:io';
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:open_filex/open_filex.dart';
+import 'package:path_provider/path_provider.dart';
 import '../../../../core/l10n/translations.dart';
 import '../../../../core/theme/app_colors.dart';
 import '../../../../core/widgets/app_snackbar.dart';
@@ -95,7 +100,11 @@ class _CashScreenState extends State<CashScreen> {
   final List<CashEntry> _entries = [];
   String _filter = 'all'; // 'all', 'income', 'expense'
   bool _exportLoading = false;
+  bool _importingPdf = false;
+  String? _importingFilename;
   double _openingBalance = 0.00;
+  late int _activeMonthIndex; // 0-11
+  late int _activeYear;
 
   static const _monthsDe = [
     'Januar', 'Februar', 'März', 'April', 'Mai', 'Juni',
@@ -109,6 +118,8 @@ class _CashScreenState extends State<CashScreen> {
   @override
   void initState() {
     super.initState();
+    _activeMonthIndex = widget.month.clamp(0, 11);
+    _activeYear = widget.year;
     _refreshEntries();
   }
 
@@ -116,13 +127,13 @@ class _CashScreenState extends State<CashScreen> {
     final results = await Future.wait([
       ApiService.fetchCashEntries(
         clientId: widget.user.id,
-        month: widget.month + 1,
-        year: widget.year,
+        month: _activeMonthIndex + 1,
+        year: _activeYear,
       ),
       ApiService.fetchCashMonthSummary(
         clientId: widget.user.id,
-        month: widget.month + 1,
-        year: widget.year,
+        month: _activeMonthIndex + 1,
+        year: _activeYear,
       ),
     ]);
     if (!mounted) return;
@@ -135,13 +146,185 @@ class _CashScreenState extends State<CashScreen> {
       if (summary != null && summary['openingBalance'] is num) {
         _openingBalance = (summary['openingBalance'] as num).toDouble();
       }
-      if (rows.isNotEmpty || summary != null) {
-        _entries
-          ..clear()
-          ..addAll(localOnly)
-          ..addAll(dbEntries);
-      }
+      _entries
+        ..clear()
+        ..addAll(localOnly)
+        ..addAll(dbEntries);
     });
+  }
+
+  Future<List<int>?> _readPlatformFileBytes(PlatformFile pf) async {
+    if (pf.bytes != null && pf.bytes!.isNotEmpty) return pf.bytes!;
+    if (pf.path != null && pf.path!.isNotEmpty) {
+      try {
+        final b = await File(pf.path!).readAsBytes();
+        if (b.isNotEmpty) return b;
+      } catch (_) {}
+    }
+    if (pf.readStream != null) {
+      final chunks = <int>[];
+      await for (final c in pf.readStream!) {
+        chunks.addAll(c);
+      }
+      if (chunks.isNotEmpty) return chunks;
+    }
+    return null;
+  }
+
+  Future<void> _saveAndOpenZipFile(
+    BuildContext ctx,
+    String zipBase64,
+    String zipFileName,
+    bool isDe,
+  ) async {
+    try {
+      final dir = await getApplicationDocumentsDirectory();
+      final safeName = zipFileName.trim().isNotEmpty
+          ? zipFileName.trim()
+          : 'DATEV_Agenda_${_activeYear}_${(_activeMonthIndex + 1).toString().padLeft(2, '0')}.zip';
+      final bytes = base64Decode(zipBase64);
+      final file = File('${dir.path}/$safeName');
+      await file.writeAsBytes(bytes, flush: true);
+      if (ctx.mounted) {
+        AppSnackbar.success(
+          ctx,
+          isDe
+              ? 'Agenda ZIP gespeichert: $safeName'
+              : 'Agenda ZIP saved: $safeName',
+        );
+      }
+      await OpenFilex.open(file.path);
+    } catch (e) {
+      if (ctx.mounted) {
+        AppSnackbar.error(ctx, 'ZIP save error: $e');
+      }
+    }
+  }
+
+  Future<void> _saveAndOpenCsvFile(
+    BuildContext ctx,
+    String csvContent,
+    String fileName,
+    bool isDe,
+  ) async {
+    try {
+      final dir = await getApplicationDocumentsDirectory();
+      final safeName = fileName.trim().isNotEmpty
+          ? fileName.trim()
+          : 'EXTF_Buchungen_Kasse_${_activeYear}_${(_activeMonthIndex + 1).toString().padLeft(2, '0')}.csv';
+      final file = File('${dir.path}/$safeName');
+      await file.writeAsString(csvContent, flush: true);
+      if (ctx.mounted) {
+        AppSnackbar.success(
+          ctx,
+          isDe
+              ? 'Agenda CSV gespeichert: $safeName'
+              : 'Agenda CSV saved: $safeName',
+        );
+      }
+      await OpenFilex.open(file.path);
+    } catch (e) {
+      if (ctx.mounted) {
+        AppSnackbar.error(ctx, 'CSV save error: $e');
+      }
+    }
+  }
+
+  Future<void> _uploadMonthlyPdf(bool isDe) async {
+    try {
+      final picked = await FilePicker.platform.pickFiles(
+        type: FileType.custom,
+        allowedExtensions: ['pdf'],
+        withData: true,
+        withReadStream: true,
+      );
+      if (picked == null || picked.files.isEmpty) return;
+      final pf = picked.files.first;
+      final bytes = await _readPlatformFileBytes(pf);
+      if (bytes == null || bytes.isEmpty) {
+        if (mounted) {
+          AppSnackbar.error(
+            context,
+            isDe
+                ? 'PDF konnte nicht gelesen werden.'
+                : 'Could not read selected PDF file.',
+          );
+        }
+        return;
+      }
+
+      final cleanName = pf.name.trim().isNotEmpty
+          ? pf.name.trim()
+          : 'Monatsbelege_${DateTime.now().millisecondsSinceEpoch}.pdf';
+
+      setState(() {
+        _importingPdf = true;
+        _importingFilename = cleanName;
+      });
+
+      final res = await ApiService.importMonthCashPdf(
+        clientId: widget.user.id,
+        bytes: bytes,
+        filename: cleanName,
+        month: _activeMonthIndex + 1,
+        year: _activeYear,
+      );
+
+      if (!mounted) return;
+      setState(() {
+        _importingPdf = false;
+        _importingFilename = null;
+      });
+
+      if (res['success'] == true) {
+        final importedMonth = (res['month'] as num?)?.toInt();
+        final importedYear = (res['year'] as num?)?.toInt();
+        if (importedMonth != null &&
+            importedMonth >= 1 &&
+            importedMonth <= 12 &&
+            importedYear != null &&
+            importedYear >= 2018) {
+          setState(() {
+            _activeMonthIndex = importedMonth - 1;
+            _activeYear = importedYear;
+            _filter = 'all';
+          });
+        }
+        await _refreshEntries();
+        if (!mounted) return;
+
+        final cashCnt = (res['importedCashCount'] as num?)?.toInt() ?? 0;
+        final bankCnt = (res['importedBankCount'] as num?)?.toInt() ?? 0;
+        final monthLbl = isDe
+            ? _monthsDe[_activeMonthIndex]
+            : _monthsEn[_activeMonthIndex];
+
+        AppSnackbar.success(
+          context,
+          isDe
+              ? 'OCR + Qwen fertig ($monthLbl $_activeYear): $cashCnt Kasse${bankCnt > 0 ? ' + $bankCnt Bank/Debitor' : ''} erkannt!'
+              : 'OCR + Qwen done ($monthLbl $_activeYear): $cashCnt cash${bankCnt > 0 ? ' + $bankCnt bank/debitor' : ''} extracted!',
+        );
+
+        await _openAgendaExportSheet(isDe, monthLbl, preloadedRes: res);
+      } else {
+        AppSnackbar.error(
+          context,
+          (res['error'] ??
+                  (isDe
+                      ? 'Monats-PDF Import fehlgeschlagen.'
+                      : 'Monthly PDF import failed.'))
+              .toString(),
+        );
+      }
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _importingPdf = false;
+        _importingFilename = null;
+      });
+      AppSnackbar.error(context, 'Error: $e');
+    }
   }
 
   Future<void> _editOpeningBalanceDialog(bool isDe) async {
@@ -183,8 +366,8 @@ class _CashScreenState extends State<CashScreen> {
     if (updated == null || !mounted) return;
     final res = await ApiService.updateCashOpeningBalance(
       clientId: widget.user.id,
-      month: widget.month + 1,
-      year: widget.year,
+      month: _activeMonthIndex + 1,
+      year: _activeYear,
       openingBalance: updated,
     );
     if (!mounted) return;
@@ -217,8 +400,8 @@ class _CashScreenState extends State<CashScreen> {
         builder: (_) => AddCashEntryScreen(
           user: widget.user,
           isIncome: isIncome,
-          month: widget.month + 1,
-          year: widget.year,
+          month: _activeMonthIndex + 1,
+          year: _activeYear,
           initialCategory: initialCategory,
           initialAmount: initialAmount,
           initialDescription: initialDescription,
@@ -234,6 +417,8 @@ class _CashScreenState extends State<CashScreen> {
         }
         _filter = isIncome ? 'income' : 'expense';
       });
+    }
+    if (mounted) {
       await _refreshEntries();
     }
   }
@@ -248,8 +433,8 @@ class _CashScreenState extends State<CashScreen> {
       context: context,
       user: widget.user,
       isIncome: isIncome,
-      month: widget.month + 1,
-      year: widget.year,
+      month: _activeMonthIndex + 1,
+      year: _activeYear,
       initialCategory: initialCategory,
       initialAmount: initialAmount,
       initialDescription: initialDescription,
@@ -263,35 +448,48 @@ class _CashScreenState extends State<CashScreen> {
         }
         _filter = isIncome ? 'income' : 'expense';
       });
+    }
+    if (mounted) {
       await _refreshEntries();
     }
   }
 
-  Future<void> _openAgendaExportSheet(bool isDe, String monthLabel) async {
-    if (_entries.isEmpty) {
+  Future<void> _openAgendaExportSheet(
+    bool isDe,
+    String monthLabel, {
+    Map<String, dynamic>? preloadedRes,
+  }) async {
+    if (_entries.isEmpty && preloadedRes == null) {
       AppSnackbar.warning(
         context,
         isDe
-            ? 'Bitte zuerst Einnahmen oder Ausgaben erfassen.'
-            : 'Please add income or expense entries first.',
+            ? 'Bitte zuerst Einnahmen/Ausgaben erfassen oder Monats-PDF hochladen.'
+            : 'Please add entries or upload a Monthly PDF first.',
       );
       return;
     }
 
-    setState(() => _exportLoading = true);
-    final res = await ApiService.fetchCashBookAgendaPreview(
-      clientId: widget.user.id,
-      month: widget.month + 1,
-      year: widget.year,
-      openingBalance: _openingBalance,
-    );
-    if (!mounted) return;
-    setState(() => _exportLoading = false);
+    Map<String, dynamic> res;
+    if (preloadedRes != null) {
+      res = preloadedRes;
+    } else {
+      setState(() => _exportLoading = true);
+      res = await ApiService.fetchCashBookAgendaPreview(
+        clientId: widget.user.id,
+        month: _activeMonthIndex + 1,
+        year: _activeYear,
+        openingBalance: _openingBalance,
+      );
+      if (!mounted) return;
+      setState(() => _exportLoading = false);
+    }
 
     Map<String, dynamic> summary;
     List<Map<String, dynamic>> previewRows;
     String csvContent = (res['csvContent'] ?? '').toString();
     String fileName = (res['fileName'] ?? '').toString();
+    String zipBase64 = (res['zipBase64'] ?? '').toString();
+    String zipFileName = (res['zipFileName'] ?? '').toString();
 
     if (res['success'] == true && res['summary'] is Map) {
       summary = Map<String, dynamic>.from(res['summary']);
@@ -385,7 +583,7 @@ class _CashScreenState extends State<CashScreen> {
                               ),
                             ),
                             Text(
-                              '$monthLabel ${widget.year} • ${summary['count'] ?? 0} ${isDe ? 'Buchungen' : 'entries'}',
+                              '$monthLabel $_activeYear • ${previewRows.length} ${isDe ? 'Buchungen' : 'entries'}',
                               style: const TextStyle(
                                 color: AppColors.textSecondary,
                                 fontSize: 12,
@@ -486,6 +684,7 @@ class _CashScreenState extends State<CashScreen> {
                         final amt = (r['amount'] as num?)?.toDouble() ?? 0.0;
                         final bu = (r['buCode'] ?? '').toString();
                         final acct = (r['skr03Account'] ?? '').toString();
+                        final kto = (r['konto'] ?? '1000').toString();
                         return ListTile(
                           dense: true,
                           contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 2),
@@ -496,7 +695,7 @@ class _CashScreenState extends State<CashScreen> {
                             style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: AppColors.textPrimary),
                           ),
                           subtitle: Text(
-                            '1000 -> $acct${bu.isNotEmpty ? ' • BU $bu' : ''}${r['needsReview'] == true ? ' • Review' : ''}',
+                            '$kto -> $acct${bu.isNotEmpty ? ' • BU $bu' : ''}${r['needsReview'] == true ? ' • Review' : ''}',
                             style: TextStyle(
                               fontSize: 11,
                               fontWeight: FontWeight.w600,
@@ -516,7 +715,69 @@ class _CashScreenState extends State<CashScreen> {
                     ),
                   ),
                   const SizedBox(height: 14),
+                  if (zipBase64.isNotEmpty) ...[
+                    SizedBox(
+                      height: 46,
+                      child: ElevatedButton.icon(
+                        onPressed: () => _saveAndOpenZipFile(
+                          ctx,
+                          zipBase64,
+                          zipFileName,
+                          isDe,
+                        ),
+                        icon: const Icon(Icons.folder_zip_rounded, size: 18),
+                        label: Text(
+                          isDe
+                              ? 'Agenda Komplett-ZIP herunterladen (3 CSVs)'
+                              : 'Download Agenda Ready ZIP (3 CSVs)',
+                          style: const TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: const Color(0xFF0A4B4E),
+                          foregroundColor: Colors.white,
+                          elevation: 0,
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(14),
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                  ],
                   if (csvContent.isNotEmpty) ...[
+                    SizedBox(
+                      height: 46,
+                      child: ElevatedButton.icon(
+                        onPressed: () => _saveAndOpenCsvFile(
+                          ctx,
+                          csvContent,
+                          fileName,
+                          isDe,
+                        ),
+                        icon: const Icon(Icons.download_rounded, size: 18),
+                        label: Text(
+                          isDe
+                              ? 'Agenda CSV herunterladen & öffnen'
+                              : 'Download & Open Agenda CSV',
+                          style: const TextStyle(
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: AppColors.primary,
+                          foregroundColor: Colors.white,
+                          elevation: 0,
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(14),
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 8),
                     OutlinedButton.icon(
                       onPressed: () async {
                         await Clipboard.setData(ClipboardData(text: csvContent));
@@ -556,8 +817,8 @@ class _CashScreenState extends State<CashScreen> {
                               setModalState(() => submitting = true);
                               final submitRes = await ApiService.submitCashBookMonth(
                                 clientId: widget.user.id,
-                                month: widget.month + 1,
-                                year: widget.year,
+                                month: _activeMonthIndex + 1,
+                                year: _activeYear,
                                 openingBalance: _openingBalance,
                               );
                               if (!ctx.mounted) return;
@@ -615,7 +876,7 @@ class _CashScreenState extends State<CashScreen> {
       valueListenable: Tr.languageNotifier,
       builder: (context, lang, _) {
         final isDe = lang == 'de';
-        final monthLabel = isDe ? _monthsDe[widget.month] : _monthsEn[widget.month];
+        final monthLabel = isDe ? _monthsDe[_activeMonthIndex] : _monthsEn[_activeMonthIndex];
 
         final incomeEntries = _entries.where((e) => e.isIncome).toList();
         final expenseEntries = _entries.where((e) => !e.isIncome).toList();
@@ -686,7 +947,7 @@ class _CashScreenState extends State<CashScreen> {
                               ),
                             ),
                             Text(
-                              '$monthLabel ${widget.year}',
+                              '$monthLabel $_activeYear',
                               style: const TextStyle(
                                 color: AppColors.textSecondary,
                                 fontSize: 11,
@@ -787,7 +1048,7 @@ class _CashScreenState extends State<CashScreen> {
                                     ElevatedButton(
                                       onPressed: () => _openMoneyModal(
                                         isIncome: true,
-                                        initialCategory: 'Private money put in',
+                                        initialCategory: 'private_money_in',
                                         initialAmount: deficitAmount.toStringAsFixed(2),
                                         initialDescription: 'Privateinlage Kasse',
                                       ),
@@ -802,7 +1063,7 @@ class _CashScreenState extends State<CashScreen> {
                                     ElevatedButton(
                                       onPressed: () => _openMoneyModal(
                                         isIncome: true,
-                                        initialCategory: 'Cash withdrawn from bank',
+                                        initialCategory: 'cash_from_bank',
                                         initialAmount: deficitAmount.toStringAsFixed(2),
                                         initialDescription: 'Bankabhebung Kasse',
                                       ),
@@ -821,6 +1082,92 @@ class _CashScreenState extends State<CashScreen> {
                           ),
                           const SizedBox(height: 10),
                         ],
+                        // Upload Full-Month PDF (OCR + Ollama Qwen -> Agenda CSV)
+                        GestureDetector(
+                          onTap: _importingPdf ? null : () => _uploadMonthlyPdf(isDe),
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                            decoration: BoxDecoration(
+                              gradient: const LinearGradient(
+                                colors: [Color(0xFF0A4B4E), Color(0xFF10787D)],
+                                begin: Alignment.topLeft,
+                                end: Alignment.bottomRight,
+                              ),
+                              borderRadius: BorderRadius.circular(12),
+                              boxShadow: const [
+                                BoxShadow(
+                                  color: Color(0x220A4B4E),
+                                  blurRadius: 8,
+                                  offset: Offset(0, 3),
+                                ),
+                              ],
+                            ),
+                            child: Row(
+                              children: [
+                                Container(
+                                  padding: const EdgeInsets.all(8),
+                                  decoration: BoxDecoration(
+                                    color: Colors.white.withValues(alpha: 0.2),
+                                    borderRadius: BorderRadius.circular(8),
+                                  ),
+                                  child: _importingPdf
+                                      ? const SizedBox(
+                                          width: 18,
+                                          height: 18,
+                                          child: CircularProgressIndicator(
+                                            strokeWidth: 2,
+                                            color: Colors.white,
+                                          ),
+                                        )
+                                      : const Icon(
+                                          Icons.picture_as_pdf_rounded,
+                                          color: Colors.white,
+                                          size: 18,
+                                        ),
+                                ),
+                                const SizedBox(width: 12),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        _importingPdf
+                                            ? (isDe
+                                                ? 'OCR + Qwen KI liest ${_importingFilename ?? 'PDF'}...'
+                                                : 'OCR + Qwen AI reading ${_importingFilename ?? 'PDF'}...')
+                                            : (isDe
+                                                ? 'Monats-PDF hochladen (OCR + Qwen KI)'
+                                                : 'Upload Month PDF (OCR + Qwen AI)'),
+                                        style: const TextStyle(
+                                          color: Colors.white,
+                                          fontSize: 13.5,
+                                          fontWeight: FontWeight.w900,
+                                        ),
+                                      ),
+                                      const SizedBox(height: 2),
+                                      Text(
+                                        _importingPdf
+                                            ? (isDe
+                                                ? 'Belege werden getrennt & Agenda CSV erstellt...'
+                                                : 'Splitting pages & building Agenda Ready CSV...')
+                                            : (isDe
+                                                ? 'Gesamtes Monats-PDF → automatische Agenda EXTF CSV'
+                                                : 'Full month PDF → automatic Agenda Ready CSV'),
+                                        style: const TextStyle(
+                                          color: Colors.white70,
+                                          fontSize: 11,
+                                          fontWeight: FontWeight.w600,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                                const Icon(Icons.upload_file_rounded, color: Colors.white, size: 18),
+                              ],
+                            ),
+                          ),
+                        ),
+                        const SizedBox(height: 10),
                         // Add from paper cash book button
                         GestureDetector(
                           onTap: () => _openEntryDialog(isIncome: false),
@@ -941,7 +1288,7 @@ class _CashScreenState extends State<CashScreen> {
                           entries: filteredEntries,
                           isDe: isDe,
                           monthLabel: monthLabel,
-                          year: widget.year,
+                          year: _activeYear,
                           openingBalance: _openingBalance,
                           onDelete: _deleteEntry,
                         ),
@@ -1030,6 +1377,7 @@ class _CashScreenState extends State<CashScreen> {
     );
   }
 }
+
 
 class _CashLedgerTable extends StatelessWidget {
   final List<CashEntry> entries;

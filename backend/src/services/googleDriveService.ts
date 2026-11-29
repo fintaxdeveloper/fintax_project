@@ -273,6 +273,9 @@ export class GoogleDriveService {
     year = new Date().getFullYear(),
     clientNumber?: string | null
   ): { clientDir: string; folders: string[]; yearDir: string } | null {
+    if (isGoogleDriveOff()) {
+      return null;
+    }
     const roots = this.getAllClientsRoots();
     if (roots.length === 0) {
       console.warn('[Google Drive] Cannot create client folder: Google Drive root not found.');

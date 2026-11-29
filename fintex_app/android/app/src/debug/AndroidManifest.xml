@@ -4,4 +4,6 @@
          to allow setting breakpoints, to provide hot reload, etc.
     -->
     <uses-permission android:name="android.permission.INTERNET"/>
+    <!-- DEBUG ONLY: allow http:// to the local FinTax server (http://<PC-IP>:5000). Release builds stay HTTPS-only. -->
+    <application android:usesCleartextTraffic="true" />
 </manifest>

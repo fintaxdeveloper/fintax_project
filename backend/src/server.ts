@@ -19,7 +19,9 @@ import { testDbConnection, pool } from './services/pgClient.js';
 import { authService, requireAuth, requireRole, AuthenticatedRequest } from './services/authService.js';
 import { bankStatementService } from './services/bankStatementService.js';
 import { bankAccountService } from './services/bankAccountService.js';
-import { cashEntryService } from './services/cashEntryService.js';
+import { cashEntryService, getCashCategories } from './services/cashEntryService.js';
+import { ocrService } from './services/ocrService.js';
+import { ollamaClient } from './services/ollamaClient.js';
 import { companyMasterDataService } from './services/companyMasterDataService.js';
 import { correspondenceService } from './services/correspondenceService.js';
 import { payrollService } from './services/payrollService.js';
@@ -876,6 +878,7 @@ app.get('/api/cash-entries/export-agenda', async (req: AuthenticatedRequest, res
       success: true,
       fileName: result.fileName,
       zipFileName: result.zipFileName,
+      zipBase64: result.zipBuffer ? result.zipBuffer.toString('base64') : undefined,
       csvContent: result.csvContent,
       summary: result.summary,
       rows: result.rows,
@@ -1211,6 +1214,593 @@ app.post('/api/cash-entries/scan-receipt', upload.single('file'), async (req: Au
     });
   } catch (err: any) {
     console.error('Cash receipt scan error:', err);
+    return res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// POST /api/cash-entries/import-month-pdf - Full-month PDF -> Tesseract OCR + Ollama Qwen -> Cash Entries + Agenda Ready CSV
+app.post('/api/cash-entries/import-month-pdf', upload.single('file'), async (req: AuthenticatedRequest, res) => {
+  try {
+    if (!req.file) {
+      return res.status(400).json({ success: false, error: 'No PDF file uploaded.' });
+    }
+    const clientId = String(req.body?.client_id || req.user?.id || '').trim();
+    if (!clientId) {
+      return res.status(400).json({ success: false, error: 'client_id is required.' });
+    }
+    if (!canAccessClient(req, clientId)) {
+      return res.status(403).json({ success: false, error: 'Zugriff verweigert (Access denied).' });
+    }
+
+    const { originalname, filename, path: tempFilePath, size } = req.file;
+    const mimetype =
+      !req.file.mimetype || req.file.mimetype === 'application/octet-stream'
+        ? /\.pdf$/i.test(originalname)
+          ? 'application/pdf'
+          : /\.(jpe?g)$/i.test(originalname)
+          ? 'image/jpeg'
+          : /\.png$/i.test(originalname)
+          ? 'image/png'
+          : req.file.mimetype
+        : req.file.mimetype;
+
+    const nowDt = new Date();
+    const reqMonth = req.body?.month ? Number(req.body.month) : nowDt.getMonth() + 1;
+    const reqYear = req.body?.year ? Number(req.body.year) : nowDt.getFullYear();
+    const reqOpening = req.body?.opening_balance !== undefined ? Number(req.body.opening_balance) : undefined;
+
+    const checksum = validationService.calculateChecksum(tempFilePath);
+    const safeStoreName = /kasse[n]?beleg|bankbeleg|beleg/i.test(originalname)
+      ? originalname
+      : `Monatsbelege_${originalname}`;
+
+    const { storedPath, relativePath } = clientFolderService.storeDocumentFile(
+      clientId,
+      '01_FiBu',
+      tempFilePath,
+      safeStoreName
+    );
+
+    const allowedCats = getCashCategories();
+    const allowedCatKeys = new Set(allowedCats.map((c) => c.key));
+
+    const mapAccountOrTextToCashCategory = (
+      accountOrCat: string | undefined,
+      text: string,
+      isIncome: boolean
+    ): string => {
+      const cleanKey = String(accountOrCat || '').trim().toLowerCase();
+      if (allowedCatKeys.has(cleanKey)) {
+        const cfg = allowedCats.find((c) => c.key === cleanKey);
+        if (cfg && cfg.is_income === isIncome) return cleanKey;
+      }
+      const l = `${accountOrCat || ''} ${text || ''}`.toLowerCase();
+      if (isIncome) {
+        if (/1360|abhebung|bankabhebung|geldtransit/.test(l)) return 'cash_from_bank';
+        if (/1890|0730|privateinlage|einlage/.test(l)) return 'private_money_in';
+        if (/sonstig|unklar|other/.test(l)) return 'other_income_unknown';
+        return 'daily_takings';
+      }
+      if (/4530|4540|aral|shell|esso|total|jet|avia|orlen|omv|tankstelle|super\s*95|diesel|benzin|kraftstoff|kfz/.test(l)) {
+        return 'fuel_car';
+      }
+      if (/4650|bewirt|restaurant|caf[eé]|bistro|gastst/.test(l)) return 'meal_business';
+      if (/4676|hotel|übernacht|uebernacht|motel|pension/.test(l)) return 'hotel_overnight';
+      if (/4673|bahn|\bdb\b|taxi|freenow|uber|flug|reise|fahrt|ticket/.test(l)) return 'travel';
+      if (/4910|post|dhl|porto|briefmarke|dpd|hermes|ups/.test(l)) return 'postage';
+      if (/1360|einzahlung|bankeinzahlung|geldtransit/.test(l)) return 'cash_to_bank';
+      if (/1800|bußgeld|bussgeld|strafe|strafzettel|verwarnung/.test(l)) return 'fines_penalties';
+      return 'fuel_car';
+    };
+
+    type ParsedCashCandidate = {
+      date: string; // YYYY-MM-DD
+      month: number;
+      year: number;
+      isIncome: boolean;
+      amount: number;
+      category: string;
+      title: string;
+    };
+
+    const cashCandidates: ParsedCashCandidate[] = [];
+    const extraBankBookings: BookingItem[] = [];
+    let detectedOpeningBalance: number | undefined;
+    let usedQwen = false;
+
+    // 1. First try Kassenbuch Ledger / Table extractor (Tesseract OCR + Deterministic Table + Ollama Qwen)
+    let kbExtracted: ExtractedInvoiceData | null = null;
+    try {
+      kbExtracted = await kassenbuchService.extractFromDocument(storedPath, mimetype, originalname, {
+        checksum,
+        month: reqMonth,
+        year: reqYear,
+      });
+    } catch (kbErr: any) {
+      console.warn('[ImportMonthPdf] Kassenbuch table check warning:', kbErr?.message || kbErr);
+    }
+
+    if (kbExtracted && Array.isArray(kbExtracted.bookings) && kbExtracted.bookings.length > 0) {
+      usedQwen = ollamaClient.isEnabled();
+      if (typeof kbExtracted.opening_balance === 'number' && Number.isFinite(kbExtracted.opening_balance)) {
+        detectedOpeningBalance = kbExtracted.opening_balance;
+      }
+      const invYm = String(kbExtracted.invoice_date || '').match(/^(\d{4})-(\d{2})/);
+      const kbYear = invYm ? Number(invYm[1]) : reqYear;
+      const kbMonth = invYm ? Number(invYm[2]) : reqMonth;
+
+      for (const b of kbExtracted.bookings) {
+        const amt = Math.round((Number(b.amount) || 0) * 100) / 100;
+        if (amt <= 0) continue;
+        const isInc = b.sh === 'S';
+        const bd = String(b.belegdatum || '').padStart(4, '0');
+        const dd = /^\d{4}$/.test(bd) ? Number(bd.slice(0, 2)) : 1;
+        const mm = /^\d{4}$/.test(bd) ? Number(bd.slice(2, 4)) : kbMonth;
+        const isoDate = `${kbYear}-${String(mm).padStart(2, '0')}-${String(Math.min(Math.max(dd, 1), 31)).padStart(2, '0')}`;
+        const catKey = mapAccountOrTextToCashCategory(b.gegenkonto, b.buchungstext || '', isInc);
+        cashCandidates.push({
+          date: isoDate,
+          month: mm,
+          year: kbYear,
+          isIncome: isInc,
+          amount: amt,
+          category: catKey,
+          title: (b.buchungstext || 'Kassenbeleg').slice(0, 60),
+        });
+      }
+    } else {
+      // 2. Multi-page Belege / Receipts PDF: Tesseract OCR + BelegIndex multi-page splitter + Ollama Qwen enrichment
+      const ocrPages = await ocrService.extractPages(storedPath, mimetype, checksum);
+      const pageTextMap = new Map<number, string>();
+      for (const p of ocrPages) {
+        pageTextMap.set(p.page, p.text || '');
+      }
+
+      // Detect dominant document year/month from OCR text across pages before indexing
+      const ymCounts = new Map<string, number>();
+      for (const p of ocrPages) {
+        const matches = (p.text || '').matchAll(/\b(\d{1,2})\.(\d{1,2})\.(20\d{2})\b/g);
+        for (const m of matches) {
+          const dd = Number(m[1]);
+          const mm = Number(m[2]);
+          const yy = Number(m[3]);
+          if (dd >= 1 && dd <= 31 && mm >= 1 && mm <= 12 && yy >= 2018 && yy <= 2030) {
+            // Skip vehicle Erstzulassung dates by checking preceding text
+            const idx = m.index || 0;
+            const before = (p.text || '').slice(Math.max(0, idx - 35), idx).toLowerCase();
+            if (/erstzulassung|zulassung|geb\.|geburt/.test(before)) continue;
+            const key = `${yy}-${String(mm).padStart(2, '0')}`;
+            ymCounts.set(key, (ymCounts.get(key) || 0) + 1);
+          }
+        }
+      }
+      let guessYear = reqYear;
+      let guessMonth = reqMonth;
+      let bestYmCount = 0;
+      for (const [ymKey, cnt] of ymCounts.entries()) {
+        if (cnt > bestYmCount) {
+          bestYmCount = cnt;
+          const [yStr, mStr] = ymKey.split('-');
+          guessYear = Number(yStr);
+          guessMonth = Number(mStr);
+        }
+      }
+
+      const uploadDocId = uuidv4();
+      const indexedRecords = await belegIndexService.indexDocumentFile(storedPath, mimetype, {
+        clientId,
+        year: guessYear,
+        month: guessMonth,
+        filename: safeStoreName,
+        documentId: uploadDocId,
+        checksum,
+      });
+
+      // Optional single batched Ollama Qwen verification & enrichment over all logical documents in the PDF
+      type QwenDocAdvice = {
+        doc_index: number;
+        payment_channel?: 'cash' | 'bank_or_invoice';
+        is_income?: boolean;
+        amount?: number;
+        date?: string;
+        title?: string;
+        cash_category?: string;
+        skr03_account?: string;
+        bu_code?: string;
+        debitor_or_kreditor?: string;
+      };
+      const qwenByIndex = new Map<number, QwenDocAdvice>();
+
+      if (indexedRecords.length > 0 && ollamaClient.isEnabled() && (await ollamaClient.isAvailable())) {
+        try {
+          usedQwen = true;
+          const catSummary = allowedCats
+            .map((c) => `${c.key} (${c.is_income ? 'Einnahme' : 'Ausgabe'} -> ${c.account}${c.bu ? ' BU ' + c.bu : ''})`)
+            .join(', ');
+          const docsDigest = indexedRecords
+            .map((r, i) => {
+              const snippet = (r.rawText || '')
+                .replace(/\s+/g, ' ')
+                .trim()
+                .slice(0, 900);
+              return `[DOC ${i}] pages=${r.pages.join(',')} | det_partner="${r.partner}" | det_amount=${r.amount} | det_date=${r.date} | det_type=${r.type} | OCR: ${snippet}`;
+            })
+            .join('\n\n');
+
+          const qwenPrompt = [
+            'You are a certified German Steuerberater / DATEV SKR03 accountant.',
+            'Classify each logical document extracted from a monthly PDF bundle.',
+            'Rules:',
+            '1. payment_channel: "bank_or_invoice" if SEPA Lastschrift, IBAN bank transfer, or a vehicle Kaufvertrag/Rechnung WITHOUT explicit cash ("bar") payment, or if a 5-digit Debitor/Kreditor (10000-99999, e.g. 14029, 14033) is written on the document. Use "cash" for Kassenbons, fuel/meal/taxi/postage cash receipts, Z-Bons, or contracts explicitly paid in cash ("in bar", "Barzahlung", handwritten "1000").',
+            '2. For "cash" items, pick cash_category strictly from: ' + catSummary,
+            '3. For "bank_or_invoice" items, set skr03_account (e.g. "4600" BU "9" for mobile.de/advertising 19% VAT, "8125" BU "" for EU export car sale e.g. Bulgaria/Exportgeschäft, "8193" BU "" for domestic §25a car sale, "8400" BU "" for 19% revenue, "3200" for car purchase, "4900" BU "9" for general 19% expense).',
+            '4. Keep det_amount when accurate; date as YYYY-MM-DD; title concise (<= 55 chars, vendor + invoice/vehicle).',
+            '',
+            docsDigest,
+          ].join('\n');
+
+          const qwenSchema = {
+            type: 'object',
+            properties: {
+              items: {
+                type: 'array',
+                items: {
+                  type: 'object',
+                  properties: {
+                    doc_index: { type: 'number' },
+                    payment_channel: { type: 'string', enum: ['cash', 'bank_or_invoice'] },
+                    is_income: { type: 'boolean' },
+                    amount: { type: 'number' },
+                    date: { type: 'string' },
+                    title: { type: 'string' },
+                    cash_category: { type: 'string' },
+                    skr03_account: { type: 'string' },
+                    bu_code: { type: 'string' },
+                    debitor_or_kreditor: { type: 'string' },
+                  },
+                  required: ['doc_index', 'payment_channel', 'is_income', 'amount', 'title'],
+                },
+              },
+            },
+            required: ['items'],
+          };
+
+          const qwenResp = await ollamaClient.generateJson<{ items?: QwenDocAdvice[] }>({
+            prompt: qwenPrompt,
+            format: qwenSchema,
+            temperature: 0,
+          });
+          if (Array.isArray(qwenResp?.items)) {
+            for (const item of qwenResp.items) {
+              if (typeof item?.doc_index === 'number') {
+                qwenByIndex.set(item.doc_index, item);
+              }
+            }
+          }
+        } catch (qErr: any) {
+          console.warn('[ImportMonthPdf] Qwen enrichment fallback to deterministic:', qErr?.message || qErr);
+        }
+      }
+
+      // Extract handwritten 5-digit Debitor/Kreditor (e.g. 14029, 14033, 14034) without matching 5-digit PLZ before city names
+      const extractHandwrittenPersonenkonto = (txt: string): string => {
+        const topSlice = txt.split(/\r?\n/).slice(0, 12).join('\n');
+        const matches = topSlice.matchAll(/\b([17]\d{4})\b/g);
+        for (const m of matches) {
+          const code = m[1];
+          const idx = m.index || 0;
+          const after = topSlice.slice(idx + 5, idx + 28);
+          // Skip postal codes like "65439 Flörsheim" or "55116 Mainz"
+          if (/^\s+[A-ZÄÖÜ][a-zäöüß]{2,}/.test(after)) continue;
+          return code;
+        }
+        return '';
+      };
+
+      if (indexedRecords.length > 0) {
+        indexedRecords.forEach((r, idx) => {
+          const q = qwenByIndex.get(idx);
+          const raw = r.rawText || '';
+          const amt = Math.round(((r.amount > 0 ? r.amount : Number(q?.amount) || 0)) * 100) / 100;
+          if (amt <= 0) return;
+
+          const isoDate =
+            r.date && /^\d{4}-\d{2}-\d{2}$/.test(r.date)
+              ? r.date
+              : q?.date && /^\d{4}-\d{2}-\d{2}$/.test(q.date)
+              ? q.date
+              : `${guessYear}-${String(guessMonth).padStart(2, '0')}-01`;
+          const [yPart, mPart, dPart] = isoDate.split('-').map(Number);
+          const itemYear = yPart || guessYear;
+          const itemMonth = mPart || guessMonth;
+          const belegdatum = `${String(dPart || 1).padStart(2, '0')}${String(itemMonth).padStart(2, '0')}`;
+
+          const hasSepaOrTransfer =
+            /SEPA[-\s]*Lastschrift|Mandats[-\s]*ID|wird.*eingezogen|per\s+Überweisung|Kartenzahlung/i.test(raw) &&
+            !/\b(?:bar\s+gezahlt|barzahlung|gegeben\s+\d)\b/i.test(raw);
+          const isVehicleContract =
+            r.type === 'QA24_SALE' ||
+            r.type === 'QA24_PURCHASE' ||
+            /Kaufvertrag\s+für\s+folgendes\s+Fahrzeug|Ankaufvertrag/i.test(raw);
+          const explicitCashWords = isVehicleContract
+            ? /\b(?:in\s+bar\s+(?:gezahlt|bezahlt|erhalten)|barzahlung|verkauf\s+bar|restzahlung\s+bar|anzahlung\s+bar|bar\s+erhalten)\b/i.test(
+                raw
+              )
+            : Boolean(r.paidCash) ||
+              /\b(?:in\s+bar|barzahlung|gegeben\s+\d|kassenbon)\b/i.test(raw) ||
+              /\b1000\b/.test(raw.split(/\r?\n/).slice(0, 8).join(' '));
+          const personenkonto =
+            extractHandwrittenPersonenkonto(raw) ||
+            (/^[17]\d{4}$/.test(String(q?.debitor_or_kreditor || '').trim())
+              ? String(q!.debitor_or_kreditor).trim()
+              : '');
+
+          const isNonCash =
+            hasSepaOrTransfer ||
+            Boolean(personenkonto) ||
+            (isVehicleContract && !explicitCashWords) ||
+            (q?.payment_channel === 'bank_or_invoice' && !explicitCashWords);
+
+          if (!isNonCash) {
+            const isInc =
+              r.type === 'QA24_SALE' ||
+              r.type === 'FINANZBERICHT' ||
+              (q?.is_income === true && !/tankstelle|esso|aral|shell|jet|super\s*95|diesel|rechnung/i.test(raw));
+            const catKey = mapAccountOrTextToCashCategory(q?.cash_category || r.skr03Account, `${r.partner} ${raw.slice(0, 350)}`, isInc);
+            const cleanTitle = (q?.title?.trim() || r.partner || 'Kassenbeleg').slice(0, 60);
+            cashCandidates.push({
+              date: isoDate,
+              month: itemMonth,
+              year: itemYear,
+              isIncome: isInc,
+              amount: amt,
+              category: catKey,
+              title: cleanTitle,
+            });
+          } else {
+            // Non-cash invoice / vehicle contract inside the monthly PDF -> route cleanly to 1200 / Personenkonto!
+            const isSale =
+              r.type === 'QA24_SALE' ||
+              (/Kaufvertrag\s+für\s+folgendes\s+Fahrzeug/i.test(raw) && !/Ankauf/i.test(raw)) ||
+              (q?.is_income === true && !hasSepaOrTransfer);
+            const isEuExport =
+              /\b(?:Exportgeschäft|Bulgarien|Rumänien|Polen|Frankreich|Belgien|Niederlande|Österreich|Italien|Spanien|Schweden|Finnland|Dänemark|Tschechien|Ungarn|Litauen)\b/i.test(
+                raw
+              );
+            const is25a =
+              r.taxClause === '25a' ||
+              /§\s*25a|Differenzbesteuerung|Gebrauchtgegenstände\/Sonderregelung/i.test(raw);
+
+            let gegenkonto = r.skr03Account || q?.skr03_account || (isSale ? '8400' : '4900');
+            let buCode = r.buCode ?? q?.bu_code ?? '';
+
+            if (isSale) {
+              if (isEuExport) {
+                gegenkonto = '8125';
+                buCode = '';
+              } else if (is25a) {
+                gegenkonto = '8193';
+                buCode = '';
+              }
+            } else {
+              if (/mobile\.de|autoscout|inserat|werbung/i.test(raw)) {
+                gegenkonto = '4600';
+                buCode = /\b19\s*%/.test(raw) ? '9' : buCode;
+              } else if (gegenkonto === '4900' && /\b19\s*%/.test(raw)) {
+                buCode = '9';
+              } else if (gegenkonto === '4900' && /\b7\s*%/.test(raw)) {
+                buCode = '8';
+              }
+            }
+
+            const konto = personenkonto || '1200';
+            const belegRef = (r.invoiceNo || r.vin || `B-${101 + extraBankBookings.length}`).slice(0, 36);
+            const rawPartner = (q?.title?.trim() || `${r.partner || 'Beleg'}${r.vin ? ' ' + r.vin : ''}`).trim();
+
+            extraBankBookings.push({
+              amount: amt,
+              sh: isSale ? 'S' : 'H',
+              konto,
+              gegenkonto,
+              buCode,
+              belegdatum,
+              belegfeld1: belegRef,
+              buchungstext: rawPartner.slice(0, 60),
+              currency: 'EUR',
+            });
+          }
+        });
+      } else {
+        // Fallback if BelegIndex produced 0 records (e.g. simple single-page receipt)
+        const fallbackScan = await cashEntryService.scanCashPageOrReceipt(storedPath, mimetype);
+        for (const row of fallbackScan.rows) {
+          if (!(row.amount > 0)) continue;
+          const [yP, mP] = (row.date || '').split('-').map(Number);
+          cashCandidates.push({
+            date: row.date,
+            month: mP || guessMonth,
+            year: yP || guessYear,
+            isIncome: row.is_income,
+            amount: row.amount,
+            category: mapAccountOrTextToCashCategory(row.category, row.description, row.is_income),
+            title: (row.description || 'Kassenbeleg').slice(0, 60),
+          });
+        }
+      }
+    }
+
+    if (cashCandidates.length === 0 && extraBankBookings.length === 0) {
+      return res.status(422).json({
+        success: false,
+        error: 'Keine Buchungen im PDF erkannt (No valid entries detected in PDF).',
+      });
+    }
+
+    // Determine effective month & year from extracted items
+    const periodFreq = new Map<string, number>();
+    for (const c of cashCandidates) {
+      const k = `${c.year}-${c.month}`;
+      periodFreq.set(k, (periodFreq.get(k) || 0) + 1);
+    }
+    for (const xb of extraBankBookings) {
+      const mm = Number(String(xb.belegdatum || '').slice(2, 4)) || reqMonth;
+      // Find year from cashCandidates if any, else reqYear
+      const yr = cashCandidates[0]?.year || (() => {
+        const m = safeStoreName.match(/(20\d{2})/);
+        return m ? Number(m[1]) : reqYear;
+      })();
+      const k = `${yr}-${mm}`;
+      periodFreq.set(k, (periodFreq.get(k) || 0) + 1);
+    }
+    // Check 4-digit year in OCR dates if only extraBankBookings exist
+    let effectiveYear = cashCandidates[0]?.year || reqYear;
+    let effectiveMonth = cashCandidates[0]?.month || reqMonth;
+    if (cashCandidates.length === 0 && extraBankBookings.length > 0) {
+      try {
+        const pages = await ocrService.extractPages(storedPath, mimetype, checksum);
+        for (const p of pages) {
+          const dm = (p.text || '').match(/\b\d{1,2}\.(\d{2})\.(20\d{2})\b/);
+          if (dm) {
+            effectiveMonth = Number(dm[1]);
+            effectiveYear = Number(dm[2]);
+            break;
+          }
+        }
+      } catch {
+        // ignore
+      }
+    } else {
+      let topCnt = 0;
+      for (const [k, cnt] of periodFreq.entries()) {
+        if (cnt > topCnt) {
+          topCnt = cnt;
+          const [yS, mS] = k.split('-').map(Number);
+          if (yS >= 2018 && mS >= 1 && mS <= 12) {
+            effectiveYear = yS;
+            effectiveMonth = mS;
+          }
+        }
+      }
+    }
+
+    if (detectedOpeningBalance !== undefined) {
+      await cashEntryService.setOpeningBalance(clientId, effectiveMonth, effectiveYear, detectedOpeningBalance);
+    } else if (reqOpening !== undefined && Number.isFinite(reqOpening)) {
+      await cashEntryService.setOpeningBalance(clientId, effectiveMonth, effectiveYear, reqOpening);
+    }
+
+    // Deduplicate against existing cash_entries in effectiveMonth/effectiveYear before inserting
+    const existingEntries = await cashEntryService.listEntries(clientId, effectiveMonth, effectiveYear);
+    let importedCashCount = 0;
+    for (const cand of cashCandidates) {
+      const candDay = cand.date.slice(0, 10);
+      const alreadyExists = existingEntries.some(
+        (ex) =>
+          Math.abs(Number(ex.amount) - cand.amount) < 0.01 &&
+          Boolean(ex.is_income) === cand.isIncome &&
+          String(ex.entry_date || '').slice(0, 10) === candDay
+      );
+      if (alreadyExists) continue;
+
+      const created = await cashEntryService.createEntry({
+        client_id: clientId,
+        title: cand.title,
+        category: cand.category,
+        description: cand.title,
+        amount: cand.amount,
+        entry_date: cand.date,
+        month: effectiveMonth,
+        year: effectiveYear,
+        receipt_filename: originalname,
+      });
+      existingEntries.push(created);
+      importedCashCount++;
+    }
+
+    // Also store non-cash (Bank / Debitor) bookings in dbService so Web Portal & Personenkonten CSV see them
+    const extraDocs: DocumentRecord[] = [];
+    if (extraBankBookings.length > 0) {
+      const monthPadded = String(effectiveMonth).padStart(2, '0');
+      const totalExtra = Math.round(extraBankBookings.reduce((s, b) => s + b.amount, 0) * 100) / 100;
+      const bankDoc: DocumentRecord = {
+        id: `doc_pdf_${checksum.slice(0, 12)}`,
+        client_id: clientId,
+        category: '01_FiBu',
+        sub_types: ['Bankbelege'],
+        paymentChannel: 'bank',
+        uploadSlot: 'Bankbelege',
+        original_filename: originalname,
+        stored_filename: filename,
+        file_path: storedPath,
+        relative_path: relativePath,
+        file_checksum: checksum,
+        mime_type: mimetype,
+        size_bytes: size,
+        uploaded_at: new Date().toISOString(),
+        status: 'APPROVED',
+        staff_notes: `Monats-PDF Import (${extraBankBookings.length} Bank-/Debitor-Belege)`,
+        extracted_data: {
+          document_type: 'PURCHASE_INVOICE',
+          supplier_name: `Monatsbelege ${monthPadded}/${effectiveYear}`,
+          supplier_tax_id: '',
+          invoice_number: `MB-${effectiveYear}-${monthPadded}`,
+          invoice_date: `${effectiveYear}-${monthPadded}-28`,
+          currency: 'EUR',
+          net_amount: totalExtra,
+          vat_rate_percent: 19,
+          vat_amount: 0,
+          total_amount: totalExtra,
+          confidence_score: 0.98,
+          skr03_account_code: extraBankBookings[0].gegenkonto,
+          payment_method: 'bank_transfer',
+          bookings: extraBankBookings,
+        },
+      };
+      const existingBankDoc = dbService.getById(bankDoc.id);
+      if (existingBankDoc) {
+        dbService.update(bankDoc.id, bankDoc);
+      } else {
+        dbService.create(bankDoc);
+      }
+      extraDocs.push(bankDoc);
+      monthGateCache.clear();
+    }
+
+    await syncMonthlyKassebelegeDocument(clientId, effectiveMonth, effectiveYear);
+    const allMonthCashEntries = await cashEntryService.listEntries(clientId, effectiveMonth, effectiveYear);
+    const { openingBalance } = await cashEntryService.getOpeningBalance(clientId, effectiveMonth, effectiveYear);
+
+    const agendaExport = exportService.buildCashBookAgendaExport({
+      clientId,
+      month: effectiveMonth,
+      year: effectiveYear,
+      openingBalance,
+      entries: allMonthCashEntries,
+      extraBookings: extraBankBookings,
+      extraDocs,
+    });
+
+    return res.status(201).json({
+      success: true,
+      engineUsed: usedQwen ? 'tesseract+qwen' : 'tesseract+rules',
+      month: effectiveMonth,
+      year: effectiveYear,
+      importedCashCount,
+      importedBankCount: extraBankBookings.length,
+      entries: allMonthCashEntries,
+      fileName: agendaExport.fileName,
+      personenkontenFileName: agendaExport.personenkontenCsvFileName,
+      sachkontenFileName: agendaExport.sachkontenCsvFileName,
+      zipFileName: agendaExport.zipFileName,
+      zipBase64: agendaExport.zipBuffer ? agendaExport.zipBuffer.toString('base64') : undefined,
+      csvContent: agendaExport.csvContent,
+      personenkontenCsvContent: agendaExport.personenkontenCsvContent,
+      sachkontenCsvContent: agendaExport.sachkontenCsvContent,
+      summary: agendaExport.summary,
+      rows: agendaExport.rows,
+    });
+  } catch (err: any) {
+    console.error('Import monthly cash PDF error:', err);
     return res.status(500).json({ success: false, error: err.message });
   }
 });

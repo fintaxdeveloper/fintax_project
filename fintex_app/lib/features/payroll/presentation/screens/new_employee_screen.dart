@@ -86,9 +86,42 @@ class _NewEmployeeScreenState extends State<NewEmployeeScreen> {
     }
     final pre = widget.prefilledFields;
     if (pre != null && pre.isNotEmpty) {
+      // Clear hardcoded demo defaults when populating from scanned employee documents
+      _lastNameCtrl.clear();
+      _firstNameCtrl.clear();
+      _birthNameCtrl.clear();
+      _birthDateCtrl.clear();
+      _birthPlaceCtrl.clear();
+      _nationalityCtrl.clear();
+      _streetCtrl.clear();
+      _houseNoCtrl.clear();
+      _cityCtrl.clear();
+      _zipCtrl.clear();
+      _svNumberCtrl.clear();
+      _healthFundCtrl.clear();
+      _taxIdCtrl.clear();
+      _childNameCtrl.clear();
+      _childBirthDateCtrl.clear();
+      _hasChildren = false;
+      _hasSvNumber = false;
+      _accountHolderCtrl.clear();
+      _ibanCtrl.clear();
+      _bicCtrl.clear();
+
       if ((pre['first_name'] ?? '').isNotEmpty) _firstNameCtrl.text = pre['first_name']!;
-      if ((pre['last_name'] ?? '').isNotEmpty) _lastNameCtrl.text = pre['last_name']!;
+      if ((pre['last_name'] ?? '').isNotEmpty) {
+        _lastNameCtrl.text = pre['last_name']!;
+        _birthNameCtrl.text = pre['birth_name']?.isNotEmpty == true
+            ? pre['birth_name']!
+            : pre['last_name']!;
+      }
+      if ((pre['birth_name'] ?? '').isNotEmpty) _birthNameCtrl.text = pre['birth_name']!;
       if ((pre['birth_date'] ?? '').isNotEmpty) _birthDateCtrl.text = pre['birth_date']!;
+      if ((pre['birth_place'] ?? '').isNotEmpty) _birthPlaceCtrl.text = pre['birth_place']!;
+      if ((pre['gender'] ?? '').isNotEmpty) _gender = pre['gender']!;
+      if ((pre['nationality'] ?? '').isNotEmpty) _nationalityCtrl.text = pre['nationality']!;
+      if ((pre['street'] ?? '').isNotEmpty) _streetCtrl.text = pre['street']!;
+      if ((pre['house_number'] ?? '').isNotEmpty) _houseNoCtrl.text = pre['house_number']!;
       if ((pre['sv_number'] ?? '').isNotEmpty) {
         _hasSvNumber = true;
         _svNumberCtrl.text = pre['sv_number']!;
@@ -101,62 +134,67 @@ class _NewEmployeeScreenState extends State<NewEmployeeScreen> {
       if ((pre['health_fund'] ?? '').isNotEmpty) _healthFundCtrl.text = pre['health_fund']!;
       if ((pre['wage_amount'] ?? '').isNotEmpty) _wageAmountCtrl.text = pre['wage_amount']!;
       if ((pre['hours_per_week'] ?? '').isNotEmpty) _hoursPerWeekCtrl.text = pre['hours_per_week']!;
+      if ((pre['account_holder'] ?? '').isNotEmpty) {
+        _accountHolderCtrl.text = pre['account_holder']!;
+      } else if (_firstNameCtrl.text.isNotEmpty || _lastNameCtrl.text.isNotEmpty) {
+        _accountHolderCtrl.text = '${_firstNameCtrl.text} ${_lastNameCtrl.text}'.trim();
+      }
     }
   }
 
   // Step 1: Personal
-  final _lastNameCtrl = TextEditingController(text: 'Yılmaz');
-  final _firstNameCtrl = TextEditingController(text: 'Emre');
-  final _birthNameCtrl = TextEditingController(text: 'Yılmaz');
-  final _birthDateCtrl = TextEditingController(text: '03.05.1998');
-  final _birthPlaceCtrl = TextEditingController(text: 'Hanau');
+  final _lastNameCtrl = TextEditingController();
+  final _firstNameCtrl = TextEditingController();
+  final _birthNameCtrl = TextEditingController();
+  final _birthDateCtrl = TextEditingController();
+  final _birthPlaceCtrl = TextEditingController();
   String _gender = 'männlich';
-  final _nationalityCtrl = TextEditingController(text: 'Türkei');
-  final _streetCtrl = TextEditingController(text: 'Hauptstr.');
-  final _houseNoCtrl = TextEditingController(text: '12');
-  final _cityCtrl = TextEditingController(text: 'Hanau');
-  final _zipCtrl = TextEditingController(text: '63450');
+  final _nationalityCtrl = TextEditingController();
+  final _streetCtrl = TextEditingController();
+  final _houseNoCtrl = TextEditingController();
+  final _cityCtrl = TextEditingController();
+  final _zipCtrl = TextEditingController();
   final _contactCtrl = TextEditingController();
 
   // Step 2: Social Security
-  bool _hasSvNumber = true;
-  final _svNumberCtrl = TextEditingController(text: '65 030598 Y 01');
+  bool _hasSvNumber = false;
+  final _svNumberCtrl = TextEditingController();
   bool _isStatutoryHealth = true;
-  final _healthFundCtrl = TextEditingController(text: 'AOK Hessen');
+  final _healthFundCtrl = TextEditingController();
 
   // Step 3: Tax
-  final _taxIdCtrl = TextEditingController(text: '12 345 678 901');
+  final _taxIdCtrl = TextEditingController();
   String _denomination = 'keine';
 
   // Step 4: Children
-  bool _hasChildren = true;
-  final _childNameCtrl = TextEditingController(text: 'Elif');
-  final _childBirthDateCtrl = TextEditingController(text: '11.02.2022');
+  bool _hasChildren = false;
+  final _childNameCtrl = TextEditingController();
+  final _childBirthDateCtrl = TextEditingController();
 
   // Step 5: Status & Other Jobs
   String _currentStatus = 'Arbeitnehmer';
   String _otherJob = 'nein';
-  final _employerCtrl = TextEditingController(text: 'Café Mainblick');
-  final _monthlyPayCtrl = TextEditingController(text: '300,00');
-  final _sinceCtrl = TextEditingController(text: '03/2025');
+  final _employerCtrl = TextEditingController();
+  final _monthlyPayCtrl = TextEditingController();
+  final _sinceCtrl = TextEditingController();
 
   // Step 6: Education
   String _schoolEdu = 'Mittlere Reife';
   String _profEdu = 'Berufsausbildung';
 
   // Step 7: Bank Details
-  final _accountHolderCtrl = TextEditingController(text: 'Emre Yılmaz');
-  final _ibanCtrl = TextEditingController(text: 'DE89 3704 0044 0532 0130 01');
+  final _accountHolderCtrl = TextEditingController();
+  final _ibanCtrl = TextEditingController();
   final _bicCtrl = TextEditingController();
 
   // Step 8: Employment terms
-  final _startDateCtrl = TextEditingController(text: '01.12.2026');
+  final _startDateCtrl = TextEditingController();
   final _fixedTermCtrl = TextEditingController();
-  final _jobTitleCtrl = TextEditingController(text: 'Friseur');
+  final _jobTitleCtrl = TextEditingController();
   String _employmentType = 'Vollzeit';
-  final _hoursPerWeekCtrl = TextEditingController(text: '25');
-  final _vacationDaysCtrl = TextEditingController(text: '24');
-  final _wageAmountCtrl = TextEditingController(text: '14,50');
+  final _hoursPerWeekCtrl = TextEditingController();
+  final _vacationDaysCtrl = TextEditingController();
+  final _wageAmountCtrl = TextEditingController();
 
   // Step 9: Confirm
   bool _confirm1 = true;
@@ -193,6 +231,18 @@ class _NewEmployeeScreenState extends State<NewEmployeeScreen> {
     _vacationDaysCtrl.dispose();
     _wageAmountCtrl.dispose();
     super.dispose();
+  }
+
+  Future<void> _pickDate(TextEditingController controller) async {
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: DateTime.now(),
+      firstDate: DateTime(1900),
+      lastDate: DateTime(2100),
+    );
+    if (picked != null) {
+      controller.text = '${picked.day.toString().padLeft(2, '0')}.${picked.month.toString().padLeft(2, '0')}.${picked.year}';
+    }
   }
 
   Map<String, dynamic> _buildPayload(String empCode) {
@@ -467,6 +517,73 @@ class _NewEmployeeScreenState extends State<NewEmployeeScreen> {
     }
   }
 
+  static const Map<String, String> _genderEn = {
+    'männlich': 'male',
+    'weiblich': 'female',
+    'divers': 'diverse',
+    'unbestimmt': 'unspecified',
+  };
+
+  static const Map<String, String> _denominationEn = {
+    'keine': 'none',
+    'evangelisch': 'Protestant',
+    'röm.-kath.': 'Roman Catholic',
+    'altkath.': 'Old Catholic',
+    'freireligiös': 'free religious',
+    'jüdisch': 'Jewish',
+    'sonstige': 'other',
+  };
+
+  static const Map<String, String> _statusEn = {
+    'Arbeitnehmer': 'Employee',
+    'Schüler': 'School pupil',
+    'Student': 'University student',
+    'Rentner': 'Pensioner',
+    'arbeitslos': 'Unemployed',
+    'Elternzeit': 'Parental leave',
+    'Hausfrau/-mann': 'Homemaker',
+    'selbstständig': 'Self-employed',
+  };
+
+  static const Map<String, String> _otherJobEn = {
+    'nein': 'no',
+    'Minijob': 'Mini-job',
+    'Hauptjob': 'Main job',
+    'kurzfristig': 'Short-term',
+  };
+
+  static const Map<String, String> _schoolEduEn = {
+    'ohne': 'none',
+    'Hauptschule': 'Secondary school (Hauptschule)',
+    'Mittlere Reife': 'Intermediate (Mittlere Reife)',
+    'Abitur': 'High school (Abitur)',
+    'unbekannt': 'unknown',
+  };
+
+  static const Map<String, String> _profEduEn = {
+    'ohne': 'none',
+    'Berufsausbildung': 'Vocational training',
+    'Meister': 'Master craftsman (Meister)',
+    'Bachelor': 'Bachelor’s degree',
+    'Diplom/Master': 'Master’s / Diploma',
+    'Promotion': 'Doctorate (PhD)',
+    'unbekannt': 'unknown',
+  };
+
+  static const Map<String, String> _employmentTypeEn = {
+    'Vollzeit': 'Full-time',
+    'Teilzeit': 'Part-time',
+    'Minijob bis 556 €': 'Mini-job up to €556',
+    'Aushilfe kurz': 'Short-term temp',
+    'Azubi': 'Apprentice / Trainee',
+    'Werkstudent': 'Working student',
+  };
+
+  String _trOption(String key, Map<String, String> enMap, bool isDe) {
+    if (isDe) return key;
+    return enMap[key] ?? key;
+  }
+
   Widget _buildStepContent(int step, bool isDe) {
     switch (step) {
       case 1:
@@ -490,7 +607,13 @@ class _NewEmployeeScreenState extends State<NewEmployeeScreen> {
             Row(
               children: [
                 Expanded(
-                  child: LabeledTextField(label: isDe ? 'Geburtsdatum *' : 'Birth date *', controller: _birthDateCtrl),
+                  child: LabeledTextField(
+                    label: isDe ? 'Geburtsdatum *' : 'Birth date *',
+                    controller: _birthDateCtrl,
+                    readOnly: true,
+                    suffixIcon: Icons.calendar_today_rounded,
+                    onTap: () => _pickDate(_birthDateCtrl),
+                  ),
                 ),
                 const SizedBox(width: 12),
                 Expanded(
@@ -506,7 +629,7 @@ class _NewEmployeeScreenState extends State<NewEmployeeScreen> {
               children: ['männlich', 'weiblich', 'divers', 'unbestimmt'].map((g) {
                 final sel = _gender == g;
                 return ChoiceChip(
-                  label: Text(g),
+                  label: Text(_trOption(g, _genderEn, isDe)),
                   selected: sel,
                   onSelected: (_) => setState(() => _gender = g),
                   selectedColor: AppColors.primaryLight,
@@ -540,20 +663,24 @@ class _NewEmployeeScreenState extends State<NewEmployeeScreen> {
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Text(isDe ? 'Hat er eine Sozialversicherungsnummer? *' : 'Does he/she have an SV number? *', style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13, color: AppColors.textPrimary)),
+            Text(isDe ? 'Hat er/sie eine Sozialversicherungsnummer? *' : 'Does he/she have an SV number? *', style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13, color: AppColors.textPrimary)),
             const SizedBox(height: 8),
             Wrap(
               spacing: 8,
               children: [
                 ChoiceChip(
-                  label: const Text('ja'),
+                  label: Text(isDe ? 'ja' : 'yes'),
                   selected: _hasSvNumber,
                   onSelected: (_) => setState(() => _hasSvNumber = true),
+                  selectedColor: AppColors.primaryLight,
+                  labelStyle: TextStyle(color: _hasSvNumber ? AppColors.primary : AppColors.textPrimary, fontWeight: FontWeight.w700),
                 ),
                 ChoiceChip(
-                  label: const Text('nein'),
+                  label: Text(isDe ? 'nein' : 'no'),
                   selected: !_hasSvNumber,
                   onSelected: (_) => setState(() => _hasSvNumber = false),
+                  selectedColor: AppColors.primaryLight,
+                  labelStyle: TextStyle(color: !_hasSvNumber ? AppColors.primary : AppColors.textPrimary, fontWeight: FontWeight.w700),
                 ),
               ],
             ),
@@ -568,14 +695,18 @@ class _NewEmployeeScreenState extends State<NewEmployeeScreen> {
               spacing: 8,
               children: [
                 ChoiceChip(
-                  label: const Text('gesetzlich'),
+                  label: Text(isDe ? 'gesetzlich' : 'statutory'),
                   selected: _isStatutoryHealth,
                   onSelected: (_) => setState(() => _isStatutoryHealth = true),
+                  selectedColor: AppColors.primaryLight,
+                  labelStyle: TextStyle(color: _isStatutoryHealth ? AppColors.primary : AppColors.textPrimary, fontWeight: FontWeight.w700),
                 ),
                 ChoiceChip(
-                  label: const Text('privat'),
+                  label: Text(isDe ? 'privat' : 'private'),
                   selected: !_isStatutoryHealth,
                   onSelected: (_) => setState(() => _isStatutoryHealth = false),
+                  selectedColor: AppColors.primaryLight,
+                  labelStyle: TextStyle(color: !_isStatutoryHealth ? AppColors.primary : AppColors.textPrimary, fontWeight: FontWeight.w700),
                 ),
               ],
             ),
@@ -597,7 +728,7 @@ class _NewEmployeeScreenState extends State<NewEmployeeScreen> {
               children: ['keine', 'evangelisch', 'röm.-kath.', 'altkath.', 'freireligiös', 'jüdisch', 'sonstige'].map((k) {
                 final sel = _denomination == k;
                 return ChoiceChip(
-                  label: Text(k),
+                  label: Text(_trOption(k, _denominationEn, isDe)),
                   selected: sel,
                   onSelected: (_) => setState(() => _denomination = k),
                   selectedColor: AppColors.primaryLight,
@@ -611,20 +742,24 @@ class _NewEmployeeScreenState extends State<NewEmployeeScreen> {
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Text(isDe ? 'Hat er Kinder? *' : 'Does he/she have children? *', style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13, color: AppColors.textPrimary)),
+            Text(isDe ? 'Hat er/sie Kinder? *' : 'Does he/she have children? *', style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13, color: AppColors.textPrimary)),
             const SizedBox(height: 8),
             Wrap(
               spacing: 8,
               children: [
                 ChoiceChip(
-                  label: const Text('ja'),
+                  label: Text(isDe ? 'ja' : 'yes'),
                   selected: _hasChildren,
                   onSelected: (_) => setState(() => _hasChildren = true),
+                  selectedColor: AppColors.primaryLight,
+                  labelStyle: TextStyle(color: _hasChildren ? AppColors.primary : AppColors.textPrimary, fontWeight: FontWeight.w700),
                 ),
                 ChoiceChip(
-                  label: const Text('nein'),
+                  label: Text(isDe ? 'nein' : 'no'),
                   selected: !_hasChildren,
                   onSelected: (_) => setState(() => _hasChildren = false),
+                  selectedColor: AppColors.primaryLight,
+                  labelStyle: TextStyle(color: !_hasChildren ? AppColors.primary : AppColors.textPrimary, fontWeight: FontWeight.w700),
                 ),
               ],
             ),
@@ -632,7 +767,13 @@ class _NewEmployeeScreenState extends State<NewEmployeeScreen> {
               const SizedBox(height: 12),
               LabeledTextField(label: isDe ? 'Vorname Kind 1 *' : 'Child 1 First Name *', controller: _childNameCtrl),
               const SizedBox(height: 16),
-              LabeledTextField(label: isDe ? 'Geb.-Datum *' : 'Birth Date *', controller: _childBirthDateCtrl),
+              LabeledTextField(
+                label: isDe ? 'Geb.-Datum *' : 'Birth Date *',
+                controller: _childBirthDateCtrl,
+                readOnly: true,
+                suffixIcon: Icons.calendar_today_rounded,
+                onTap: () => _pickDate(_childBirthDateCtrl),
+              ),
             ],
           ],
         );
@@ -640,7 +781,7 @@ class _NewEmployeeScreenState extends State<NewEmployeeScreen> {
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Text(isDe ? 'Was ist er zurzeit? *' : 'Current status *', style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13, color: AppColors.textPrimary)),
+            Text(isDe ? 'Was ist er/sie zurzeit? *' : 'Current status *', style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13, color: AppColors.textPrimary)),
             const SizedBox(height: 8),
             Wrap(
               spacing: 8,
@@ -648,9 +789,11 @@ class _NewEmployeeScreenState extends State<NewEmployeeScreen> {
               children: ['Arbeitnehmer', 'Schüler', 'Student', 'Rentner', 'arbeitslos', 'Elternzeit', 'Hausfrau/-mann', 'selbstständig'].map((s) {
                 final sel = _currentStatus == s;
                 return ChoiceChip(
-                  label: Text(s),
+                  label: Text(_trOption(s, _statusEn, isDe)),
                   selected: sel,
                   onSelected: (_) => setState(() => _currentStatus = s),
+                  selectedColor: AppColors.primaryLight,
+                  labelStyle: TextStyle(color: sel ? AppColors.primary : AppColors.textPrimary, fontWeight: FontWeight.w700),
                 );
               }).toList(),
             ),
@@ -662,9 +805,11 @@ class _NewEmployeeScreenState extends State<NewEmployeeScreen> {
               children: ['nein', 'Minijob', 'Hauptjob', 'kurzfristig'].map((j) {
                 final sel = _otherJob == j;
                 return ChoiceChip(
-                  label: Text(j),
+                  label: Text(_trOption(j, _otherJobEn, isDe)),
                   selected: sel,
                   onSelected: (_) => setState(() => _otherJob = j),
+                  selectedColor: AppColors.primaryLight,
+                  labelStyle: TextStyle(color: sel ? AppColors.primary : AppColors.textPrimary, fontWeight: FontWeight.w700),
                 );
               }).toList(),
             ),
@@ -692,9 +837,11 @@ class _NewEmployeeScreenState extends State<NewEmployeeScreen> {
               children: ['ohne', 'Hauptschule', 'Mittlere Reife', 'Abitur', 'unbekannt'].map((sc) {
                 final sel = _schoolEdu == sc;
                 return ChoiceChip(
-                  label: Text(sc),
+                  label: Text(_trOption(sc, _schoolEduEn, isDe)),
                   selected: sel,
                   onSelected: (_) => setState(() => _schoolEdu = sc),
+                  selectedColor: AppColors.primaryLight,
+                  labelStyle: TextStyle(color: sel ? AppColors.primary : AppColors.textPrimary, fontWeight: FontWeight.w700),
                 );
               }).toList(),
             ),
@@ -707,9 +854,11 @@ class _NewEmployeeScreenState extends State<NewEmployeeScreen> {
               children: ['ohne', 'Berufsausbildung', 'Meister', 'Bachelor', 'Diplom/Master', 'Promotion', 'unbekannt'].map((pr) {
                 final sel = _profEdu == pr;
                 return ChoiceChip(
-                  label: Text(pr),
+                  label: Text(_trOption(pr, _profEduEn, isDe)),
                   selected: sel,
                   onSelected: (_) => setState(() => _profEdu = pr),
+                  selectedColor: AppColors.primaryLight,
+                  labelStyle: TextStyle(color: sel ? AppColors.primary : AppColors.textPrimary, fontWeight: FontWeight.w700),
                 );
               }).toList(),
             ),
@@ -730,11 +879,17 @@ class _NewEmployeeScreenState extends State<NewEmployeeScreen> {
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            LabeledTextField(label: isDe ? 'Wann fängt der Mitarbeiter an? *' : 'Start Date *', controller: _startDateCtrl),
+            LabeledTextField(
+              label: isDe ? 'Wann fängt der Mitarbeiter an? *' : 'Start Date *',
+              controller: _startDateCtrl,
+              readOnly: true,
+              suffixIcon: Icons.calendar_today_rounded,
+              onTap: () => _pickDate(_startDateCtrl),
+            ),
             const SizedBox(height: 16),
             LabeledTextField(label: isDe ? 'Was macht der Mitarbeiter bei Ihnen? *' : 'Job Title / Position *', controller: _jobTitleCtrl),
             const SizedBox(height: 16),
-            Text(isDe ? 'Wie wird er beschäftigt? *' : 'Employment Type *', style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13, color: AppColors.textPrimary)),
+            Text(isDe ? 'Wie wird er/sie beschäftigt? *' : 'Employment Type *', style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13, color: AppColors.textPrimary)),
             const SizedBox(height: 8),
             Wrap(
               spacing: 8,
@@ -742,9 +897,11 @@ class _NewEmployeeScreenState extends State<NewEmployeeScreen> {
               children: ['Vollzeit', 'Teilzeit', 'Minijob bis 556 €', 'Aushilfe kurz', 'Azubi', 'Werkstudent'].map((et) {
                 final sel = _employmentType == et;
                 return ChoiceChip(
-                  label: Text(et),
+                  label: Text(_trOption(et, _employmentTypeEn, isDe)),
                   selected: sel,
                   onSelected: (_) => setState(() => _employmentType = et),
+                  selectedColor: AppColors.primaryLight,
+                  labelStyle: TextStyle(color: sel ? AppColors.primary : AppColors.textPrimary, fontWeight: FontWeight.w700),
                 );
               }).toList(),
             ),

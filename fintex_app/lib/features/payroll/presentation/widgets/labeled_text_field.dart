@@ -7,7 +7,10 @@ class LabeledTextField extends StatelessWidget {
   final TextEditingController controller;
   final String? hintText;
   final IconData? prefixIcon;
+  final IconData? suffixIcon;
   final TextInputType? keyboardType;
+  final VoidCallback? onTap;
+  final bool readOnly;
 
   const LabeledTextField({
     super.key,
@@ -15,7 +18,10 @@ class LabeledTextField extends StatelessWidget {
     required this.controller,
     this.hintText,
     this.prefixIcon,
+    this.suffixIcon,
     this.keyboardType,
+    this.onTap,
+    this.readOnly = false,
   });
 
   @override
@@ -28,9 +34,12 @@ class LabeledTextField extends StatelessWidget {
         TextField(
           controller: controller,
           keyboardType: keyboardType,
+          readOnly: readOnly,
+          onTap: onTap,
           decoration: InputDecoration(
             hintText: hintText,
             prefixIcon: prefixIcon != null ? Icon(prefixIcon, size: 18) : null,
+            suffixIcon: suffixIcon != null ? Icon(suffixIcon, size: 18) : null,
           ),
         ),
       ],

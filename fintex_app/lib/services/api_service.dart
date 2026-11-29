@@ -1512,6 +1512,48 @@ class ApiService {
     }
   }
 
+  static Future<Map<String, dynamic>> importMonthCashPdf({
+    required String clientId,
+    required List<int> bytes,
+    required String filename,
+    int? month,
+    int? year,
+    double? openingBalance,
+  }) async {
+    try {
+      final request = http.MultipartRequest(
+        'POST',
+        Uri.parse('$baseUrl/cash-entries/import-month-pdf'),
+      );
+      request.headers.addAll(_authHeaders(jsonContent: false));
+      request.fields['client_id'] = clientId;
+      if (month != null) request.fields['month'] = month.toString();
+      if (year != null) request.fields['year'] = year.toString();
+      if (openingBalance != null) {
+        request.fields['opening_balance'] = openingBalance.toStringAsFixed(2);
+      }
+      request.files.add(
+        http.MultipartFile.fromBytes('file', bytes, filename: filename),
+      );
+      final response = await _sendMultipart(
+        request,
+        timeout: const Duration(minutes: 5),
+      );
+      final decoded = jsonDecode(response.body);
+      final ok = (response.statusCode == 200 || response.statusCode == 201) &&
+          decoded is Map &&
+          decoded['success'] == true;
+      return {
+        'success': ok,
+        if (decoded is Map) ...Map<String, dynamic>.from(decoded),
+        if (!ok && (decoded is! Map || decoded['error'] == null))
+          'error': 'Server HTTP ${response.statusCode}',
+      };
+    } catch (e) {
+      return {'success': false, 'error': 'PDF import error: $e'};
+    }
+  }
+
   static Future<Map<String, dynamic>> scanCashReceiptOrPage({
     required String clientId,
     required List<int> bytes,

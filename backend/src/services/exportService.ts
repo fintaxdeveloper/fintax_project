@@ -3384,6 +3384,8 @@ export const exportService = {
     year: number;
     openingBalance?: number;
     entries: CashEntryRecord[];
+    extraBookings?: BookingItem[];
+    extraDocs?: DocumentRecord[];
   }) {
     const yearNum = Number(params.year) || new Date().getFullYear();
     const monthNum = params.month >= 1 && params.month <= 12 ? params.month : new Date().getMonth() + 1;
@@ -3469,14 +3471,26 @@ export const exportService = {
       const amount = Math.round((Number(e.amount) || 0) * 100) / 100;
       if (amount <= 0) continue;
 
-      const resolved = mapCashEntryToSkr03({
-        title: e.title,
-        category: e.category,
-        description: e.description,
-        is_income: Boolean(e.is_income),
-        vat_rate: e.vat_rate,
-        skr03_account: e.skr03_account,
-      });
+      let resolved: ReturnType<typeof mapCashEntryToSkr03>;
+      try {
+        resolved = mapCashEntryToSkr03({
+          title: e.title,
+          category: e.category,
+          description: e.description,
+          is_income: Boolean(e.is_income),
+          vat_rate: e.vat_rate,
+          skr03_account: e.skr03_account,
+          client_id: params.clientId,
+        });
+      } catch {
+        resolved = mapCashEntryToSkr03({
+          title: e.title,
+          category: e.is_income ? 'other_income_unknown' : 'fuel_car',
+          description: e.description,
+          is_income: Boolean(e.is_income),
+          client_id: params.clientId,
+        });
+      }
 
       const skr03Account = (e.skr03_account && /^\d{4,5}$/.test(e.skr03_account))
         ? e.skr03_account
@@ -3529,6 +3543,7 @@ export const exportService = {
         category: e.category || '',
         amount,
         isIncome: Boolean(e.is_income),
+        konto: '1000',
         skr03Account,
         accountName: this.getAccountDescription(skr03Account) !== 'SKR03 Sachkonto'
           ? this.getAccountDescription(skr03Account)
@@ -3538,7 +3553,34 @@ export const exportService = {
         reviewNote: e.review_note ?? resolved.reviewNote,
         runningBalance,
         exportStatus: e.export_status || 'OPEN',
-      });
+      } as any);
+    }
+
+    const extraItems = Array.isArray(params.extraBookings) ? params.extraBookings : [];
+    for (let j = 0; j < extraItems.length; j++) {
+      const xb = extraItems[j];
+      const amt = Math.round((Number(xb.amount) || 0) * 100) / 100;
+      if (amt <= 0) continue;
+      bookingItems.push(xb);
+      const bd = String(xb.belegdatum || `01${monthPadded}`).padStart(4, '0');
+      const disp = `${bd.slice(0, 2)}.${bd.slice(2, 4)}.${yearNum}`;
+      previewRows.push({
+        id: `ext_${j + 1}`,
+        date: disp,
+        voucher: xb.belegfeld1 || `B-${101 + j}`,
+        title: xb.buchungstext || 'Beleg',
+        category: xb.konto === '1200' ? 'bank' : 'debitor',
+        amount: amt,
+        isIncome: xb.sh === 'S',
+        konto: xb.konto || '1200',
+        skr03Account: xb.gegenkonto,
+        accountName: this.getAccountDescription(xb.gegenkonto),
+        buCode: xb.buCode || '',
+        needsReview: false,
+        reviewNote: null,
+        runningBalance,
+        exportStatus: 'OPEN',
+      } as any);
     }
 
     // Apply strict Agenda / DATEV SKR03 account rules (AM/AV empty BU, legal form 0730 vs 1800/1890, S-account normalization)
@@ -3565,6 +3607,16 @@ export const exportService = {
       mandantenNr,
       beraterName
     );
+    const personenkontenCsvFileName = `EXTF_Personenkonten_Kasse_${yearNum}_${monthPadded}.csv`;
+    const personenkontenCsvContent = generatePersonenkontenCsvContent(
+      params.extraDocs || [],
+      normalizedBookingItems,
+      yearNum,
+      sharedTimestamp,
+      mandantenNr,
+      beraterName,
+      params.clientId
+    );
     const mandantLabel =
       (rawCompanyName || mandantenNr || params.clientId || 'Mandant')
         .replace(/[^A-Za-z0-9äöüÄÖÜß]+/g, '_')
@@ -3573,6 +3625,7 @@ export const exportService = {
     const zipBuffer = buildDatevZipBuffer(
       [
         { name: fileName, content: csvContent },
+        { name: personenkontenCsvFileName, content: personenkontenCsvContent },
         { name: sachkontenCsvFileName, content: sachkontenCsvContent },
       ],
       now
@@ -3584,6 +3637,10 @@ export const exportService = {
     return {
       fileName,
       csvContent,
+      personenkontenCsvFileName,
+      personenkontenCsvContent,
+      sachkontenCsvFileName,
+      sachkontenCsvContent,
       zipFileName,
       zipBuffer,
       bookingItems: normalizedBookingItems,

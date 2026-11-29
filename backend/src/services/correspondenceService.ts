@@ -213,6 +213,7 @@ export const correspondenceService = {
         )
       `);
       const alterCols = [
+        `ALTER TABLE correspondence DROP CONSTRAINT IF EXISTS correspondence_document_id_fkey`,
         `ALTER TABLE correspondence ADD COLUMN IF NOT EXISTS client_id TEXT DEFAULT 'user_client_1'`,
         `ALTER TABLE correspondence ADD COLUMN IF NOT EXISTS sender_category TEXT DEFAULT 'Tax office'`,
         `ALTER TABLE correspondence ADD COLUMN IF NOT EXISTS initials TEXT DEFAULT 'FA'`,

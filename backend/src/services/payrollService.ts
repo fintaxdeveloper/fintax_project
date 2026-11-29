@@ -236,13 +236,13 @@ export const payrollService = {
     const initialHistory: PayrollEmployeeHistoryEvent[] = Array.isArray(payload.history_json) && payload.history_json.length > 0
       ? payload.history_json
       : [
-          {
-            date: payload.start_date || formatTodayGerman(),
-            event: 'Employee registered',
-            type: 'NEW_HIRE',
-            details: payload.job_title || 'Employee',
-          },
-        ];
+        {
+          date: payload.start_date || formatTodayGerman(),
+          event: 'Employee registered',
+          type: 'NEW_HIRE',
+          details: payload.job_title || 'Employee',
+        },
+      ];
 
     const query = `
       INSERT INTO payroll_employees (
@@ -506,7 +506,7 @@ export const payrollService = {
         ...payload,
         summary: label,
       }
-    ).catch(() => {});
+    ).catch(() => { });
 
     return updated;
   },
@@ -866,7 +866,7 @@ export const payrollService = {
         company_number: payload.company_number || '',
         deadline_met: deadlineMet,
       }
-    ).catch(() => {});
+    ).catch(() => { });
 
     return {
       employee: updatedEmp,
@@ -888,6 +888,18 @@ export const payrollService = {
       sources[key] = sourceLabel;
     };
 
+    const normalizeDateToGerman = (d: string, m: string, y: string): string => {
+      return `${d.padStart(2, '0')}.${m.padStart(2, '0')}.${y}`;
+    };
+
+    const NON_CITY_WORDS = new Set([
+      'sex', 'gender', 'male', 'female', 'name', 'date', 'birth', 'issuing', 'expiry',
+      'nationality', 'signature', 'resident', 'identity', 'card', 'number', 'united',
+      'arab', 'emirates', 'federal', 'authority', 'customs', 'security', 'republic',
+      'india', 'pakistan', 'germany', 'deutschland', 'steuer', 'brutto', 'netto',
+      'monat', 'jahr', 'seite', 'page', 'herr', 'frau', 'iban', 'bic',
+    ]);
+
     for (const file of files) {
       const label = `from ${file.docType}`;
       try {
@@ -904,29 +916,125 @@ export const payrollService = {
         const svMatch = text.match(/\b(\d{2}\s?\d{6}\s?[A-Z]\s?\d{3})\b/);
         if (svMatch?.[1]) setField('sv_number', svMatch[1].replace(/\s+/g, ' ').trim(), label);
 
-        const taxIdMatch = text.match(/(?:Steuer-?ID|Identifikationsnummer|IdNr)[^\d]*(\d{2}\s?\d{3}\s?\d{3}\s?\d{3})/i)
-          || text.match(/\b(\d{11})\b/);
+        const taxIdMatch =
+          text.match(/(?:Steuer-?ID|Identifikationsnummer|IdNr)[^\d]*(\d{2}\s?\d{3}\s?\d{3}\s?\d{3})/i) ||
+          (file.docType !== 'id_card' ? text.match(/\b(\d{11})\b/) : null);
         if (taxIdMatch?.[1]) setField('tax_id', taxIdMatch[1].replace(/\s+/g, ''), label);
 
-        const dobMatch = text.match(/\b(\d{2}\.\d{2}\.\d{4})\b/);
-        if (dobMatch?.[1]) setField('birth_date', dobMatch[1], label);
+        // Date of Birth: support "Date of Birth: 05/07/2022", "Geburtsdatum: 05.07.2022", or standalone DD.MM.YYYY / DD/MM/YYYY
+        const labeledDobMatch = text.match(
+          /(?:Date\s*of\s*Birth|Geburtsdatum|Geb\.?-?\s*Datum|Birth\s*Date|DOB)[^\d\n]{0,25}(\d{1,2})[./-](\d{1,2})[./-]((?:19|20)\d{2})/i
+        );
+        if (labeledDobMatch) {
+          setField(
+            'birth_date',
+            normalizeDateToGerman(labeledDobMatch[1], labeledDobMatch[2], labeledDobMatch[3]),
+            label
+          );
+        } else {
+          const genericDobMatch = text.match(/\b(\d{2})[./](\d{2})[./]((?:19\d{2}|20[0-2]\d))\b/);
+          if (genericDobMatch) {
+            setField(
+              'birth_date',
+              normalizeDateToGerman(genericDobMatch[1], genericDobMatch[2], genericDobMatch[3]),
+              label
+            );
+          }
+        }
+
+        // Nationality: e.g. "Nationality: India", "Nationality; India", or "Staatsangehörigkeit: Deutsch"
+        const natMatch = text.match(
+          /(?:Nationality|Staatsangehörigkeit|Staatsangehoerigkeit)[ \t]*[:.;]?[ \t]*([A-Za-zÄÖÜäöüß]+(?:[ \t]+[A-Za-zÄÖÜäöüß]+){0,2})/i
+        );
+        if (natMatch?.[1]) {
+          const cleanNat = natMatch[1]
+            .replace(/\b(Issuing|Expiry|Date|Sex|Gender|Signature)\b.*$/i, '')
+            .trim();
+          if (cleanNat.length >= 2) {
+            setField('nationality', cleanNat, label);
+          }
+        }
+
+        // Gender / Sex: e.g. "Sex: M", "Sex: F", "Geschlecht: männlich"
+        const sexMatch =
+          text.match(/(?:Sex|Gender|Geschlecht)\s*[:.;]?\s*(männlich|weiblich|divers|male|female|M|F|W)\b/i) ||
+          (/\bSex\b/i.test(text) ? text.match(/\b(M|F)\s*\n[^\n]*\bSex\b/i) : null);
+        if (sexMatch?.[1]) {
+          const rawSex = sexMatch[1].toLowerCase();
+          if (rawSex === 'm' || rawSex === 'male' || rawSex === 'männlich') {
+            setField('gender', 'männlich', label);
+          } else if (rawSex === 'f' || rawSex === 'w' || rawSex === 'female' || rawSex === 'weiblich') {
+            setField('gender', 'weiblich', label);
+          } else if (rawSex === 'divers') {
+            setField('gender', 'divers', label);
+          }
+        }
+
+        // Place of birth
+        const pobMatch = text.match(
+          /(?:Place\s*of\s*Birth|Geburtsort)\s*[:.]?\s*([A-ZÄÖÜ][A-Za-zÄÖÜäöüß\-]+(?:\s+[A-ZÄÖÜ][A-Za-zÄÖÜäöüß\-]+)?)/i
+        );
+        if (pobMatch?.[1]) {
+          const cleanPob = pobMatch[1].trim();
+          if (!NON_CITY_WORDS.has(cleanPob.toLowerCase())) {
+            setField('birth_place', cleanPob, label);
+          }
+        }
 
         const ibanMatch = text.match(/\b(DE\d{2}[\sA-Z0-9]{18,26})\b/i);
         if (ibanMatch?.[1]) setField('iban', ibanMatch[1].replace(/\s+/g, ' ').trim(), label);
 
-        const zipCityMatch = text.match(/\b(\d{5})\s+([A-ZÄÖÜ][a-zäöüß\-]+(?:\s+[A-ZÄÖÜ][a-zäöüß\-]+)?)\b/);
-        if (zipCityMatch) {
-          setField('postal_code', zipCityMatch[1], label);
-          setField('city', zipCityMatch[2], label);
+        // Street + house number (German address line)
+        const streetMatch = text.match(
+          /(?:Anschrift|Adresse|Address|Straße|Strasse)?[:\s]*([A-ZÄÖÜ][a-zäöüß]+(?:straße|str\.|weg|platz|allee|ring|gasse|damm|ufer))\s+(\d{1,4}\s?[a-zA-Z]?)\b/i
+        );
+        if (streetMatch) {
+          setField('street', streetMatch[1].trim(), label);
+          setField('house_number', streetMatch[2].trim(), label);
+        }
+
+        // Postal code + City: ignore OCR false-positives from ghost dates like "05/07 Sex" -> "05107 Sex"
+        const isEmiratesOrForeignId = /UNITED\s+ARAB\s+EMIRATES|Resident\s+Identity\s+Card|\b784-\d{4}-\d{7}-\d\b/i.test(text);
+        if (!isEmiratesOrForeignId) {
+          const zipMatches = text.matchAll(/\b(\d{5})\s+([A-ZÄÖÜ][a-zäöüß\-]{2,}(?:\s+[A-ZÄÖÜ][a-zäöüß\-]{2,})?)\b/g);
+          for (const zm of zipMatches) {
+            const candidateZip = zm[1];
+            const candidateCity = zm[2].trim();
+            const firstWord = candidateCity.split(/\s+/)[0].toLowerCase();
+            if (NON_CITY_WORDS.has(firstWord) || NON_CITY_WORDS.has(candidateCity.toLowerCase())) {
+              continue;
+            }
+            setField('postal_code', candidateZip, label);
+            setField('city', candidateCity, label);
+            break;
+          }
         }
 
         const healthMatch = text.match(/(Techniker Krankenkasse|TK|AOK[^\n,]{0,25}|Barmer|DAK|IKK[^\n,]{0,20}|KKH|Knappschaft)/i);
         if (healthMatch?.[1]) setField('health_fund', healthMatch[1].trim(), label);
 
-        const nameMatch = text.match(/(?:Name|Vorname|Employee)[:\s]+([A-ZÄÖÜ][a-zäöüß]+)\s+([A-ZÄÖÜ][a-zäöüß]+)/);
-        if (nameMatch) {
-          setField('first_name', nameMatch[1], label);
-          setField('last_name', nameMatch[2], label);
+        // Full Name on ID Card / Payslip / Contract: e.g. "Name: Nuh Kurickal Burhan Kurickal"
+        const fullNameLineMatch = text.match(/(?:^|\n)\s*(?:Full\s*Name|Name|Employee)\s*[:.]+\s*([A-ZÄÖÜ][A-Za-zÄÖÜäöüß\-]+(?:\s+[A-ZÄÖÜ][A-Za-zÄÖÜäöüß\-]+)+)/m);
+        if (fullNameLineMatch?.[1]) {
+          const tokens = fullNameLineMatch[1]
+            .trim()
+            .split(/\s+/)
+            .filter((t) => /^[A-ZÄÖÜ][A-Za-zÄÖÜäöüß\-]+$/.test(t) && !NON_CITY_WORDS.has(t.toLowerCase()));
+          if (tokens.length >= 2) {
+            const firstName = tokens[0];
+            const lastName = tokens.slice(1).join(' ');
+            setField('first_name', firstName, label);
+            setField('last_name', lastName, label);
+            setField('birth_name', lastName, label);
+            setField('account_holder', `${firstName} ${lastName}`, label);
+          }
+        } else {
+          const nameMatch = text.match(/(?:Name|Vorname|Employee)[:\s]+([A-ZÄÖÜ][a-zäöüß]+)\s+([A-ZÄÖÜ][a-zäöüß]+)/);
+          if (nameMatch) {
+            setField('first_name', nameMatch[1], label);
+            setField('last_name', nameMatch[2], label);
+            setField('birth_name', nameMatch[2], label);
+          }
         }
 
         if (file.docType === 'contract') {
@@ -980,7 +1088,7 @@ export const payrollService = {
         hours_json: payload.hours_json || {},
         filename: payload.filename || null,
       }
-    ).catch(() => {});
+    ).catch(() => { });
 
     return res.rows[0];
   },

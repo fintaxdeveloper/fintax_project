@@ -3,7 +3,13 @@ class AppConstants {
 
   static const String appName = 'FinTax Consulting';
   static const String appVersion = '1.0.0';
-  static const String apiBaseUrl = 'https://fintax.westpointtrading.com/api';
+  /// Live server by default. For LOCAL testing run:
+  ///   flutter run --dart-define=API_BASE_URL=http://<PC-IP>:5000/api
+  /// (no code change needed, release builds keep the live URL)
+  static const String apiBaseUrl = String.fromEnvironment(
+    'API_BASE_URL',
+    defaultValue: 'https://fintax.westpointtrading.com/api',
+  );
 
   // Folder section keys
   static const String sectionFormation = '00_Gruendung';

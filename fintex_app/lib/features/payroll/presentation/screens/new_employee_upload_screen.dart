@@ -96,7 +96,7 @@ class _NewEmployeeUploadScreenState extends State<NewEmployeeUploadScreen> {
               const SizedBox(height: 14),
               ListTile(
                 leading: const Icon(Icons.camera_alt_rounded, color: AppColors.emeraldIcon),
-                title: Text(AppTranslations.translate('takePhotoCamera')),
+                title: Text(isDe ? 'Foto aufnehmen (Kamera)' : 'Take photo (Camera)'),
                 onTap: () {
                   Navigator.pop(ctx);
                   _pickImage(docKey, ImageSource.camera, isDe);
@@ -104,7 +104,7 @@ class _NewEmployeeUploadScreenState extends State<NewEmployeeUploadScreen> {
               ),
               ListTile(
                 leading: const Icon(Icons.photo_library_rounded, color: AppColors.blueIcon),
-                title: Text(AppTranslations.translate('chooseFromGallery')),
+                title: Text(isDe ? 'Aus Galerie wählen' : 'Choose from gallery'),
                 onTap: () {
                   Navigator.pop(ctx);
                   _pickImage(docKey, ImageSource.gallery, isDe);
@@ -112,7 +112,7 @@ class _NewEmployeeUploadScreenState extends State<NewEmployeeUploadScreen> {
               ),
               ListTile(
                 leading: const Icon(Icons.picture_as_pdf_rounded, color: AppColors.purpleIcon),
-                title: Text(AppTranslations.translate('choosePdfFile')),
+                title: Text(isDe ? 'PDF / Datei wählen' : 'Choose PDF / file'),
                 onTap: () {
                   Navigator.pop(ctx);
                   _pickFile(docKey, isDe);

@@ -1,6 +1,10 @@
+import 'dart:convert';
+import 'dart:io';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
+import 'package:open_filex/open_filex.dart';
+import 'package:path_provider/path_provider.dart';
 import '../../../../core/l10n/translations.dart';
 import '../../../../core/theme/app_colors.dart';
 import '../../../../core/widgets/app_snackbar.dart';
@@ -65,6 +69,8 @@ class _FolderSubmitScreenState extends State<FolderSubmitScreen> {
   final Set<int> _selectedTypes = {};
   final List<XFile> _files = [];
   bool _submitting = false;
+  bool _directPdfProcessing = false;
+  String? _directPdfStage;
 
   List<DocumentItem> _documents = [];
   final List<DocumentItem> _justUploaded = [];
@@ -206,6 +212,206 @@ class _FolderSubmitScreenState extends State<FolderSubmitScreen> {
 
   // ----------------------------------------------------------------- submit
 
+  Future<void> _directUploadPdfAndBuildAgendaCsv() async {
+    try {
+      final picked = await FilePicker.platform.pickFiles(
+        type: FileType.custom,
+        allowedExtensions: ['pdf'],
+        withData: true,
+        withReadStream: true,
+      );
+      if (picked == null || picked.files.isEmpty) return;
+      final pf = picked.files.first;
+      List<int>? bytes = pf.bytes;
+      if ((bytes == null || bytes.isEmpty) &&
+          pf.path != null &&
+          pf.path!.isNotEmpty) {
+        try {
+          bytes = await File(pf.path!).readAsBytes();
+        } catch (_) {}
+      }
+      if ((bytes == null || bytes.isEmpty) && pf.readStream != null) {
+        final chunks = <int>[];
+        await for (final c in pf.readStream!) {
+          chunks.addAll(c);
+        }
+        bytes = chunks;
+      }
+      if (bytes == null || bytes.isEmpty) {
+        if (mounted) {
+          AppSnackbar.error(
+            context,
+            const L('Could not read selected PDF.', 'PDF konnte nicht gelesen werden.').text,
+          );
+        }
+        return;
+      }
+
+      final isDe = Tr.currentLang == 'de';
+      final cleanName = pf.name.trim().isNotEmpty
+          ? pf.name.trim()
+          : 'Monatsbelege_${DateTime.now().millisecondsSinceEpoch}.pdf';
+
+      setState(() {
+        _directPdfProcessing = true;
+        _directPdfStage = isDe
+            ? 'OCR + KI verarbeitet $cleanName & erstellt Agenda CSV...'
+            : 'OCR + AI processing $cleanName & generating Agenda CSV...';
+      });
+
+      final res = await ApiService.importMonthCashPdf(
+        clientId: widget.user.id,
+        bytes: bytes,
+        filename: cleanName,
+        month: _month + 1,
+        year: _year,
+      );
+
+      if (!mounted) return;
+      setState(() {
+        _directPdfProcessing = false;
+        _directPdfStage = null;
+      });
+
+      if (res['success'] != true) {
+        AppSnackbar.error(
+          context,
+          (res['error'] ?? Tr.get('uploadFailed')).toString(),
+        );
+        return;
+      }
+
+      await _loadDocs();
+      if (!mounted) return;
+
+      final csvContent = (res['csvContent'] ?? '').toString();
+      final csvFileName = (res['fileName'] ?? 'EXTF_Buchungen.csv').toString();
+      final zipBase64 = (res['zipBase64'] ?? '').toString();
+      final zipFileName = (res['zipFileName'] ?? 'DATEV_Agenda.zip').toString();
+      final rows = (res['rows'] is List) ? (res['rows'] as List) : const [];
+      final detectedM = (res['month'] as num?)?.toInt() ?? (_month + 1);
+      final detectedY = (res['year'] as num?)?.toInt() ?? _year;
+
+      await showModalBottomSheet<void>(
+        context: context,
+        isScrollControlled: true,
+        backgroundColor: AppColors.surface,
+        shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+        ),
+        builder: (ctx) => SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(20, 20, 20, 24),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text(
+                  isDe
+                      ? '✓ Agenda EXTF CSV bereit (${detectedM.toString().padLeft(2, '0')}/$detectedY)'
+                      : '✓ Agenda Ready CSV Generated (${detectedM.toString().padLeft(2, '0')}/$detectedY)',
+                  style: const TextStyle(
+                    color: AppColors.textPrimary,
+                    fontSize: 17.5,
+                    fontWeight: FontWeight.w900,
+                  ),
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  isDe
+                      ? '${rows.length} Buchung(en) aus "$cleanName" erkannt und ins SKR03-Format konvertiert.'
+                      : '${rows.length} booking(s) extracted from "$cleanName" into SKR03 Agenda format.',
+                  style: const TextStyle(
+                    color: AppColors.textSecondary,
+                    fontSize: 12.5,
+                  ),
+                ),
+                const SizedBox(height: 16),
+                if (zipBase64.isNotEmpty) ...[
+                  SizedBox(
+                    height: 48,
+                    child: ElevatedButton.icon(
+                      onPressed: () async {
+                        final dir = await getApplicationDocumentsDirectory();
+                        final fOut = File('${dir.path}/$zipFileName');
+                        await fOut.writeAsBytes(base64Decode(zipBase64), flush: true);
+                        if (ctx.mounted) {
+                          AppSnackbar.success(
+                            ctx,
+                            isDe
+                                ? 'ZIP gespeichert: $zipFileName'
+                                : 'ZIP saved: $zipFileName',
+                          );
+                        }
+                        await OpenFilex.open(fOut.path);
+                      },
+                      icon: const Icon(Icons.folder_zip_rounded, size: 19),
+                      label: Text(
+                        isDe
+                            ? 'Agenda Komplett-ZIP herunterladen (3 CSVs)'
+                            : 'Download Agenda Ready ZIP (3 CSVs)',
+                        style: const TextStyle(fontWeight: FontWeight.w800),
+                      ),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: const Color(0xFF0A4B4E),
+                        foregroundColor: Colors.white,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(14),
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                ],
+                if (csvContent.isNotEmpty)
+                  SizedBox(
+                    height: 48,
+                    child: ElevatedButton.icon(
+                      onPressed: () async {
+                        final dir = await getApplicationDocumentsDirectory();
+                        final fOut = File('${dir.path}/$csvFileName');
+                        await fOut.writeAsString(csvContent, flush: true);
+                        if (ctx.mounted) {
+                          AppSnackbar.success(
+                            ctx,
+                            isDe
+                                ? 'CSV gespeichert: $csvFileName'
+                                : 'CSV saved: $csvFileName',
+                          );
+                        }
+                        await OpenFilex.open(fOut.path);
+                      },
+                      icon: const Icon(Icons.download_rounded, size: 19),
+                      label: Text(
+                        isDe
+                            ? 'Agenda CSV herunterladen & öffnen'
+                            : 'Download & Open Agenda CSV',
+                        style: const TextStyle(fontWeight: FontWeight.w800),
+                      ),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: const Color(0xFF10B981),
+                        foregroundColor: Colors.white,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(14),
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _directPdfProcessing = false;
+        _directPdfStage = null;
+      });
+      AppSnackbar.error(context, 'Error: $e');
+    }
+  }
+
   Future<void> _submit() async {
     if (_files.isEmpty) {
       AppSnackbar.warning(context, const L('Please select at least one file.', 'Bitte mindestens eine Datei auswählen.').text);
@@ -314,6 +520,95 @@ class _FolderSubmitScreenState extends State<FolderSubmitScreen> {
                   countLabel: L('${_allDocs.length} documents', '${_allDocs.length} Dokumente').text,
                 ),
                 if (f.showPipeline) ...[
+                  const SizedBox(height: 14),
+                  GestureDetector(
+                    onTap: _directPdfProcessing ? null : _directUploadPdfAndBuildAgendaCsv,
+                    child: Container(
+                      padding: const EdgeInsets.all(15),
+                      decoration: BoxDecoration(
+                        gradient: const LinearGradient(
+                          colors: [Color(0xFF0A4B4E), Color(0xFF10787D)],
+                          begin: Alignment.topLeft,
+                          end: Alignment.bottomRight,
+                        ),
+                        borderRadius: BorderRadius.circular(18),
+                        boxShadow: const [
+                          BoxShadow(
+                            color: Color(0x220A4B4E),
+                            blurRadius: 10,
+                            offset: Offset(0, 4),
+                          ),
+                        ],
+                      ),
+                      child: Row(
+                        children: [
+                          Container(
+                            padding: const EdgeInsets.all(10),
+                            decoration: BoxDecoration(
+                              color: Colors.white.withValues(alpha: 0.2),
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                            child: _directPdfProcessing
+                                ? const SizedBox(
+                                    width: 22,
+                                    height: 22,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2.2,
+                                      color: Colors.white,
+                                    ),
+                                  )
+                                : const Icon(
+                                    Icons.picture_as_pdf_rounded,
+                                    color: Colors.white,
+                                    size: 22,
+                                  ),
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  _directPdfProcessing
+                                      ? const L(
+                                          'Running OCR + AI → Building CSV...',
+                                          'OCR + KI läuft → CSV wird erstellt...',
+                                        ).text
+                                      : const L(
+                                          'Direct PDF Upload → Agenda Ready CSV',
+                                          'PDF direkt hochladen → Agenda CSV',
+                                        ).text,
+                                  style: const TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 14.5,
+                                    fontWeight: FontWeight.w900,
+                                  ),
+                                ),
+                                const SizedBox(height: 3),
+                                Text(
+                                  _directPdfStage ??
+                                      const L(
+                                        'Pick monthly PDF · automatic OCR + AI · instant Agenda CSV/ZIP',
+                                        'Monats-PDF wählen · automatische OCR + KI · sofortige Agenda CSV/ZIP',
+                                      ).text,
+                                  style: const TextStyle(
+                                    color: Colors.white70,
+                                    fontSize: 11.5,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          const Icon(
+                            Icons.upload_file_rounded,
+                            color: Colors.white,
+                            size: 20,
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
                   const SizedBox(height: 14),
                   PipelineStepsCard(
                     title: const L('Automatic AI Accounting Pipeline', 'Automatische KI-Buchhaltung').text,

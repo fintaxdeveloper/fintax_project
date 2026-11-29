@@ -1,134 +1,164 @@
+import 'dart:convert';
 import 'dart:io';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:http/http.dart' as http;
 import 'package:image_picker/image_picker.dart';
 import '../../../../core/l10n/translations.dart';
 import '../../../../core/theme/app_colors.dart';
-import '../../../../core/widgets/app_snackbar.dart';
 import '../../../../models/document_item.dart';
 import '../../../../services/api_service.dart';
+import '../../../../services/auth_service.dart';
 import '../../../authentication/models/user_model.dart';
 import '../screens/cash_screen.dart';
 
 class _CashCatOption {
   final String key;
+  final bool isIncome;
   final String enLabel;
   final String deLabel;
   final String emoji;
+  final String bu;
 
   const _CashCatOption({
     required this.key,
+    required this.isIncome,
     required this.enLabel,
     required this.deLabel,
     required this.emoji,
+    this.bu = '',
   });
 }
 
-const List<_CashCatOption> _incomeCatOptions = [
+const List<_CashCatOption> _defaultCatOptions = [
+  // Income (Einnahme) — exact keys from backend/config/cash_categories.json
   _CashCatOption(
-    key: 'Daily takings',
+    key: 'daily_takings',
+    isIncome: true,
     enLabel: 'Daily takings',
     deLabel: 'Tageslosung',
     emoji: '🧾',
+    bu: '',
   ),
   _CashCatOption(
-    key: 'Cash withdrawn from bank',
+    key: 'cash_from_bank',
+    isIncome: true,
     enLabel: 'Cash withdrawn\nfrom bank',
     deLabel: 'Bankabhebung',
     emoji: '🏦',
+    bu: '',
   ),
   _CashCatOption(
-    key: 'Private money put in',
+    key: 'private_money_in',
+    isIncome: true,
     enLabel: 'Private money\nput in',
     deLabel: 'Privateinlage',
     emoji: '👤',
+    bu: '',
   ),
   _CashCatOption(
-    key: "Don't know / other income",
-    enLabel: "Don't know /\nother income",
-    deLabel: 'Weiß nicht /\nsonstige',
+    key: 'other_income_unknown',
+    isIncome: true,
+    enLabel: 'Other / unknown\nincome',
+    deLabel: 'Sonstige /\nunbekannte',
     emoji: '❓',
+    bu: '',
   ),
-];
-
-const List<_CashCatOption> _expenseCatOptions = [
+  // Expense (Ausgabe) — exact keys from backend/config/cash_categories.json
   _CashCatOption(
-    key: 'Goods for resale',
-    enLabel: 'Goods for resale',
-    deLabel: 'Wareneinkauf',
-    emoji: '📦',
-  ),
-  _CashCatOption(
-    key: 'Fuel & car',
+    key: 'fuel_car',
+    isIncome: false,
     enLabel: 'Fuel & car',
     deLabel: 'Kfz & Benzin',
     emoji: '⛽',
+    bu: '9',
   ),
   _CashCatOption(
-    key: 'Office supplies',
-    enLabel: 'Office supplies',
-    deLabel: 'Büromaterial',
-    emoji: '📎',
-  ),
-  _CashCatOption(
-    key: 'Postage & shipping',
-    enLabel: 'Postage &\nshipping',
-    deLabel: 'Porto &\nVersand',
-    emoji: '✉️',
-  ),
-  _CashCatOption(
-    key: 'Meal with business partners',
+    key: 'meal_business',
+    isIncome: false,
     enLabel: 'Meal with\nbusiness\npartners',
     deLabel: 'Bewirtungs-\nkosten',
     emoji: '🍽️',
+    bu: '9',
   ),
   _CashCatOption(
-    key: 'Cleaning',
-    enLabel: 'Cleaning',
-    deLabel: 'Reinigung',
-    emoji: '🧽',
-  ),
-  _CashCatOption(
-    key: 'Repair',
-    enLabel: 'Repair',
-    deLabel: 'Reparaturen',
-    emoji: '🔧',
-  ),
-  _CashCatOption(
-    key: 'Travel & hotel',
-    enLabel: 'Travel & hotel',
-    deLabel: 'Reise & Hotel',
+    key: 'travel',
+    isIncome: false,
+    enLabel: 'Travel',
+    deLabel: 'Reisekosten /\nFahrtkosten',
     emoji: '🧳',
+    bu: '9',
   ),
   _CashCatOption(
-    key: 'Cash paid into bank',
+    key: 'hotel_overnight',
+    isIncome: false,
+    enLabel: 'Hotel /\novernight stay',
+    deLabel: 'Hotel /\nÜbernachtung',
+    emoji: '🏨',
+    bu: '8',
+  ),
+  _CashCatOption(
+    key: 'postage',
+    isIncome: false,
+    enLabel: 'Postage',
+    deLabel: 'Porto',
+    emoji: '✉️',
+    bu: '',
+  ),
+  _CashCatOption(
+    key: 'cash_to_bank',
+    isIncome: false,
     enLabel: 'Cash paid into\nbank',
     deLabel: 'Bankeinzahlung',
     emoji: '🏦',
+    bu: '',
   ),
   _CashCatOption(
-    key: 'Private money taken out',
-    enLabel: 'Private money\ntaken out',
-    deLabel: 'Privatentnahme',
-    emoji: '👤',
-  ),
-  _CashCatOption(
-    key: "Don't know / other",
-    enLabel: "Don't know /\nother",
-    deLabel: 'Weiß nicht /\nsonstiges',
-    emoji: '❓',
+    key: 'fines_penalties',
+    isIncome: false,
+    enLabel: 'Fines &\npenalties',
+    deLabel: 'Bußgelder &\nStrafen',
+    emoji: '⚠️',
+    bu: '',
   ),
 ];
 
-bool _categoryHasVat(bool isIncome, String category) {
-  if (isIncome) {
-    return category == 'Daily takings' ||
-        category == "Don't know / other income";
+String _emojiForCategoryKey(String key) {
+  switch (key) {
+    case 'daily_takings':
+      return '🧾';
+    case 'cash_from_bank':
+    case 'cash_to_bank':
+      return '🏦';
+    case 'private_money_in':
+      return '👤';
+    case 'fuel_car':
+      return '⛽';
+    case 'meal_business':
+      return '🍽️';
+    case 'travel':
+      return '🧳';
+    case 'hotel_overnight':
+      return '🏨';
+    case 'postage':
+      return '✉️';
+    case 'fines_penalties':
+      return '⚠️';
+    default:
+      return '❓';
   }
-  return category != 'Postage & shipping' &&
-      category != 'Cash paid into bank' &&
-      category != 'Private money taken out';
+}
+
+bool _categoryHasVat(bool isIncome, String categoryKey) {
+  if (isIncome) {
+    return categoryKey == 'daily_takings' ||
+        categoryKey == 'other_income_unknown';
+  }
+  return categoryKey == 'fuel_car' ||
+      categoryKey == 'meal_business' ||
+      categoryKey == 'travel' ||
+      categoryKey == 'hotel_overnight';
 }
 
 Future<CashEntry?> showCashMoneyModal({
@@ -182,9 +212,11 @@ class _CashMoneyModalBody extends StatefulWidget {
 
 class _CashMoneyModalBodyState extends State<_CashMoneyModalBody> {
   final ImagePicker _picker = ImagePicker();
+  final ScrollController _scrollCtrl = ScrollController();
   late final TextEditingController _amountCtrl;
   late final TextEditingController _descCtrl;
 
+  List<_CashCatOption> _catOptions = List.of(_defaultCatOptions);
   late DateTime _date;
   late String _selectedCategory;
   bool _isGross = true;
@@ -192,7 +224,13 @@ class _CashMoneyModalBodyState extends State<_CashMoneyModalBody> {
 
   final List<({String? docId, String filename})> _receipts = [];
   bool _uploadingReceipt = false;
+  String? _uploadingName;
+  String? _statusMessage;
+  bool _statusIsError = false;
   bool _saving = false;
+
+  List<_CashCatOption> get _filteredCategories =>
+      _catOptions.where((c) => c.isIncome == widget.isIncome).toList();
 
   @override
   void initState() {
@@ -201,17 +239,90 @@ class _CashMoneyModalBodyState extends State<_CashMoneyModalBody> {
     _date = (widget.month == now.month && widget.year == now.year)
         ? now
         : DateTime(widget.year, widget.month, 1);
-    _selectedCategory = widget.initialCategory ??
-        (widget.isIncome ? 'Daily takings' : 'Goods for resale');
+    final allowed = _filteredCategories;
+    final defaultKey = widget.isIncome ? 'daily_takings' : 'fuel_car';
+    final initKey = widget.initialCategory?.trim();
+    _selectedCategory = (initKey != null && allowed.any((c) => c.key == initKey))
+        ? initKey
+        : defaultKey;
+    if (_selectedCategory == 'hotel_overnight') {
+      _vatRate = '7 %';
+    }
     _amountCtrl = TextEditingController(text: widget.initialAmount ?? '');
     _descCtrl = TextEditingController(text: widget.initialDescription ?? '');
+    _loadCategoriesFromServer();
+  }
+
+  Future<void> _loadCategoriesFromServer() async {
+    try {
+      final headers = <String, String>{'Content-Type': 'application/json'};
+      final token = AuthService.instance.token;
+      if (token != null && token.isNotEmpty) {
+        headers['Authorization'] = 'Bearer $token';
+      }
+      final res = await http
+          .get(
+            Uri.parse('${ApiService.baseUrl}/cash-categories'),
+            headers: headers,
+          )
+          .timeout(const Duration(seconds: 10));
+      if (!mounted || res.statusCode != 200) return;
+      final decoded = jsonDecode(res.body);
+      final rawList = decoded is List
+          ? decoded
+          : (decoded is Map && decoded['categories'] is List
+              ? decoded['categories'] as List
+              : <dynamic>[]);
+      final loaded = <_CashCatOption>[];
+      for (final item in rawList) {
+        if (item is! Map) continue;
+        final key = (item['key'] ?? '').toString().trim();
+        if (key.isEmpty) continue;
+        final typeStr = (item['type'] ?? '').toString().toLowerCase();
+        final isInc = item['is_income'] == true || typeStr == 'einnahme';
+        loaded.add(
+          _CashCatOption(
+            key: key,
+            isIncome: isInc,
+            enLabel: (item['label_en'] ?? key).toString(),
+            deLabel: (item['label_de'] ?? item['label_en'] ?? key).toString(),
+            emoji: _emojiForCategoryKey(key),
+            bu: (item['bu'] ?? '').toString(),
+          ),
+        );
+      }
+      if (loaded.isNotEmpty && mounted) {
+        setState(() {
+          _catOptions = loaded;
+          final allowed = _filteredCategories;
+          if (allowed.isNotEmpty &&
+              !allowed.any((c) => c.key == _selectedCategory)) {
+            _selectedCategory = allowed.first.key;
+          }
+        });
+      }
+    } catch (_) {
+      // Keep built-in canonical defaults if offline
+    }
   }
 
   @override
   void dispose() {
+    _scrollCtrl.dispose();
     _amountCtrl.dispose();
     _descCtrl.dispose();
     super.dispose();
+  }
+
+  void _scrollToBottomSoon() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_scrollCtrl.hasClients) return;
+      _scrollCtrl.animateTo(
+        _scrollCtrl.position.maxScrollExtent,
+        duration: const Duration(milliseconds: 260),
+        curve: Curves.easeOut,
+      );
+    });
   }
 
   double _parseAmount(String raw) {
@@ -268,38 +379,105 @@ class _CashMoneyModalBodyState extends State<_CashMoneyModalBody> {
       );
     } on PlatformException catch (e) {
       if (mounted) {
-        AppSnackbar.error(context, e.message ?? 'Permission denied');
+        setState(() {
+          _statusIsError = true;
+          _statusMessage = e.message ?? 'Permission denied';
+        });
+        _scrollToBottomSoon();
       }
     } catch (e) {
-      if (mounted) AppSnackbar.error(context, 'Error: $e');
+      if (mounted) {
+        setState(() {
+          _statusIsError = true;
+          _statusMessage = 'Error: $e';
+        });
+        _scrollToBottomSoon();
+      }
     }
   }
 
+  Future<List<int>?> _readPickedFileBytes(PlatformFile pf) async {
+    if (pf.bytes != null && pf.bytes!.isNotEmpty) {
+      return pf.bytes!;
+    }
+    if (pf.path != null && pf.path!.isNotEmpty) {
+      try {
+        final fileBytes = await File(pf.path!).readAsBytes();
+        if (fileBytes.isNotEmpty) return fileBytes;
+      } catch (_) {
+        // Fallback to readStream below (e.g. Android content:// URI)
+      }
+    }
+    if (pf.readStream != null) {
+      final chunks = <int>[];
+      await for (final chunk in pf.readStream!) {
+        chunks.addAll(chunk);
+      }
+      if (chunks.isNotEmpty) return chunks;
+    }
+    return null;
+  }
+
   Future<void> _attachFromFile() async {
+    final isDe = Tr.currentLang == 'de';
     try {
       final res = await FilePicker.platform.pickFiles(
         type: FileType.custom,
         allowedExtensions: ['pdf', 'jpg', 'jpeg', 'png'],
         allowMultiple: true,
         withData: true,
+        withReadStream: true,
       );
       if (res == null || res.files.isEmpty) return;
+
       for (final pf in res.files) {
-        var bytes = pf.bytes;
-        if (bytes == null && pf.path != null && pf.path!.isNotEmpty) {
-          bytes = await File(pf.path!).readAsBytes();
+        final bytes = await _readPickedFileBytes(pf);
+        if (bytes == null || bytes.isEmpty) {
+          if (mounted) {
+            setState(() {
+              _statusIsError = true;
+              _statusMessage = isDe
+                  ? 'Datei konnte nicht gelesen werden: ${pf.name}'
+                  : 'Could not read selected file: ${pf.name}';
+            });
+            _scrollToBottomSoon();
+          }
+          continue;
         }
-        if (bytes != null && bytes.isNotEmpty) {
-          await _uploadReceiptBytes(bytes, pf.name);
-        }
+        final cleanName = pf.name.trim().isNotEmpty
+            ? pf.name.trim()
+            : 'kassenbeleg_${DateTime.now().millisecondsSinceEpoch}.${pf.extension ?? 'pdf'}';
+        await _uploadReceiptBytes(bytes, cleanName);
+      }
+    } on PlatformException catch (e) {
+      if (mounted) {
+        setState(() {
+          _statusIsError = true;
+          _statusMessage = e.message ?? 'File picker permission error';
+        });
+        _scrollToBottomSoon();
       }
     } catch (e) {
-      if (mounted) AppSnackbar.error(context, 'Error: $e');
+      if (mounted) {
+        setState(() {
+          _statusIsError = true;
+          _statusMessage = 'Error: $e';
+        });
+        _scrollToBottomSoon();
+      }
     }
   }
 
   Future<void> _uploadReceiptBytes(List<int> bytes, String filename) async {
-    setState(() => _uploadingReceipt = true);
+    final isDe = Tr.currentLang == 'de';
+    setState(() {
+      _uploadingReceipt = true;
+      _uploadingName = filename;
+      _statusMessage = null;
+      _statusIsError = false;
+    });
+    _scrollToBottomSoon();
+
     final res = await ApiService.uploadDocument(
       filename: filename,
       category: '01_FiBu',
@@ -310,20 +488,44 @@ class _CashMoneyModalBodyState extends State<_CashMoneyModalBody> {
       month: widget.month,
     );
     if (!mounted) return;
-    setState(() => _uploadingReceipt = false);
+
     if (res['success'] == true) {
       final doc = res['document'] as DocumentItem?;
+      final uploadedName = doc?.originalFilename ?? filename;
       setState(() {
+        _uploadingReceipt = false;
+        _uploadingName = null;
         _receipts.add((
           docId: doc?.id,
-          filename: doc?.originalFilename ?? filename,
+          filename: uploadedName,
         ));
+        if (doc?.totalAmount != null &&
+            doc!.totalAmount! > 0 &&
+            _parseAmount(_amountCtrl.text) <= 0) {
+          _amountCtrl.text = doc.totalAmount!.toStringAsFixed(2);
+        }
+        final sup = doc?.supplierName?.trim() ?? '';
+        if (sup.isNotEmpty &&
+            !sup.toLowerCase().startsWith('sammelmappe') &&
+            _descCtrl.text.trim().isEmpty) {
+          _descCtrl.text = sup;
+        }
+        _statusIsError = false;
+        _statusMessage = isDe
+            ? 'PDF / Beleg erfolgreich hochgeladen: $uploadedName'
+            : 'PDF / receipt uploaded successfully: $uploadedName';
       });
+      _scrollToBottomSoon();
     } else {
-      AppSnackbar.error(
-        context,
-        (res['error'] ?? 'Upload failed').toString(),
-      );
+      setState(() {
+        _uploadingReceipt = false;
+        _uploadingName = null;
+        _statusIsError = true;
+        _statusMessage =
+            (res['error'] ?? (isDe ? 'Upload fehlgeschlagen' : 'Upload failed'))
+                .toString();
+      });
+      _scrollToBottomSoon();
     }
   }
 
@@ -331,20 +533,38 @@ class _CashMoneyModalBodyState extends State<_CashMoneyModalBody> {
     final breakdown = _computeBreakdown();
     final grossAmt = double.parse(breakdown.gross.toStringAsFixed(2));
     if (grossAmt <= 0) {
-      AppSnackbar.warning(
-        context,
-        isDe ? 'Bitte gültigen Betrag eingeben.' : 'Please enter a valid amount.',
-      );
+      if (_receipts.isNotEmpty) {
+        Navigator.pop(context);
+        return;
+      }
+      setState(() {
+        _statusIsError = true;
+        _statusMessage = isDe
+            ? 'Bitte gültigen Betrag eingeben oder Datei / PDF auswählen.'
+            : 'Please enter a valid amount or select a File / PDF.';
+      });
+      _scrollToBottomSoon();
       return;
     }
 
     final hasVat = _categoryHasVat(widget.isIncome, _selectedCategory);
     final effectiveVat = hasVat ? (_vatRate == 'none' ? '0 %' : _vatRate) : '0 %';
+    final selectedOpt = _filteredCategories
+        .where((c) => c.key == _selectedCategory)
+        .firstOrNull;
+    final fallbackLabel = selectedOpt != null
+        ? (isDe ? selectedOpt.deLabel : selectedOpt.enLabel)
+            .replaceAll('\n', ' ')
+        : _selectedCategory;
     final title = _descCtrl.text.trim().isNotEmpty
         ? _descCtrl.text.trim()
-        : _selectedCategory;
+        : fallbackLabel;
 
-    setState(() => _saving = true);
+    setState(() {
+      _saving = true;
+      _statusMessage = null;
+      _statusIsError = false;
+    });
     final firstReceipt = _receipts.isNotEmpty ? _receipts.first : null;
     final res = await ApiService.createCashEntry(
       clientId: widget.user.id,
@@ -371,28 +591,20 @@ class _CashMoneyModalBodyState extends State<_CashMoneyModalBody> {
         CashEntry.fromJson(res['entry'] as Map<String, dynamic>),
       );
     } else {
-      Navigator.pop(
-        context,
-        CashEntry(
-          title: title,
-          amount: grossAmt,
-          isIncome: widget.isIncome,
-          createdAt: _date,
-          category: _selectedCategory,
-          description: _descCtrl.text.trim(),
-          isGross: hasVat ? _isGross : true,
-          vatRate: effectiveVat,
-          receiptDocumentId: firstReceipt?.docId,
-          receiptFilename: firstReceipt?.filename,
-        ),
-      );
+      setState(() {
+        _statusIsError = true;
+        _statusMessage = (res['error'] ??
+                (isDe ? 'Speichern fehlgeschlagen' : 'Failed to save entry'))
+            .toString();
+      });
+      _scrollToBottomSoon();
     }
   }
 
   @override
   Widget build(BuildContext context) {
     final isDe = Tr.currentLang == 'de';
-    final categories = widget.isIncome ? _incomeCatOptions : _expenseCatOptions;
+    final categories = _filteredCategories;
     final hasVat = _categoryHasVat(widget.isIncome, _selectedCategory);
     final breakdown = _computeBreakdown();
     final vatPct = _vatPercentValue().round();
@@ -493,6 +705,7 @@ class _CashMoneyModalBodyState extends State<_CashMoneyModalBody> {
             // Scrollable Body
             Flexible(
               child: SingleChildScrollView(
+                controller: _scrollCtrl,
                 physics: const BouncingScrollPhysics(),
                 padding: EdgeInsets.fromLTRB(
                   20,
@@ -673,8 +886,14 @@ class _CashMoneyModalBodyState extends State<_CashMoneyModalBody> {
                         final cat = categories[idx];
                         final selected = _selectedCategory == cat.key;
                         return GestureDetector(
-                          onTap: () =>
-                              setState(() => _selectedCategory = cat.key),
+                          onTap: () => setState(() {
+                            _selectedCategory = cat.key;
+                            if (cat.bu == '8') {
+                              _vatRate = '7 %';
+                            } else if (cat.bu == '9') {
+                              _vatRate = '19 %';
+                            }
+                          }),
                           child: AnimatedContainer(
                             duration: const Duration(milliseconds: 160),
                             padding: const EdgeInsets.symmetric(
@@ -998,9 +1217,89 @@ class _CashMoneyModalBodyState extends State<_CashMoneyModalBody> {
                     ),
                     if (_uploadingReceipt) ...[
                       const SizedBox(height: 10),
-                      const LinearProgressIndicator(
-                        color: Color(0xFF10B981),
-                        backgroundColor: AppColors.borderLight,
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 10,
+                        ),
+                        decoration: BoxDecoration(
+                          color: AppColors.emeraldBox,
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(
+                            color: const Color(0xFF10B981).withValues(alpha: 0.4),
+                          ),
+                        ),
+                        child: Row(
+                          children: [
+                            const SizedBox(
+                              width: 16,
+                              height: 16,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                                color: AppColors.emeraldIcon,
+                              ),
+                            ),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: Text(
+                                isDe
+                                    ? 'Wird hochgeladen: ${_uploadingName ?? 'PDF'}...'
+                                    : 'Uploading: ${_uploadingName ?? 'PDF'}...',
+                                style: const TextStyle(
+                                  color: AppColors.emeraldIcon,
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                    if (_statusMessage != null) ...[
+                      const SizedBox(height: 10),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 10,
+                        ),
+                        decoration: BoxDecoration(
+                          color: _statusIsError
+                              ? AppColors.redBox
+                              : AppColors.emeraldBox,
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(
+                            color: _statusIsError
+                                ? AppColors.error.withValues(alpha: 0.45)
+                                : const Color(0xFF10B981),
+                          ),
+                        ),
+                        child: Row(
+                          children: [
+                            Icon(
+                              _statusIsError
+                                  ? Icons.error_outline_rounded
+                                  : Icons.check_circle_rounded,
+                              size: 18,
+                              color: _statusIsError
+                                  ? AppColors.error
+                                  : AppColors.emeraldIcon,
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                _statusMessage!,
+                                style: TextStyle(
+                                  color: _statusIsError
+                                      ? AppColors.error
+                                      : AppColors.emeraldIcon,
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
                       ),
                     ],
                     if (_receipts.isNotEmpty) ...[
@@ -1040,7 +1339,7 @@ class _CashMoneyModalBodyState extends State<_CashMoneyModalBody> {
               ),
             ),
 
-            // Bottom Action Bar: Cancel + Save entry
+            // Bottom Action Bar: Cancel + Save entry / Done
             Container(
               padding: const EdgeInsets.fromLTRB(20, 12, 20, 16),
               decoration: const BoxDecoration(
@@ -1073,7 +1372,9 @@ class _CashMoneyModalBodyState extends State<_CashMoneyModalBody> {
                   Expanded(
                     flex: 3,
                     child: ElevatedButton(
-                      onPressed: _saving ? null : () => _saveEntry(isDe),
+                      onPressed: (_saving || _uploadingReceipt)
+                          ? null
+                          : () => _saveEntry(isDe),
                       style: ElevatedButton.styleFrom(
                         backgroundColor: const Color(0xFF10B981),
                         foregroundColor: Colors.white,
@@ -1083,7 +1384,7 @@ class _CashMoneyModalBodyState extends State<_CashMoneyModalBody> {
                           borderRadius: BorderRadius.circular(14),
                         ),
                       ),
-                      child: _saving
+                      child: (_saving || _uploadingReceipt)
                           ? const SizedBox(
                               width: 20,
                               height: 20,
@@ -1093,7 +1394,11 @@ class _CashMoneyModalBodyState extends State<_CashMoneyModalBody> {
                               ),
                             )
                           : Text(
-                              isDe ? 'Eintrag speichern' : 'Save entry',
+                              (!hasAmt && _receipts.isNotEmpty)
+                                  ? (isDe
+                                      ? 'Fertig (PDF hochgeladen)'
+                                      : 'Done (PDF uploaded)')
+                                  : (isDe ? 'Eintrag speichern' : 'Save entry'),
                               style: const TextStyle(
                                 fontWeight: FontWeight.w900,
                                 fontSize: 15,
