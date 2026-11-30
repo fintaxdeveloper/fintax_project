@@ -460,6 +460,27 @@ function extractAmount(text: string): { total: number; net?: number; vatRate?: n
     .replace(/(\d+)[.,][ \t]+(\d{2})\b/g, '$1,$2')
     .replace(/(\d+\.\d{3})[.,](\d{2})/g, '$1,$2');
 
+  // 0. Final-total labels first: a table header "Nettobetrag Umsatzsteuer Bruttobetrag" followed by the NET
+  //    value on the next line must never win over "Rechnungsendbetrag 28,56 €" further down.
+  const finalTotalPatterns = [
+    /(?:Rechnungsendbetrag|Gesamtrechnungsbetrag)\s*[:|EUR€?\s]{0,20}(\d{1,6}(?:\.\d{3})*,\s*\d{2})/i,
+    /\bBar\s*Total\b[^\d\n]{0,25}\n?[^\d\n]{0,10}(\d{1,6}(?:\.\d{3})*,\s*\d{2})/i,
+  ];
+  for (const re of finalTotalPatterns) {
+    const m = normalized.match(re);
+    if (m) {
+      const val = parseGermanNum(m[1].replace(/\s/g, ''));
+      if (val > 0 && val < 500000) return { total: val };
+    }
+  }
+  // Card terminal slip: "Betrag EUR 30.02" (decimal POINT on EC/girocard slips)
+  const isCardSlip = /girocard|kartenzahlung|kundenbeleg|autorisierung|ec-?chip|terminal-?id|maestro|mastercard|visa\b/i.test(normalized);
+  const cardTotal = isCardSlip ? normalized.match(/\b(?:Betrag|Umsatz)\s*(?:EUR|€)\s*(\d{1,5}\.\d{2})\b/i) : null;
+  if (cardTotal) {
+    const val = parseGermanNum(cardTotal[1].replace('.', ','));
+    if (val > 0 && val < 50000) return { total: val };
+  }
+
   // 1. Explicit Brutto / Endbetrag labels (strictly prioritized over Netto / MwSt / single-item Gesamtpreis!)
   // Includes OCR-spaced labels ("Gesamtbet rag", "S umme", "Brut to") and DB ticket gross tokens ("EUR***57,90", "t't57,90")
   const bruttoPatterns = [
@@ -513,6 +534,30 @@ function extractAmount(text: string): { total: number; net?: number; vatRate?: n
     }
   }
 
+  // 2b. Tax summary line(s): net + VAT (= gross) or net * 1.19 / 1.07 = gross printed side by side.
+  //     The amounts often stand in the MIDDLE of the line ("A= 19,0 418,74 79,56 498, 3"), which step 3 misses.
+  //     Only PRINTED numbers are used (never a computed gross) and the pair only wins over step 3's largest
+  //     amount when it is larger (a VAT pair of a single item line must not replace the receipt total).
+  let vatPair: { total: number; net: number; vatRate: number } | null = null;
+  for (let i = 0; i < rawLines.length; i++) {
+    if (!/(netto|mwst|must|\bust\b|steuer|%)/i.test(rawLines[i])) continue;
+    const near = [rawLines[i - 1] || '', rawLines[i], rawLines[i + 1] || ''].join(' ');
+    const nums = [...near.matchAll(/(\d{1,6}(?:\.\d{3})*,\d{2})(?!\d)/g)]
+      .map((m) => parseGermanNum(m[1]))
+      .filter((n) => n > 0.2 && n < 250000);
+    for (const net of nums) {
+      if (net < 1) continue;
+      for (const rate of [19, 7]) {
+        const printedGross = nums.find((g) => g > net && Math.abs(g - net * (1 + rate / 100)) <= 0.02);
+        const printedVat = nums.find((v) => v < net && v !== net && Math.abs(v - net * (rate / 100)) <= 0.02);
+        let gross = 0;
+        if (printedGross !== undefined) gross = printedGross;
+        else if (printedVat !== undefined) gross = Math.round((net + printedVat) * 100) / 100;
+        if (gross > 0 && (!vatPair || gross > vatPair.total)) vatPair = { total: gross, net, vatRate: rate };
+      }
+    }
+  }
+
   // 3. Collect all EUR amounts on tabular/WinRT multi-line pages (support 5+ digits without thousands separator e.g. 10000,00)
   const allMatches = [...normalized.matchAll(/(?:^|[\s|:*])(\d{1,6}(?:\.\d{3})*,\d{2})(?=\s*(?:EUR|€|Euro|A|B|ECR|\?|\||$))/gim)]
     .map((m) => parseGermanNum(m[1]))
@@ -549,11 +594,14 @@ function extractAmount(text: string): { total: number; net?: number; vatRate?: n
     const safeCandidates = nonVatLineAmounts.length > 0 ? nonVatLineAmounts : allMatches.filter((n) => !vatOnlyCounts.has(n));
     if (safeCandidates.length > 0) {
       const maxVal = Math.max(...safeCandidates);
+      if (vatPair && vatPair.total > maxVal) return vatPair;
       if (maxVal > 0 && amountExistsInText(maxVal, normalized)) {
         return { total: maxVal };
       }
     }
   }
+
+  if (vatPair) return vatPair;
 
   // 4. Car price printed without comma decimals e.g. "36000 Kaufpreis in Worten" or "in Bar 36000" or "33500 Euro"
   const integerPriceMatches = [
@@ -1469,7 +1517,13 @@ export const belegIndexService = {
       // Determine payment method — card/SEPA/bank ALWAYS overrides cash!
       let paidBy: BelegPaidBy = null;
       let paidCash = false;
-      if (/(girocard|ec-chip|ec-cash|kartenzahlung|kundenbeleg|mastercard|ec-karte)/i.test(lower)) {
+      // OCR often splits the words on card slips ("Kar tonzah lung", "K-U-N-D-E-N-B-E-L-E-G", "SEPA Lastechrift"):
+      // also test a letters-only copy of the page.
+      const lettersOnly = lower.replace(/[^a-zäöü]/g, '');
+      const cardSlip =
+        /(girocard|ec-chip|ec-cash|kartenzahlung|kundenbeleg|mastercard|ec-karte)/i.test(lower) ||
+        /(kartenzahlung|kundenbeleg|girocard|terminalid|kartezahlung|kartonzahlung|sepalast)/.test(lettersOnly);
+      if (cardSlip) {
         paidBy = 'karte';
       } else if (
         /(sepa[-\s]*lastschrift|lastschriftmandat|paypal|ebay\s*managed|per\s*.{0,2}berweisung|zahlung\s*per\s*.{0,2}berweisung|zahlungsvereinbarung|zahlungsbedingungen\s*:\s*ohne\s*abzug)/i.test(lower)
@@ -1751,7 +1805,16 @@ export const belegIndexService = {
                     amtResp.date = retryResp.date;
                   }
                 }
-                if (tot > 0 && tot < 500000) {
+                const textAmount = r.amount > 0 ? r.amount : 0;
+                const visionDisagrees =
+                  tot > 0 && textAmount > 0 && Math.abs(tot - textAmount) > 0.02 && !amountConfirmedByText(r.rawText || '', tot);
+                if (visionDisagrees) {
+                  // Keep the amount printed in the OCR text (e.g. 28,56 / 15,00) - vision misread it as 28564 / 15000.
+                  // Flag the double read; getClientIndex clears the flag again when the text confirms the kept amount.
+                  console.warn(`[BelegIndex] p.${firstPage}: vision amount ${tot} not in OCR text -> keeping text amount ${textAmount}`);
+                  r.doubleReadMismatch = true;
+                  r.cropImageBase64 = img;
+                } else if (tot > 0 && tot < 500000) {
                   r.amount = Math.round(tot * 100) / 100;
                   r.openAmount = r.amount;
                 }

@@ -206,7 +206,7 @@ function stepA(inp: RuleInput, txt: string): RuleDecision | null {
       if (m && m.taxKey !== '3200') { tax = m.taxKey as Tax; why = `short VIN ${w} mapped to ${m.taxKey}`; break; }
     }
   }
-  if (!tax && r && r.partner) {
+  if (!tax && r && r.partner && !/\b(miete|pacht|nebenkosten|strom|versicherung|gehalt|lohn)\b/i.test(inp.text || '')) {
     const pkList = skr03AccountRules.getClientPersonenkonten(clientId);
     const pLow = r.partner.toLowerCase();
     const pk = pkList.find((p) => p.name.toLowerCase().includes(pLow) || pLow.includes(p.name.toLowerCase()));

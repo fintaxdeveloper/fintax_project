@@ -669,7 +669,7 @@ export const exportService = {
     allDocs: DocumentRecord[],
     targetYear: number | string,
     targetMonth: number,
-    opts: { allowBlocked?: boolean; writeFiles?: boolean; ignoreLock?: boolean } = {}
+    opts: { allowBlocked?: boolean; writeFiles?: boolean; ignoreLock?: boolean; _openingMemo?: Map<string, number> } = {}
   ): {
     singleCsvContent: string;
     singleCsvFileName: string;
@@ -1185,6 +1185,37 @@ export const exportService = {
           }
 
           const bookedKasseKeys = new Set<string>();
+          // A Beleg (supplier invoice / receipt) that a bank line of this month already pays must never be booked a
+          // second time via Kasse or as an open Kreditor invoice. Match = same amount (or net*1.19 when OCR read the
+          // net total) AND (invoice/customer number in the bank text OR a distinctive partner name token).
+          const normTxtLoc = (t: string) =>
+            String(t || '')
+              .toLowerCase()
+              .replace(/ä/g, 'a')
+              .replace(/ö/g, 'o')
+              .replace(/ü/g, 'u')
+              .replace(/ß/g, 'ss');
+          const GENERIC_PARTNER_TOKENS = /^(gmbh|kassenbeleg|rechnung|deutschland|lieferant|service|automobile|autohaus|tankstelle|station|kg|ohg|co)$/;
+          const findBankLinePayingBeleg = (r: { id?: string; amount: number; invoiceNo?: string | null; partner?: string | null }) => {
+            const amt = Number(r.amount) || 0;
+            if (!(amt > 0)) return null;
+            const inv = normTxtLoc(r.invoiceNo || '').replace(/[^a-z0-9]/g, '');
+            const tokens = normTxtLoc(r.partner || '')
+              .split(/[^a-z0-9]+/)
+              .filter((t) => t.length >= 5 && !GENERIC_PARTNER_TOKENS.test(t));
+            for (const b of bankItems) {
+              if (String(b.sh).toUpperCase() !== 'H') continue;
+              const bAmt = Number(b.amount) || 0;
+              const amtHit = Math.abs(bAmt - amt) < 0.01 || Math.abs(bAmt - Math.round(amt * 119) / 100) <= 0.05;
+              if (!amtHit) continue;
+              if ((b.matchedBeleg as any)?.id && r.id && (b.matchedBeleg as any).id === r.id) return b;
+              const bTxt = normTxtLoc(`${b.buchungstext || ''} ${b.belegfeld1 || ''}`);
+              const bCompact = bTxt.replace(/[^a-z0-9]/g, '');
+              if (inv.length >= 5 && bCompact.includes(inv)) return b;
+              if (tokens.some((t) => bCompact.includes(t.slice(0, 5)))) return b;
+            }
+            return null;
+          };
 
           // Track 3: Strict direction-aware, exclusive (1 bank line -> 1 doc), multi-line payment matching & genuine Kassenbelege booking
           const clientRecords = belegIndexService.getClientIndex(doc.client_id, yearNum, monthNum, 0);
@@ -1308,6 +1339,15 @@ export const exportService = {
                 const bTxtLower = bTxtRaw.toLowerCase();
                 if (clientRulesService.isOwner(doc.client_id, bTxtLower)) {
                   return { ok: false, score: 0, by: 'Owner line' };
+                }
+                // A vehicle contract partner can also be landlord/supplier: rent, energy, insurance or salary payments
+                // are never a payment on a vehicle contract (unless the line names a VIN).
+                if (
+                  (r.type === 'QA24_PURCHASE' || r.type === 'QA24_SALE') &&
+                  /\b(miete|pacht|nebenkosten|strom|versicherung|gehalt|lohn)\b/i.test(bTxtLower) &&
+                  !extractVinFromText(bTxtRaw)
+                ) {
+                  return { ok: false, score: 0, by: 'non-vehicle payment' };
                 }
                 const bInv = extractBankInvLoc(b);
                 const bInvOcr = bInv ? normInvOcrLoc(bInv) : '';
@@ -1767,7 +1807,19 @@ export const exportService = {
             }
 
             // Generic Purchase Contract (Kreditor)
-            if (r.type === 'QA24_PURCHASE') {
+            // A CASH purchase (contract in the Kassebelege / marked bar, no bank payment, no transfer wording) is paid
+            // from the Kasse right away -> skip the open Kreditor here and let the cash branch below book 1000 an 3200.
+            // Before, every purchase became an open "3200 an Kreditor" and the Kasse never went down (ACS Trade 53.000).
+            const purchaseBankSum = r.type === 'QA24_PURCHASE' ? matchedBankSumByRecord.get(r.id) || 0 : 0;
+            const isCashPurchase =
+              r.type === 'QA24_PURCHASE' &&
+              purchaseBankSum < 0.5 &&
+              r.paidBy !== 'überweisung' &&
+              r.paidBy !== 'karte' &&
+              !/per\s*.{0,2}berweisung|zahlungsvereinbarung|wird\s+.{0,2}berwiesen/i.test(r.rawText || '') &&
+              !/inzahlungnahme|verrechnet|verrechnung|altfahrzeug/i.test(`${r.partner || ''} ${r.rawText || ''}`) &&
+              (isExplicitFullCash(r.rawText || '') || r.paidCash || r.paidBy === 'bar' || isRecordFromKasseDoc(r));
+            if (r.type === 'QA24_PURCHASE' && !isCashPurchase) {
               const tradeKey = `TRADE_IN:${r.id}`;
               // Trade-in purchase ("verrechnet"/Inzahlungnahme) for a sale to the SAME partner is booked
               // against that partner's Debitor in the sale branch -> never create a separate Kreditor.
@@ -1806,6 +1858,13 @@ export const exportService = {
             if (r.type === 'SUPPLIER_INVOICE') {
               const bankSum = matchedBankSumByRecord.get(r.id) || 0;
               if (bankSum < 0.50 && !r.paidCash && r.paidBy !== 'bar') {
+                const payingBank = findBankLinePayingBeleg(r);
+                if (payingBank) {
+                  console.log(
+                    `[Beleg Dedup] ${r.partner || ''} ${Number(r.amount).toFixed(2)} € already paid by bank line ${payingBank.belegdatum} "${(payingBank.buchungstext || '').slice(0, 40)}" -> no Kreditor invoice`
+                  );
+                  continue;
+                }
                 const kreditorPk = skr03AccountRules.resolveOrCreatePersonenkonto(doc.client_id, r.partner, 'kreditor');
                 const invKey = `UNPAID_INV:${r.id}`;
                 if (!bookedKasseKeys.has(invKey)) {
@@ -1998,6 +2057,13 @@ export const exportService = {
             ) {
               const dedupKey = `KASSE_RCPT:${r.id}`;
               if (bookedKasseKeys.has(dedupKey)) continue;
+              const payingBankK = findBankLinePayingBeleg(r);
+              if (payingBankK) {
+                console.log(
+                  `[Beleg Dedup] Kasse receipt ${r.partner || ''} ${Number(r.amount).toFixed(2)} € already paid by bank line ${payingBankK.belegdatum} -> not booked in Kasse`
+                );
+                continue;
+              }
               bookedKasseKeys.add(dedupKey);
 
               const isTaxi = /t.?x.?i|quittung.*fahr|freenow|taxi/i.test(`${r.partner} ${r.rawText}`);
@@ -2717,6 +2783,12 @@ export const exportService = {
           const matchedTokenCount = opTokens.filter((ot) => itTokens.some((itT) => similarTokenLoc(ot, itT))).length;
 
           if (!vinFullHit && !vinPrefixHit && !invHit && matchedTokenCount === 0) continue;
+          // Name-only match: a car seller who is also e.g. the landlord. Rent/energy/insurance/salary payments never
+          // clear an open vehicle item; other name-only partial payments need purchase/sale wording.
+          if (!vinFullHit && !vinPrefixHit && !invHit) {
+            if (/\b(miete|pacht|nebenkosten|strom|gas|versicherung|gehalt|lohn|beitrag)\b/i.test(itTxt)) continue;
+            if (Math.abs(itAmt - avail) > 1.0 && !/(kauf|anzahlung|teilzahlung|restzahlung|rest|teil\s*\d|fahrzeug|kfz|rate)/i.test(itTxt)) continue;
+          }
 
           let score = 0;
           if (vinFullHit) score += 10;
@@ -2740,8 +2812,18 @@ export const exportService = {
 
       // Rule 3: Match incoming/outgoing bank lines against prior-month open Debitor/Kreditor items FIRST
       // (before normal Track 4 ruleEngine.decideAccount runs). Revenue (8193) is NEVER booked a second time.
+      const isNonVehiclePaymentLine = (it: BookingItem) => {
+        const t = `${it.buchungstext || ''} ${it.belegfeld1 || ''}`;
+        return (
+          String(it.sh).toUpperCase() === 'H' &&
+          /\b(miete|pacht|nebenkosten|strom|versicherung|gehalt|lohn)\b/i.test(t) &&
+          !extractVinFromText(t)
+        );
+      };
       for (const item of allMonthlyItems) {
         if (item.konto !== '1200') continue;
+        // rent / energy / insurance / salary never settle a vehicle open item (re-decided in Rule 4)
+        if (isNonVehiclePaymentLine(item)) continue;
         const mb: any = item.matchedBeleg;
         const isMatchedToPriorBeleg = Boolean(
           mb &&
@@ -2792,7 +2874,16 @@ export const exportService = {
           continue;
         }
         if (skr03AccountRules.isPersonenkonto(item.gegenkonto)) {
-          continue;
+          // Safety net: an outgoing rent/energy/insurance/salary payment is never a settlement of a vehicle
+          // Debitor/Kreditor (partner may be car seller AND landlord). Re-decide it like any other bank line.
+          const pkTxt = `${item.buchungstext || ''} ${item.belegfeld1 || ''}`;
+          const isNonVehiclePayment =
+            String(item.sh).toUpperCase() === 'H' &&
+            /\b(miete|pacht|nebenkosten|strom|versicherung|gehalt|lohn)\b/i.test(pkTxt) &&
+            !extractVinFromText(pkTxt);
+          if (!isNonVehiclePayment) continue;
+          console.log(`[Personenkonto Guard] ${item.belegdatum} "${(item.buchungstext || '').slice(0, 40)}" was ${item.gegenkonto} -> re-decided (non-vehicle payment)`);
+          item.matchedBeleg = undefined;
         }
         const belegMatch =
           !item.matchedBeleg && item.konto === '1200' && indexedBelege.length > 0
@@ -3017,6 +3108,50 @@ export const exportService = {
           }
           kasseOpeningBalance = Math.round((kasseOpeningBalance + lockDelta) * 100) / 100;
           continue;
+        }
+
+        // DETERMINISTIC OPENING: recompute the prior month from the CURRENT documents + decisions (read-only, memoized
+        // per top-level export). Old EXTF CSVs on disk were written before later fixes/answers and made the Kasse
+        // opening depend on which export happened to run last (May started from the OLD April end).
+        {
+          const optsAny = opts as any;
+          const openingMemo: Map<string, number> = optsAny._openingMemo || (optsAny._openingMemo = new Map<string, number>());
+          const memoKey = `${doc.client_id || ''}|${yearNum}|${mPrev}`;
+          let freshDelta: number | null = openingMemo.has(memoKey) ? openingMemo.get(memoKey)! : null;
+          if (freshDelta === null) {
+            const prevDoc = allDocs.find((d) => {
+              if (d.client_id !== doc.client_id || d.is_duplicate) return false;
+              const pm = googleDriveService.resolveYearAndMonth(d.extracted_data?.invoice_date, d.original_filename);
+              return Number(pm.year) === yearNum && Number(pm.monthNum) === mPrev;
+            });
+            if (!prevDoc) {
+              freshDelta = null; // no document for that month -> keep the old CSV / raw fallback path
+            } else {
+              openingMemo.set(memoKey, 0); // recursion guard
+              try {
+                const prevRes = this.generateDocumentAndMonthlySKR03Csv(prevDoc, allDocs, yearNum, mPrev, {
+                  writeFiles: false,
+                  allowBlocked: true,
+                  _openingMemo: openingMemo,
+                } as any);
+                let sumPrev = 0;
+                for (const row of parseDatevExtfCsv(prevRes.buchungenCsvContent || '')) {
+                  if (row.konto === '1000') sumPrev += row.sh === 'S' ? row.amount : -row.amount;
+                  else if (row.gegenkonto === '1000') sumPrev += row.sh === 'S' ? -row.amount : row.amount;
+                }
+                freshDelta = Math.round(sumPrev * 100) / 100;
+              } catch (openErr) {
+                console.warn(`[Kasse Opening] fresh recompute ${yearNum}-${mPrev} failed, using stored CSV:`, openErr);
+                freshDelta = null;
+                openingMemo.delete(memoKey);
+              }
+            }
+            if (freshDelta !== null) openingMemo.set(memoKey, freshDelta);
+          }
+          if (freshDelta !== null) {
+            kasseOpeningBalance = Math.round((kasseOpeningBalance + freshDelta) * 100) / 100;
+            continue;
+          }
         }
 
         const monthFileRe = new RegExp(`^EXTF_Buchungen_\\d{8}_\\d{6}_${yearNum}_${mPrev}\\.csv$`);

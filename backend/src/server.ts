@@ -4140,7 +4140,7 @@ app.post('/api/review/lock-month', (req: AuthenticatedRequest, res) => {
 // 4h. Ask local Qwen AI for advice on remaining open doubts
 app.post('/api/review/ask-ai', async (req: AuthenticatedRequest, res) => {
   try {
-    const { scope } = req.body || {};
+    const { scope, lang } = req.body || {};
     if (!scope) return res.status(400).json({ error: 'scope ist erforderlich.' });
     const parts = scope.split('|');
     const clientId = parts[0] || 'user_client_1';
@@ -4150,12 +4150,16 @@ app.post('/api/review/ask-ai', async (req: AuthenticatedRequest, res) => {
     const ym = (parts[1] || '').split('-');
     const year = Number(ym[0]) || new Date().getFullYear();
     const month = Number(ym[1]) || 1;
+    const aiLang: 'en' | 'de' = lang === 'de' ? 'de' : 'en';
 
     const csvData = buildReviewReportForScope(clientId, year, month);
-    const count = await reviewService.generateAiAdvice(csvData.reviewReport);
+    const count = await reviewService.generateAiAdvice(csvData.reviewReport, aiLang);
     const updated = buildReviewReportForScope(clientId, year, month);
     return res.json({
-      message: `KI (Qwen) hat ${count} Position(en) analysiert.`,
+      message:
+        aiLang === 'de'
+          ? `KI (Qwen) hat ${count} Position(en) analysiert.`
+          : `AI (Qwen) analyzed ${count} item(s).`,
       report: updated.reviewReport,
     });
   } catch (err: any) {

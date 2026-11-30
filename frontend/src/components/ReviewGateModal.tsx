@@ -1,5 +1,12 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { downloadAuthenticatedFile } from '../utils/authFile';
+import {
+  translateBlockReasons,
+  translateCheck,
+  translateIssueQuestion,
+  translateIssueTitle,
+  translateOptionLabel,
+} from '../utils/reviewGateI18n';
 
 export interface ReviewOption {
   gegenkonto: string;
@@ -139,6 +146,7 @@ interface ReviewGateModalProps {
   report: ReviewReport | null;
   onRefresh: () => Promise<void>;
   isDe?: boolean;
+  onLanguageChange?: (lang: 'en' | 'de') => void;
   apiBase?: string;
   clientId?: string;
   documentId?: string;
@@ -149,11 +157,14 @@ export const ReviewGateModal: React.FC<ReviewGateModalProps> = ({
   onClose,
   report,
   onRefresh,
-  isDe = true,
+  isDe: propIsDe = false,
+  onLanguageChange,
   apiBase = 'http://localhost:5000/api',
   clientId = 'user_client_1',
   documentId,
 }) => {
+  const [isDe, setIsDe] = useState<boolean>(propIsDe);
+  const [cardLangMap, setCardLangMap] = useState<Record<string, 'en' | 'de'>>({});
   const [resolvingKey, setResolvingKey] = useState<string | null>(null);
   const [rememberVendorMap, setRememberVendorMap] = useState<Record<string, boolean>>({});
   const [dateInputMap, setDateInputMap] = useState<Record<string, string>>({});
@@ -164,6 +175,24 @@ export const ReviewGateModal: React.FC<ReviewGateModalProps> = ({
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [exportError, setExportError] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<'ALL' | 'DECISION' | 'MISSING_BELEG'>('ALL');
+
+  useEffect(() => {
+    setIsDe(propIsDe);
+    setCardLangMap({});
+  }, [propIsDe]);
+
+  const handleSwitchLanguage = (nextDe: boolean) => {
+    const nextLang: 'en' | 'de' = nextDe ? 'de' : 'en';
+    setIsDe(nextDe);
+    setCardLangMap({});
+    try {
+      localStorage.setItem('fintax_lang', nextLang);
+      localStorage.setItem('fintax_lang_user_selected', nextLang);
+    } catch {
+      // ignore storage errors
+    }
+    onLanguageChange?.(nextLang);
+  };
 
   if (!isOpen || !report) return null;
 
@@ -179,18 +208,16 @@ export const ReviewGateModal: React.FC<ReviewGateModalProps> = ({
         issue.lineKey.startsWith('UNUSED_BELEG:') || issue.title.startsWith('Ungebuchter Beleg');
       const selectedDir =
         directionInputMap[issue.lineKey] || (issue.booking.sh === 'S' ? 'SALE' : 'PURCHASE');
+      // Unbooked Beleg: the clicked account (4673, 4900, ...) wins; the direction dropdown only decides
+      // the default (3200 purchase / 8193 sale) when the option carries no account of its own.
       const targetAcc =
         customAcc ||
         (isUnusedBeleg && option.action !== 'EXCLUDE'
-          ? option.gegenkonto === '8193' || option.gegenkonto === '3200'
-            ? option.gegenkonto
-            : selectedDir === 'SALE'
-            ? '8193'
-            : '3200'
+          ? option.gegenkonto || (selectedDir === 'SALE' ? '8193' : '3200')
           : option.gegenkonto);
       const targetSh =
         isUnusedBeleg && option.action !== 'EXCLUDE'
-          ? targetAcc === '8193'
+          ? ['8193', '8400', '8125'].includes(String(targetAcc))
             ? 'S'
             : 'H'
           : undefined;
@@ -250,14 +277,20 @@ export const ReviewGateModal: React.FC<ReviewGateModalProps> = ({
 
       if (!res.ok) {
         const err = await res.json();
-        throw new Error(err.error || 'Fehler beim Speichern');
+        throw new Error(err.error || (isDe ? 'Fehler beim Speichern' : 'Failed to save decision'));
       }
 
       const data = await res.json();
-      setStatusMessage(data.message || (isDe ? 'Entscheidung gespeichert.' : 'Decision saved.'));
+      setStatusMessage(
+        isDe
+          ? data.message || 'Entscheidung gespeichert.'
+          : data.message && !/gespeichert/i.test(data.message)
+          ? data.message
+          : 'Decision saved.'
+      );
       await onRefresh();
     } catch (err: any) {
-      alert(`Fehler: ${err.message}`);
+      alert(`${isDe ? 'Fehler' : 'Error'}: ${err.message}`);
     } finally {
       setResolvingKey(null);
     }
@@ -272,7 +305,7 @@ export const ReviewGateModal: React.FC<ReviewGateModalProps> = ({
       });
       await onRefresh();
     } catch (e: any) {
-      alert(`Fehler: ${e.message}`);
+      alert(`${isDe ? 'Fehler' : 'Error'}: ${e.message}`);
     }
   };
 
@@ -282,13 +315,19 @@ export const ReviewGateModal: React.FC<ReviewGateModalProps> = ({
       const res = await fetch(`${apiBase}/review/ask-ai`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ scope: report.scope }),
+        body: JSON.stringify({ scope: report.scope, lang: isDe ? 'de' : 'en' }),
       });
       const data = await res.json();
-      setStatusMessage(data.message || 'KI-Analyse abgeschlossen.');
+      setStatusMessage(
+        isDe
+          ? data.message || 'KI-Analyse abgeschlossen.'
+          : data.message && !/hat .* analysiert|abgeschlossen/i.test(data.message)
+          ? data.message
+          : 'Qwen AI analysis completed.'
+      );
       await onRefresh();
     } catch (e: any) {
-      alert(`KI-Fehler: ${e.message}`);
+      alert(`${isDe ? 'KI-Fehler' : 'AI Error'}: ${e.message}`);
     } finally {
       setIsAskingAi(false);
     }
@@ -310,11 +349,11 @@ export const ReviewGateModal: React.FC<ReviewGateModalProps> = ({
         method: 'POST',
         body: formData,
       });
-      if (!res.ok) throw new Error('Upload fehlgeschlagen');
+      if (!res.ok) throw new Error(isDe ? 'Upload fehlgeschlagen' : 'Upload failed');
       setStatusMessage(isDe ? `Beleg "${file.name}" empfangen und analysiert!` : `Document "${file.name}" uploaded and parsed!`);
       await onRefresh();
     } catch (err: any) {
-      alert(`Upload-Fehler: ${err.message}`);
+      alert(`${isDe ? 'Upload-Fehler' : 'Upload Error'}: ${err.message}`);
     } finally {
       setUploadingForIssue(null);
     }
@@ -461,29 +500,82 @@ export const ReviewGateModal: React.FC<ReviewGateModalProps> = ({
               )}
             </div>
             <div style={{ fontSize: '0.85rem', color: '#94a3b8' }}>
-              Monat {String(report.month).padStart(2, '0')}/{report.year} • {report.total_bookings} Buchungen ({report.auto_booked} automatisch verifiziert)
+              {isDe
+                ? `Monat ${String(report.month).padStart(2, '0')}/${report.year} • ${report.total_bookings} Buchungen (${report.auto_booked} automatisch verifiziert)`
+                : `Month ${String(report.month).padStart(2, '0')}/${report.year} • ${report.total_bookings} bookings (${report.auto_booked} auto-verified)`}
             </div>
           </div>
 
-          <button
-            onClick={onClose}
-            style={{
-              background: 'rgba(255,255,255,0.06)',
-              border: 'none',
-              color: '#94a3b8',
-              borderRadius: 10,
-              width: 36,
-              height: 36,
-              fontSize: '1.2rem',
-              cursor: 'pointer',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              transition: 'all 0.15s ease',
-            }}
-          >
-            ✕
-          </button>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+            {/* EN / DE Language Switcher in Modal Header */}
+            <div
+              title={isDe ? 'Sprache der Fragen wechseln (Englisch / Deutsch)' : 'Switch question language (English / German)'}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                background: 'rgba(15, 23, 42, 0.85)',
+                border: '1px solid rgba(56, 189, 248, 0.35)',
+                borderRadius: 999,
+                padding: 3,
+                gap: 2,
+              }}
+            >
+              <button
+                type="button"
+                onClick={() => handleSwitchLanguage(false)}
+                style={{
+                  background: !isDe ? 'linear-gradient(135deg, #0284c7, #2563eb)' : 'transparent',
+                  color: !isDe ? '#ffffff' : '#94a3b8',
+                  border: 'none',
+                  borderRadius: 999,
+                  padding: '5px 11px',
+                  fontSize: '0.76rem',
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                  transition: 'all 0.15s ease',
+                }}
+              >
+                🇬🇧 English
+              </button>
+              <button
+                type="button"
+                onClick={() => handleSwitchLanguage(true)}
+                style={{
+                  background: isDe ? 'linear-gradient(135deg, #0284c7, #2563eb)' : 'transparent',
+                  color: isDe ? '#ffffff' : '#94a3b8',
+                  border: 'none',
+                  borderRadius: 999,
+                  padding: '5px 11px',
+                  fontSize: '0.76rem',
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                  transition: 'all 0.15s ease',
+                }}
+              >
+                🇩🇪 Deutsch
+              </button>
+            </div>
+
+            <button
+              onClick={onClose}
+              style={{
+                background: 'rgba(255,255,255,0.06)',
+                border: 'none',
+                color: '#94a3b8',
+                borderRadius: 10,
+                width: 36,
+                height: 36,
+                fontSize: '1.2rem',
+                cursor: 'pointer',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                transition: 'all 0.15s ease',
+              }}
+            >
+              ✕
+            </button>
+          </div>
         </div>
 
         {/* Scrollable Content Body */}
@@ -555,9 +647,9 @@ export const ReviewGateModal: React.FC<ReviewGateModalProps> = ({
                   <span>
                     <strong>{isDe ? 'Fragen:' : 'Questions:'}</strong> {report.accuracy.questions_asked}{' '}
                     <span style={{ color: '#94a3b8' }}>
-                      (Beleg fehlt: {report.accuracy.questions_by_type.beleg_fehlt} • Entscheidung:{' '}
-                      {report.accuracy.questions_by_type.entscheidung} • Unleserlich:{' '}
-                      {report.accuracy.questions_by_type.unreadable})
+                      {isDe
+                        ? `(Beleg fehlt: ${report.accuracy.questions_by_type.beleg_fehlt} • Entscheidung: ${report.accuracy.questions_by_type.entscheidung} • Unleserlich: ${report.accuracy.questions_by_type.unreadable})`
+                        : `(Missing receipt: ${report.accuracy.questions_by_type.beleg_fehlt} • Decisions: ${report.accuracy.questions_by_type.entscheidung} • Unreadable: ${report.accuracy.questions_by_type.unreadable})`}
                     </span>
                   </span>
                   <span>
@@ -639,6 +731,7 @@ export const ReviewGateModal: React.FC<ReviewGateModalProps> = ({
               {report.checks.map((check) => {
                 const isPass = check.status === 'PASS';
                 const isWarn = check.status === 'WARN';
+                const trChk = translateCheck(check, isDe);
                 return (
                   <div
                     key={check.id}
@@ -654,14 +747,14 @@ export const ReviewGateModal: React.FC<ReviewGateModalProps> = ({
                     }}
                   >
                     <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 4 }}>
-                      <span style={{ fontSize: '0.82rem', color: '#cbd5e1', fontWeight: 600 }}>{check.label}</span>
+                      <span style={{ fontSize: '0.82rem', color: '#cbd5e1', fontWeight: 600 }}>{trChk.label}</span>
                       <span style={{ fontSize: '0.95rem' }}>{isPass ? '✅' : isWarn ? '⚠️' : '❌'}</span>
                     </div>
                     <div style={{ fontSize: '0.95rem', fontWeight: 700, color: isPass ? '#34d399' : isWarn ? '#fbbf24' : '#f87171' }}>
-                      {check.value}
+                      {trChk.value}
                     </div>
                     <div style={{ fontSize: '0.75rem', color: '#64748b', marginTop: 2 }}>
-                      {check.hint || `Soll: ${check.expected}`}
+                      {trChk.footerText}
                     </div>
                   </div>
                 );
@@ -671,7 +764,7 @@ export const ReviewGateModal: React.FC<ReviewGateModalProps> = ({
 
           {/* Open Doubts Section */}
           <div>
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 12 }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 12, flexWrap: 'wrap', gap: 10 }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                 <span style={{ fontSize: '1rem', fontWeight: 800, color: '#f8fafc' }}>
                   {isDe ? 'Zu prüfende Positionen' : 'Items Requiring Review'}
@@ -690,28 +783,81 @@ export const ReviewGateModal: React.FC<ReviewGateModalProps> = ({
                 </span>
               </div>
 
-              {openIssues.length > 0 && (
-                <button
-                  onClick={handleAskAiAll}
-                  disabled={isAskingAi}
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                {/* Question Language Toggle right above questions */}
+                <div
                   style={{
-                    background: 'linear-gradient(135deg, rgba(14, 165, 233, 0.2), rgba(99, 102, 241, 0.25))',
-                    border: '1px solid rgba(56, 189, 248, 0.4)',
-                    color: '#38bdf8',
-                    padding: '6px 14px',
-                    borderRadius: 8,
-                    fontSize: '0.82rem',
-                    fontWeight: 700,
-                    cursor: isAskingAi ? 'not-allowed' : 'pointer',
-                    display: 'flex',
+                    display: 'inline-flex',
                     alignItems: 'center',
-                    gap: 6,
+                    gap: 4,
+                    background: 'rgba(255,255,255,0.05)',
+                    border: '1px solid rgba(255,255,255,0.14)',
+                    borderRadius: 8,
+                    padding: '3px 6px',
+                    fontSize: '0.76rem',
+                    color: '#cbd5e1',
                   }}
                 >
-                  <span>✨</span>
-                  <span>{isAskingAi ? (isDe ? 'Qwen analysiert...' : 'Analyzing with Qwen...') : (isDe ? 'Qwen KI um Rat fragen' : 'Ask Qwen AI Advice')}</span>
-                </button>
-              )}
+                  <span style={{ color: '#94a3b8', fontWeight: 600, marginRight: 2 }}>
+                    🌐 {isDe ? 'Frage:' : 'Question:'}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => handleSwitchLanguage(false)}
+                    style={{
+                      background: !isDe ? 'rgba(56, 189, 248, 0.25)' : 'transparent',
+                      border: !isDe ? '1px solid rgba(56, 189, 248, 0.6)' : '1px solid transparent',
+                      color: !isDe ? '#e0f2fe' : '#94a3b8',
+                      borderRadius: 6,
+                      padding: '2px 8px',
+                      fontSize: '0.75rem',
+                      fontWeight: 700,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    EN
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleSwitchLanguage(true)}
+                    style={{
+                      background: isDe ? 'rgba(56, 189, 248, 0.25)' : 'transparent',
+                      border: isDe ? '1px solid rgba(56, 189, 248, 0.6)' : '1px solid transparent',
+                      color: isDe ? '#e0f2fe' : '#94a3b8',
+                      borderRadius: 6,
+                      padding: '2px 8px',
+                      fontSize: '0.75rem',
+                      fontWeight: 700,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    DE
+                  </button>
+                </div>
+
+                {openIssues.length > 0 && (
+                  <button
+                    onClick={handleAskAiAll}
+                    disabled={isAskingAi}
+                    style={{
+                      background: 'linear-gradient(135deg, rgba(14, 165, 233, 0.2), rgba(99, 102, 241, 0.25))',
+                      border: '1px solid rgba(56, 189, 248, 0.4)',
+                      color: '#38bdf8',
+                      padding: '6px 14px',
+                      borderRadius: 8,
+                      fontSize: '0.82rem',
+                      fontWeight: 700,
+                      cursor: isAskingAi ? 'not-allowed' : 'pointer',
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: 6,
+                    }}
+                  >
+                    <span>✨</span>
+                    <span>{isAskingAi ? (isDe ? 'Qwen analysiert...' : 'Analyzing with Qwen...') : (isDe ? 'Qwen KI um Rat fragen' : 'Ask Qwen AI Advice')}</span>
+                  </button>
+                )}
+              </div>
             </div>
 
             {openIssues.length > 0 && (
@@ -761,7 +907,8 @@ export const ReviewGateModal: React.FC<ReviewGateModalProps> = ({
                     {isDe ? 'DATEV-Export gesperrt' : 'DATEV Export Blocked'}
                   </div>
                   <div style={{ fontSize: '0.85rem', color: '#94a3b8', marginTop: 4 }}>
-                    {report.block_reasons[0] || (isDe ? 'Bitte Kontroll-Prüfungen oben beachten.' : 'Please resolve the integrity checks above.')}
+                    {translateBlockReasons(report.block_reasons, isDe)[0] ||
+                      (isDe ? 'Bitte Kontroll-Prüfungen oben beachten.' : 'Please resolve the integrity checks above.')}
                   </div>
                 </div>
               ) : (
@@ -794,6 +941,7 @@ export const ReviewGateModal: React.FC<ReviewGateModalProps> = ({
                   const b = issue.booking;
                   const isBusy = resolvingKey === issue.lineKey;
                   const isUploading = uploadingForIssue === issue.lineKey;
+                  const qIsDe = cardLangMap[issue.id] ? cardLangMap[issue.id] === 'de' : isDe;
 
                   return (
                     <div
@@ -812,7 +960,7 @@ export const ReviewGateModal: React.FC<ReviewGateModalProps> = ({
                       {/* Top Row: Type Badge + Booking Summary */}
                       <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 12 }}>
                         <div>
-                          <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 4 }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 4, flexWrap: 'wrap' }}>
                             <span
                               style={{
                                 background: issue.severity === 'CRITICAL' ? 'rgba(239,68,68,0.2)' : 'rgba(245,158,11,0.2)',
@@ -823,14 +971,42 @@ export const ReviewGateModal: React.FC<ReviewGateModalProps> = ({
                                 fontWeight: 700,
                               }}
                             >
-                              {issue.severity === 'CRITICAL' ? '🔴 KRITISCH' : '⚠️ PRÜFUNG'}
+                              {issue.severity === 'CRITICAL'
+                                ? qIsDe
+                                  ? '🔴 KRITISCH'
+                                  : '🔴 CRITICAL'
+                                : qIsDe
+                                ? '⚠️ PRÜFUNG'
+                                : '⚠️ REVIEW'}
                             </span>
                             <span style={{ fontWeight: 700, fontSize: '0.98rem', color: '#ffffff' }}>
-                              {issue.title}
+                              {translateIssueTitle(issue, qIsDe)}
                             </span>
+                            <button
+                              type="button"
+                              title={qIsDe ? 'Switch this question to English' : 'Diese Frage auf Deutsch anzeigen'}
+                              onClick={() =>
+                                setCardLangMap({
+                                  ...cardLangMap,
+                                  [issue.id]: qIsDe ? 'en' : 'de',
+                                })
+                              }
+                              style={{
+                                background: 'rgba(56, 189, 248, 0.12)',
+                                border: '1px solid rgba(56, 189, 248, 0.35)',
+                                color: '#7dd3fc',
+                                borderRadius: 999,
+                                padding: '1px 8px',
+                                fontSize: '0.7rem',
+                                fontWeight: 700,
+                                cursor: 'pointer',
+                              }}
+                            >
+                              🌐 {qIsDe ? 'EN' : 'DE'}
+                            </button>
                           </div>
                           <div style={{ fontSize: '0.88rem', color: '#cbd5e1' }}>
-                            {issue.question}
+                            {translateIssueQuestion(issue, qIsDe)}
                           </div>
                         </div>
 
@@ -846,7 +1022,7 @@ export const ReviewGateModal: React.FC<ReviewGateModalProps> = ({
                             {b.sh === 'S' && b.konto === '1200' ? '+' : '−'}{b.amount.toFixed(2)} €
                           </div>
                           <div style={{ fontSize: '0.78rem', color: '#94a3b8' }}>
-                            {b.date} • {b.konto === '1200' ? 'Bank 1200' : 'Kasse 1000'}
+                            {b.date} • {b.konto === '1200' ? 'Bank 1200' : qIsDe ? 'Kasse 1000' : 'Cash 1000'}
                           </div>
                         </div>
                       </div>
@@ -870,7 +1046,7 @@ export const ReviewGateModal: React.FC<ReviewGateModalProps> = ({
                         </span>
                         {b.belegfeld1 && (
                           <span style={{ color: '#38bdf8', fontSize: '0.75rem', background: 'rgba(56,189,248,0.1)', padding: '2px 6px', borderRadius: 4 }}>
-                            Beleg: {b.belegfeld1}
+                            {qIsDe ? 'Beleg' : 'Ref'}: {b.belegfeld1}
                           </span>
                         )}
                       </div>
@@ -888,7 +1064,7 @@ export const ReviewGateModal: React.FC<ReviewGateModalProps> = ({
                           }}
                         >
                           <div style={{ fontWeight: 700, color: '#a5b4fc', marginBottom: 6 }}>
-                            🚗 {issue.relatedBookings.length} {isDe ? 'zusammengefasste Teilzahlungen (1 Fahrzeug → 1 Entscheidung)' : 'grouped partial payments (1 car → 1 decision)'}
+                            🚗 {issue.relatedBookings.length} {qIsDe ? 'zusammengefasste Teilzahlungen (1 Fahrzeug → 1 Entscheidung)' : 'grouped partial payments (1 car → 1 decision)'}
                           </div>
                           <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
                             {issue.relatedBookings.map((rb, idx) => (
@@ -915,13 +1091,13 @@ export const ReviewGateModal: React.FC<ReviewGateModalProps> = ({
                           }}
                         >
                           <div style={{ fontWeight: 700, color: '#6ee7b7', marginBottom: 4 }}>
-                            📎 {isDe ? 'Gefundener Beleg' : 'Matched Receipt'}: {issue.matchedBeleg.source_file} ({isDe ? 'S.' : 'p.'} {issue.matchedBeleg.pages.join(', ')})
+                            📎 {qIsDe ? 'Gefundener Beleg' : 'Matched Receipt'}: {issue.matchedBeleg.source_file} ({qIsDe ? 'S.' : 'p.'} {issue.matchedBeleg.pages.join(', ')})
                           </div>
                           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, fontSize: '0.78rem', color: '#94a3b8' }}>
                             <span><strong style={{ color: '#e2e8f0' }}>Partner:</strong> {issue.matchedBeleg.partner}</span>
-                            {issue.matchedBeleg.invoiceNo && <span><strong style={{ color: '#e2e8f0' }}>Rg-Nr:</strong> {issue.matchedBeleg.invoiceNo}</span>}
+                            {issue.matchedBeleg.invoiceNo && <span><strong style={{ color: '#e2e8f0' }}>{qIsDe ? 'Rg-Nr:' : 'Inv-No:'}</strong> {issue.matchedBeleg.invoiceNo}</span>}
                             {issue.matchedBeleg.vin && <span><strong style={{ color: '#e2e8f0' }}>VIN:</strong> {issue.matchedBeleg.vin}</span>}
-                            {issue.matchedBeleg.taxClause && <span><strong style={{ color: '#fbbf24' }}>Steuer:</strong> {issue.matchedBeleg.taxClause}</span>}
+                            {issue.matchedBeleg.taxClause && <span><strong style={{ color: '#fbbf24' }}>{qIsDe ? 'Steuer:' : 'Tax:'}</strong> {issue.matchedBeleg.taxClause}</span>}
                           </div>
                           {issue.matchedBeleg.snippet && (
                             <div style={{ marginTop: 4, fontSize: '0.75rem', color: '#94a3b8', fontStyle: 'italic' }}>
@@ -931,7 +1107,7 @@ export const ReviewGateModal: React.FC<ReviewGateModalProps> = ({
                           {(issue.cropImageBase64 || (issue.matchedBeleg as any).cropImageBase64) && (
                             <div style={{ marginTop: 8 }}>
                               <div style={{ fontSize: '0.72rem', fontWeight: 700, color: '#fbbf24', marginBottom: 4 }}>
-                                🖼️ {isDe ? 'Beleg-Ausschnitt zur Prüfung:' : 'Document Region Preview:'}
+                                🖼️ {qIsDe ? 'Beleg-Ausschnitt zur Prüfung:' : 'Document Region Preview:'}
                               </div>
                               <img
                                 src={
@@ -966,7 +1142,7 @@ export const ReviewGateModal: React.FC<ReviewGateModalProps> = ({
                           }}
                         >
                           <div style={{ fontSize: '0.72rem', fontWeight: 700, color: '#fbbf24', marginBottom: 4 }}>
-                            🖼️ {isDe ? 'Beleg-Ausschnitt zur Prüfung:' : 'Document Region Preview:'}
+                            🖼️ {qIsDe ? 'Beleg-Ausschnitt zur Prüfung:' : 'Document Region Preview:'}
                           </div>
                           <img
                             src={
@@ -1004,11 +1180,19 @@ export const ReviewGateModal: React.FC<ReviewGateModalProps> = ({
                           <span style={{ fontSize: '1.2rem' }}>🤖</span>
                           <div style={{ flex: 1 }}>
                             <strong style={{ color: '#38bdf8' }}>
-                              Qwen KI-Vorschlag: Konto {issue.ai.suggested_gegenkonto || 'Prüfen'}
-                              {issue.ai.confidence !== undefined && ` (${(issue.ai.confidence * 100).toFixed(0)}% Sicherheit)`}
+                              {qIsDe
+                                ? `Qwen KI-Vorschlag: Konto ${issue.ai.suggested_gegenkonto || 'Prüfen'}`
+                                : `Qwen AI Suggestion: Account ${issue.ai.suggested_gegenkonto || 'Review'}`}
+                              {issue.ai.confidence !== undefined &&
+                                (qIsDe
+                                  ? ` (${(issue.ai.confidence * 100).toFixed(0)}% Sicherheit)`
+                                  : ` (${(issue.ai.confidence * 100).toFixed(0)}% confidence)`)}
                             </strong>
                             <div style={{ color: '#cbd5e1', fontSize: '0.8rem', marginTop: 2 }}>
-                              {issue.ai.reason || 'Basierend auf deutschem SKR03 Standard & Mandanten-Regeln.'}
+                              {issue.ai.reason ||
+                                (qIsDe
+                                  ? 'Basierend auf deutschem SKR03 Standard & Mandanten-Regeln.'
+                                  : 'Based on German SKR03 standard & client rules.')}
                             </div>
                           </div>
                         </div>
@@ -1052,13 +1236,13 @@ export const ReviewGateModal: React.FC<ReviewGateModalProps> = ({
                             {showAmount && (
                               <>
                                 <label style={{ fontSize: '0.82rem', fontWeight: 700, color: '#fbbf24' }}>
-                                  💶 {isDe ? 'Betrag (EUR):' : 'Amount (EUR):'}
+                                  💶 {qIsDe ? 'Betrag (EUR):' : 'Amount (EUR):'}
                                 </label>
                                 <input
                                   type="number"
                                   step="0.01"
                                   min="0.01"
-                                  placeholder="z.B. 12600.00"
+                                  placeholder={qIsDe ? 'z.B. 12600.00' : 'e.g. 12600.00'}
                                   value={
                                     amountInputMap[issue.lineKey] !== undefined
                                       ? amountInputMap[issue.lineKey]
@@ -1084,7 +1268,7 @@ export const ReviewGateModal: React.FC<ReviewGateModalProps> = ({
                             {showDirection && (
                               <>
                                 <label style={{ fontSize: '0.82rem', fontWeight: 700, color: '#fbbf24' }}>
-                                  ⇄ {isDe ? 'Richtung:' : 'Direction:'}
+                                  ⇄ {qIsDe ? 'Richtung:' : 'Direction:'}
                                 </label>
                                 <select
                                   value={
@@ -1107,10 +1291,10 @@ export const ReviewGateModal: React.FC<ReviewGateModalProps> = ({
                                   }}
                                 >
                                   <option value="PURCHASE">
-                                    {isDe ? 'Ankauf (3200 an 1000)' : 'Purchase (3200 to 1000)'}
+                                    {qIsDe ? 'Ankauf (3200 an 1000)' : 'Purchase (3200 to 1000)'}
                                   </option>
                                   <option value="SALE">
-                                    {isDe ? 'Verkauf (1000 an 8193)' : 'Sale (1000 to 8193)'}
+                                    {qIsDe ? 'Verkauf (1000 an 8193)' : 'Sale (1000 to 8193)'}
                                   </option>
                                 </select>
                               </>
@@ -1118,7 +1302,7 @@ export const ReviewGateModal: React.FC<ReviewGateModalProps> = ({
                             {showDate && (
                               <>
                                 <label style={{ fontSize: '0.82rem', fontWeight: 700, color: '#fbbf24' }}>
-                                  📅 {isDe ? 'Vertrags-/Zahlungsdatum:' : 'Contract/Payment Date:'}
+                                  📅 {qIsDe ? 'Vertrags-/Zahlungsdatum:' : 'Contract/Payment Date:'}
                                 </label>
                                 <input
                                   type="date"
@@ -1136,7 +1320,7 @@ export const ReviewGateModal: React.FC<ReviewGateModalProps> = ({
                                   }}
                                 />
                                 <span style={{ fontSize: '0.75rem', color: '#94a3b8' }}>
-                                  {isDe ? 'Wird für die bestätigte Buchung verwendet' : 'Used for the confirmed booking'}
+                                  {qIsDe ? 'Wird für die bestätigte Buchung verwendet' : 'Used for the confirmed booking'}
                                 </span>
                               </>
                             )}
@@ -1147,7 +1331,7 @@ export const ReviewGateModal: React.FC<ReviewGateModalProps> = ({
                       {/* Action Choice Buttons */}
                       <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
                         <div style={{ fontSize: '0.8rem', fontWeight: 600, color: '#94a3b8' }}>
-                          {isDe ? 'Bitte wählen Sie die korrekte steuerliche Behandlung:' : 'Choose correct tax treatment:'}
+                          {qIsDe ? 'Bitte wählen Sie die korrekte steuerliche Behandlung:' : 'Choose correct tax treatment:'}
                         </div>
                         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
                           {issue.options.map((opt, idx) => (
@@ -1179,18 +1363,7 @@ export const ReviewGateModal: React.FC<ReviewGateModalProps> = ({
                               }}
                             >
                               {opt.recommended && <span>⭐</span>}
-                              <span>
-                                {(() => {
-                                  const rawAmt = amountInputMap[issue.lineKey];
-                                  if (rawAmt !== undefined && rawAmt.trim() !== '' && opt.label.includes('€)')) {
-                                    const num = Number(rawAmt.trim().replace(',', '.'));
-                                    if (Number.isFinite(num) && num > 0) {
-                                      return opt.label.replace(/\([\d.,]+\s*€\)/, `(${num.toFixed(2)} €)`);
-                                    }
-                                  }
-                                  return opt.label;
-                                })()}
-                              </span>
+                              <span>{translateOptionLabel(opt, qIsDe, amountInputMap[issue.lineKey])}</span>
                             </button>
                           ))}
                         </div>
@@ -1206,8 +1379,8 @@ export const ReviewGateModal: React.FC<ReviewGateModalProps> = ({
                           />
                           <span>
                             {issue.type === 'VIN_NOT_FOUND'
-                              ? (isDe ? 'In VIN-Register / Fahrzeughistorie speichern' : 'Save to VIN register / vehicle history')
-                              : (isDe ? 'Diesen Empfänger für zukünftige Monate speichern' : 'Remember vendor for future months')}
+                              ? (qIsDe ? 'In VIN-Register / Fahrzeughistorie speichern' : 'Save to VIN register / vehicle history')
+                              : (qIsDe ? 'Diesen Empfänger für zukünftige Monate speichern' : 'Remember vendor for future months')}
                           </span>
                         </label>
 
@@ -1226,7 +1399,15 @@ export const ReviewGateModal: React.FC<ReviewGateModalProps> = ({
                             cursor: isUploading ? 'not-allowed' : 'pointer',
                           }}
                         >
-                          <span>{isUploading ? '⏳ Upload...' : '📎 Fehlenden Beleg nachreichen'}</span>
+                          <span>
+                            {isUploading
+                              ? qIsDe
+                                ? '⏳ Hochladen...'
+                                : '⏳ Uploading...'
+                              : qIsDe
+                              ? '📎 Fehlenden Beleg nachreichen'
+                              : '📎 Upload Missing Receipt'}
+                          </span>
                           <input
                             type="file"
                             accept=".pdf,image/*"
@@ -1268,7 +1449,14 @@ export const ReviewGateModal: React.FC<ReviewGateModalProps> = ({
                       <span style={{ color: '#34d399' }}>✓</span>
                       <span style={{ color: '#cbd5e1', fontWeight: 600 }}>{issue.booking.date} • {issue.booking.text.slice(0, 40)}</span>
                       <span style={{ color: '#38bdf8', fontSize: '0.78rem' }}>
-                        → {issue.resolution?.action === 'EXCLUDE' ? 'Ausgeschlossen' : `Gegenkonto ${issue.resolution?.gegenkonto || issue.booking.gegenkonto}`}
+                        →{' '}
+                        {issue.resolution?.action === 'EXCLUDE'
+                          ? isDe
+                            ? 'Ausgeschlossen'
+                            : 'Excluded'
+                          : isDe
+                          ? `Gegenkonto ${issue.resolution?.gegenkonto || issue.booking.gegenkonto}`
+                          : `Account ${issue.resolution?.gegenkonto || issue.booking.gegenkonto}`}
                       </span>
                     </div>
 
@@ -1308,7 +1496,7 @@ export const ReviewGateModal: React.FC<ReviewGateModalProps> = ({
             {report.blocked ? (
               <span style={{ color: '#f87171', fontWeight: 700, display: 'flex', alignItems: 'center', gap: 6 }}>
                 <span>🔒</span>
-                <span>{report.block_reasons.join(' • ') || (isDe ? 'DATEV Export gesperrt' : 'DATEV export blocked')}</span>
+                <span>{translateBlockReasons(report.block_reasons, isDe).join(' • ') || (isDe ? 'DATEV Export gesperrt' : 'DATEV export blocked')}</span>
               </span>
             ) : (
               <span style={{ color: '#34d399', fontWeight: 700, display: 'flex', alignItems: 'center', gap: 6 }}>

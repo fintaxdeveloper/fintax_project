@@ -46,7 +46,11 @@ export function runAntiHardcodeCheck(): AntiHardcodeResult {
         const amtStr = cols[0];
         if (amtStr) {
           const num = parseFloat(amtStr.replace(/\./g, '').replace(',', '.'));
-          if (num > 10 && !CODE_INFRA_NUMBERS.has(num)) {
+          // Amounts with cents are always distinctive. Whole euros are only distinctive from 1.000 € upward and when
+          // not a round thousand (15, 80, 115, 9000, 30000 collide with page coords, timeouts, account numbers).
+          const hasCents = Math.abs(num * 100 - Math.round(num) * 100) > 0.5;
+          const distinctive = hasCents ? num > 10 : num >= 1000 && num % 1000 !== 0;
+          if (distinctive && !CODE_INFRA_NUMBERS.has(num)) {
             refAmounts.add(Math.round(num * 100) / 100);
           }
         }
