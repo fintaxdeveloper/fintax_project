@@ -101,6 +101,9 @@ export function translateOptionLabel(opt: ReviewOption, isDe: boolean, editedAmo
   if ((m = raw.match(/^Ja, Beleg vorhanden → (.+) bestätigen$/))) {
     return `Yes, receipt available → Confirm ${m[1]}`;
   }
+  if ((m = raw.match(/^Wie Ursprungsbuchung: (\d+) übernehmen$/))) {
+    return `Same as original booking: use ${m[1]}`;
+  }
   if ((m = raw.match(/^Datum \/ Buchung bestätigen \((.+)\)$/))) {
     return `Confirm date / booking (${m[1]})`;
   }

@@ -1215,6 +1215,11 @@ Return ONLY JSON: { "results": [ { "id": 0, "gegenkonto": "....", "confidence": 
             question: 'Incoming refund — which ORIGINAL expense/income account must be reversed?',
             details: `Eingang ${amt.toFixed(2)} € • aktuell Gegenkonto ${it.gegenkonto}`,
             options: [
+              // The account the system already derived for this refund (e.g. the account of the original
+              // purchase) must be selectable – a refund reverses the same account the purchase was booked on.
+              ...(it.gegenkonto && !['8400', '4900', '4540', '4520', '4530', '4930', '4210', '4955', '4510', '3200'].includes(it.gegenkonto)
+                ? [{ gegenkonto: it.gegenkonto, buCode: it.buCode || '', label: `Wie Ursprungsbuchung: ${it.gegenkonto} übernehmen`, action: 'ACCEPT' as ReviewAction }]
+                : []),
               { gegenkonto: '4540', buCode: '9', label: '4540 Kfz-Reparaturen / Teile (Erstattung)' },
               { gegenkonto: '4520', buCode: '', label: '4520 Kfz-Versicherung (Erstattung)' },
               { gegenkonto: '4530', buCode: '9', label: '4530 Kfz-Betriebskosten (Erstattung)' },
