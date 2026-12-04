@@ -16,10 +16,16 @@ import {
   ChevronRight,
   LayoutDashboard,
   Building2,
+  CalendarClock,
+  CalendarDays,
+  FileText,
+  MessageSquare,
   X,
 } from 'lucide-react';
 
 export type ClientTabType = 'OVERVIEW' | 'FORMATION' | 'ACCOUNTING' | 'PAYROLL' | 'CORRESPONDENCE' | 'VAULT';
+
+export type AdminTabType = 'CLIENT_OVERVIEW' | 'TODOS' | 'CRM' | 'CALENDAR' | 'CONTRACTS' | 'CORRESPONDENCE' | 'BOOKKEEPING' | 'PAYROLL' | 'USERS' | 'ASSIGNMENTS' | 'DELETIONS' | 'FOLDERS' | 'AUDIT' | 'COMPANY_DETAILS';
 
 interface SidebarProps {
   lang: Language;
@@ -29,8 +35,8 @@ interface SidebarProps {
   mobileOpen?: boolean;
   onCloseMobile?: () => void;
   // Admin navigation state
-  adminTab?: 'USERS' | 'ASSIGNMENTS' | 'DELETIONS' | 'FOLDERS' | 'AUDIT';
-  onAdminTabChange?: (tab: 'USERS' | 'ASSIGNMENTS' | 'DELETIONS' | 'FOLDERS' | 'AUDIT') => void;
+  adminTab?: AdminTabType;
+  onAdminTabChange?: (tab: AdminTabType) => void;
   // Staff navigation state
   staffTab?: 'INVOICES' | 'BANK' | 'CORR' | 'PAYROLL' | 'VAULT';
   onStaffTabChange?: (tab: 'INVOICES' | 'BANK' | 'CORR' | 'PAYROLL' | 'VAULT') => void;
@@ -48,7 +54,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onToggleCollapse,
   mobileOpen = false,
   onCloseMobile,
-  adminTab = 'USERS',
+  adminTab = 'CLIENT_OVERVIEW',
   onAdminTabChange,
   staffTab = 'INVOICES',
   onStaffTabChange,
@@ -72,7 +78,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     if (onCloseMobile) onCloseMobile();
   };
 
-  const handleAdminTab = (tab: 'USERS' | 'ASSIGNMENTS' | 'DELETIONS' | 'FOLDERS' | 'AUDIT') => {
+  const handleAdminTab = (tab: AdminTabType) => {
     if (onAdminTabChange) onAdminTabChange(tab);
     if (onCloseMobile) onCloseMobile();
   };
@@ -313,6 +319,34 @@ export const Sidebar: React.FC<SidebarProps> = ({
         {activePortal === 'ADMIN' && (
           <>
             <NavItem
+              icon={<LayoutDashboard size={18} />}
+              label={lang === 'de' ? 'Mandantenübersicht' : 'Client overview'}
+              active={adminTab === 'CLIENT_OVERVIEW'}
+              collapsed={collapsed}
+              onClick={() => handleAdminTab('CLIENT_OVERVIEW')}
+            />
+            <NavItem
+              icon={<CalendarClock size={18} />}
+              label={lang === 'de' ? 'To-dos & Fristen' : 'To-dos & deadlines'}
+              active={adminTab === 'TODOS'}
+              collapsed={collapsed}
+              onClick={() => handleAdminTab('TODOS')}
+            />
+            <NavItem
+              icon={<MessageSquare size={18} />}
+              label="CRM"
+              active={adminTab === 'CRM'}
+              collapsed={collapsed}
+              onClick={() => handleAdminTab('CRM')}
+            />
+            <NavItem
+              icon={<CalendarDays size={18} />}
+              label={lang === 'de' ? 'Kalender' : 'Calendar'}
+              active={adminTab === 'CALENDAR'}
+              collapsed={collapsed}
+              onClick={() => handleAdminTab('CALENDAR')}
+            />
+            <NavItem
               icon={<Users size={18} />}
               label={lang === 'de' ? 'Benutzerverwaltung' : 'User Management'}
               active={adminTab === 'USERS'}
@@ -341,6 +375,41 @@ export const Sidebar: React.FC<SidebarProps> = ({
               badgeColor="#ef4444"
               collapsed={collapsed}
               onClick={() => handleAdminTab('DELETIONS')}
+            />
+            <NavItem
+              icon={<Building2 size={18} />}
+              label={lang === 'de' ? 'Unternehmensdetails' : 'Company details'}
+              active={adminTab === 'COMPANY_DETAILS'}
+              collapsed={collapsed}
+              onClick={() => handleAdminTab('COMPANY_DETAILS')}
+            />
+            <NavItem
+              icon={<FileText size={18} />}
+              label={lang === 'de' ? 'Verträge' : 'Contracts'}
+              active={adminTab === 'CONTRACTS'}
+              collapsed={collapsed}
+              onClick={() => handleAdminTab('CONTRACTS')}
+            />
+            <NavItem
+              icon={<Mail size={18} />}
+              label={lang === 'de' ? 'Korrespondenz' : 'Correspondence'}
+              active={adminTab === 'CORRESPONDENCE'}
+              collapsed={collapsed}
+              onClick={() => handleAdminTab('CORRESPONDENCE')}
+            />
+            <NavItem
+              icon={<Landmark size={18} />}
+              label={lang === 'de' ? 'Buchhaltung (FiBu)' : 'Bookkeeping'}
+              active={adminTab === 'BOOKKEEPING'}
+              collapsed={collapsed}
+              onClick={() => handleAdminTab('BOOKKEEPING')}
+            />
+            <NavItem
+              icon={<Users size={18} />}
+              label={lang === 'de' ? 'Lohnbuchhaltung' : 'Payroll'}
+              active={adminTab === 'PAYROLL'}
+              collapsed={collapsed}
+              onClick={() => handleAdminTab('PAYROLL')}
             />
             <NavItem
               icon={<FileCheck2 size={18} />}

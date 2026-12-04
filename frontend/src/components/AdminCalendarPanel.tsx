@@ -1,0 +1,951 @@
+import React, { useEffect, useState } from 'react';
+import {
+  ChevronLeft,
+  ChevronRight,
+  Clock,
+  Plus,
+  Trash2,
+  X,
+} from 'lucide-react';
+import { useAuth } from '../context/AuthContext';
+import { useSnackbar } from '../context/SnackbarContext';
+import type { Language } from '../translations';
+
+const API_BASE =
+  typeof window !== 'undefined' &&
+  window.location.hostname !== 'localhost' &&
+  window.location.hostname !== '127.0.0.1'
+    ? '/api'
+    : 'http://localhost:5000/api';
+
+type PersonId = 'M. Niazi' | 'Mustafa' | 'Team Dubai';
+type EventType = 'At the office' | 'Video' | 'Phone' | 'Internal' | 'Private';
+
+interface CalendarEventView {
+  id: string;
+  title: string;
+  start_utc: string;
+  end_utc: string;
+  type: EventType;
+  people: PersonId[];
+  location_or_link: string;
+  client_id?: string | null;
+  client_number?: string | null;
+  client_name?: string | null;
+  is_prospect?: boolean;
+  note: string;
+  is_private: boolean;
+  status: 'confirmed' | 'requested' | 'proposed';
+  masked_busy: boolean;
+  primary_person: PersonId;
+  color_hex: string;
+}
+
+const ALL_PEOPLE: Array<{ id: PersonId; label: string; tz: string; color: string; bg: string }> = [
+  { id: 'M. Niazi', label: 'M. Niazi', tz: 'Europe/Berlin', color: '#2563eb', bg: '#eff6ff' },
+  { id: 'Mustafa', label: 'Mustafa', tz: 'Europe/Berlin', color: '#16a34a', bg: '#ecfdf5' },
+  { id: 'Team Dubai', label: 'Team Dubai', tz: 'Asia/Dubai', color: '#d97706', bg: '#fffbeb' },
+];
+
+const HOURS = Array.from({ length: 13 }, (_, i) => i + 7); // 07:00..19:00
+
+function formatTimeInZone(iso: string, timeZone: string): string {
+  try {
+    return new Intl.DateTimeFormat('en-GB', {
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+      timeZone,
+    }).format(new Date(iso));
+  } catch {
+    return iso.slice(11, 16);
+  }
+}
+
+function formatDayDateInZone(iso: string, timeZone: string): string {
+  try {
+    return new Intl.DateTimeFormat('en-GB', {
+      weekday: 'long',
+      day: '2-digit',
+      month: 'long',
+      timeZone,
+    }).format(new Date(iso));
+  } catch {
+    return iso.slice(0, 10);
+  }
+}
+
+function getDateKeyInZone(date: Date, timeZone: string): string {
+  try {
+    const parts = new Intl.DateTimeFormat('en-CA', {
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      timeZone,
+    }).formatToParts(date);
+    const y = parts.find((p) => p.type === 'year')?.value;
+    const m = parts.find((p) => p.type === 'month')?.value;
+    const d = parts.find((p) => p.type === 'day')?.value;
+    return `${y}-${m}-${d}`;
+  } catch {
+    return date.toISOString().slice(0, 10);
+  }
+}
+
+function getHourMinuteInZone(iso: string, timeZone: string): { hour: number; minute: number } {
+  const hhmm = formatTimeInZone(iso, timeZone);
+  const [h, m] = hhmm.split(':').map(Number);
+  return { hour: h || 0, minute: m || 0 };
+}
+
+export const AdminCalendarPanel: React.FC<{
+  lang: Language;
+  onOpenClient?: (clientId: string) => void;
+  onOpenCrm?: (clientId: string) => void;
+  onTodayBadgeChange?: (count: number) => void;
+}> = ({ lang, onOpenClient, onOpenCrm, onTodayBadgeChange }) => {
+  const isDe = lang === 'de';
+  const { token } = useAuth();
+  const { success, error } = useSnackbar();
+
+  const [calendarMode, setCalendarMode] = useState<'team' | 'my'>('team');
+  const [signedInAs, setSignedInAs] = useState<PersonId>('M. Niazi');
+  const [viewType, setViewType] = useState<'week' | 'month' | 'list'>('week');
+  const [peopleFilter, setPeopleFilter] = useState<PersonId[]>([]);
+  const [anchorDate, setAnchorDate] = useState<Date>(() => new Date());
+
+  const [events, setEvents] = useState<CalendarEventView[]>([]);
+  const [requests, setRequests] = useState<CalendarEventView[]>([]);
+  const [selectedEvent, setSelectedEvent] = useState<CalendarEventView | null>(null);
+  const [loading, setLoading] = useState(true);
+
+  // Create / Edit Appointment Modal
+  const [modalOpen, setModalOpen] = useState(false);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [formTitle, setFormTitle] = useState('');
+  const [formClientText, setFormClientText] = useState('');
+  const [formDate, setFormDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [formFrom, setFormFrom] = useState('10:00');
+  const [formTo, setFormTo] = useState('11:00');
+  const [formType, setFormType] = useState<EventType>('At the office');
+  const [formPeople, setFormPeople] = useState<PersonId[]>(['M. Niazi']);
+  const [formLocation, setFormLocation] = useState('');
+  const [formNote, setFormNote] = useState('');
+  const [formPrivate, setFormPrivate] = useState(false);
+  const [saving, setSaving] = useState(false);
+
+  const viewerTz = signedInAs === 'Team Dubai' ? 'Asia/Dubai' : 'Europe/Berlin';
+  const viewerTzLabel = signedInAs === 'Team Dubai' ? 'Dubai' : 'Hanau';
+
+  const loadCalendar = async () => {
+    setLoading(true);
+    try {
+      const params = new URLSearchParams({
+        view: calendarMode,
+        person: signedInAs,
+      });
+      if (peopleFilter.length > 0) {
+        params.set('people', peopleFilter.join(','));
+      }
+      const res = await fetch(`${API_BASE}/admin/calendar?${params.toString()}`, {
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+      });
+      const data = await res.json();
+      if (res.ok && data.ok) {
+        const evList: CalendarEventView[] = data.events || [];
+        setEvents(evList);
+        setRequests(data.requests || []);
+        if (onTodayBadgeChange) onTodayBadgeChange(data.today_count || 0);
+        if (selectedEvent) {
+          const updated = evList.find((x) => x.id === selectedEvent.id) || null;
+          setSelectedEvent(updated);
+        }
+      }
+    } catch (e: any) {
+      error(e?.message || 'Failed to load calendar');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    loadCalendar();
+  }, [calendarMode, signedInAs, peopleFilter]);
+
+  const togglePersonFilter = (p: PersonId) => {
+    setPeopleFilter((prev) =>
+      prev.includes(p) ? prev.filter((x) => x !== p) : [...prev, p]
+    );
+  };
+
+  // Week Monday..Sunday based on anchorDate
+  const weekDays = (() => {
+    const d = new Date(anchorDate);
+    const day = d.getDay();
+    const diff = day === 0 ? -6 : 1 - day;
+    const mon = new Date(d.getFullYear(), d.getMonth(), d.getDate() + diff);
+    return Array.from({ length: 7 }, (_, i) => {
+      const cur = new Date(mon.getFullYear(), mon.getMonth(), mon.getDate() + i);
+      return cur;
+    });
+  })();
+
+  const weekRangeLabel = `${weekDays[0].toLocaleDateString('en-GB', { weekday: 'short', day: '2-digit', month: '2-digit' })} – ${weekDays[6].toLocaleDateString('en-GB', { weekday: 'short', day: '2-digit', month: '2-digit' })}`;
+
+  const shiftPeriod = (dir: -1 | 1) => {
+    const d = new Date(anchorDate);
+    if (viewType === 'month') {
+      d.setMonth(d.getMonth() + dir);
+    } else {
+      d.setDate(d.getDate() + dir * 7);
+    }
+    setAnchorDate(d);
+  };
+
+  const openNewModal = (defaultDate?: string, defaultHour?: number) => {
+    setEditingId(null);
+    setFormTitle('');
+    setFormClientText('');
+    setFormDate(defaultDate || new Date().toISOString().slice(0, 10));
+    setFormFrom(defaultHour !== undefined ? `${String(defaultHour).padStart(2, '0')}:00` : '10:00');
+    setFormTo(defaultHour !== undefined ? `${String(defaultHour + 1).padStart(2, '0')}:00` : '11:00');
+    setFormType('At the office');
+    setFormPeople([signedInAs]);
+    setFormLocation('');
+    setFormNote('');
+    setFormPrivate(false);
+    setModalOpen(true);
+  };
+
+  const openEditModal = (ev: CalendarEventView) => {
+    if (ev.masked_busy) return;
+    setEditingId(ev.id);
+    setFormTitle(ev.title);
+    setFormClientText(
+      ev.client_number && ev.client_name
+        ? `${ev.client_number} ${ev.client_name}`
+        : ev.client_name || ''
+    );
+    setFormDate(getDateKeyInZone(new Date(ev.start_utc), viewerTz));
+    setFormFrom(formatTimeInZone(ev.start_utc, viewerTz));
+    setFormTo(formatTimeInZone(ev.end_utc, viewerTz));
+    setFormType(ev.type);
+    setFormPeople(ev.people);
+    setFormLocation(ev.location_or_link);
+    setFormNote(ev.note);
+    setFormPrivate(ev.is_private);
+    setModalOpen(true);
+  };
+
+  const toUtcIso = (dateYmd: string, hhmm: string): string => {
+    const [y, m, d] = dateYmd.split('-').map(Number);
+    const [hh, mm] = hhmm.split(':').map(Number);
+    const tzOffsetHours = signedInAs === 'Team Dubai' ? 4 : 1; // Dubai UTC+4, Berlin CET UTC+1
+    return new Date(Date.UTC(y, m - 1, d, (hh || 0) - tzOffsetHours, mm || 0, 0)).toISOString();
+  };
+
+  const handleSaveEvent = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!formTitle.trim()) return;
+    setSaving(true);
+    try {
+      const startUtc = toUtcIso(formDate, formFrom);
+      const endUtc = toUtcIso(formDate, formTo);
+      const numMatch = formClientText.trim().match(/^(\d+)\s+(.+)$/);
+      const clientNo = numMatch ? numMatch[1] : null;
+      const clientName = numMatch ? numMatch[2] : formClientText.trim() || null;
+
+      const payload = {
+        title: formTitle.trim(),
+        start_utc: startUtc,
+        end_utc: endUtc,
+        type: formPrivate ? 'Private' : formType,
+        people: formPeople.length > 0 ? formPeople : [signedInAs],
+        location_or_link: formLocation.trim(),
+        client_id: clientNo,
+        client_number: clientNo,
+        client_name: clientName,
+        note: formNote.trim(),
+        is_private: formPrivate || formType === 'Private',
+        created_by: signedInAs,
+      };
+
+      const url = editingId
+        ? `${API_BASE}/admin/calendar/${encodeURIComponent(editingId)}`
+        : `${API_BASE}/admin/calendar`;
+      const method = editingId ? 'PATCH' : 'POST';
+
+      const res = await fetch(url, {
+        method,
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        error(data.error || 'Failed to save appointment');
+        return;
+      }
+      setModalOpen(false);
+      success(editingId ? (isDe ? 'Termin aktualisiert' : 'Appointment updated') : (isDe ? 'Termin erstellt' : 'Appointment created'));
+      loadCalendar();
+    } catch (err: any) {
+      error(err?.message || 'Failed to save appointment');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleDeleteEvent = async (id: string) => {
+    try {
+      const res = await fetch(`${API_BASE}/admin/calendar/${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+      });
+      if (res.ok) {
+        setSelectedEvent(null);
+        success(isDe ? 'Termin gelöscht' : 'Appointment deleted');
+        loadCalendar();
+      }
+    } catch (err: any) {
+      error(err?.message || 'Delete failed');
+    }
+  };
+
+  const handleRespondRequest = async (id: string, action: 'confirm' | 'propose') => {
+    try {
+      const body: Record<string, any> = { action };
+      if (action === 'propose') {
+        const start = new Date(Date.now() + 2 * 86400000);
+        start.setHours(11, 0, 0, 0);
+        const end = new Date(start.getTime() + 45 * 60000);
+        body.proposed = { start_utc: start.toISOString(), end_utc: end.toISOString() };
+      }
+      const res = await fetch(`${API_BASE}/admin/calendar/${encodeURIComponent(id)}/respond`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        body: JSON.stringify(body),
+      });
+      if (res.ok) {
+        success(action === 'confirm' ? 'Appointment confirmed' : 'Alternative time proposed');
+        loadCalendar();
+      }
+    } catch (err: any) {
+      error(err?.message || 'Action failed');
+    }
+  };
+
+  const todayKey = getDateKeyInZone(new Date(), viewerTz);
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
+      {/* Top Controls Card */}
+      <div style={{ background: '#ffffff', borderRadius: '1rem', border: '1px solid #e2e8f0', padding: '1rem 1.25rem', display: 'flex', flexDirection: 'column', gap: '0.8rem' }}>
+        {/* Row 1: Team/My calendar + Signed in as + "+ Appointment" */}
+        <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: '0.75rem' }}>
+          <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '0.75rem' }}>
+            <div style={{ display: 'inline-flex', background: '#f1f5f9', padding: 3, borderRadius: 9, border: '1px solid #e2e8f0' }}>
+              <button
+                type="button"
+                onClick={() => setCalendarMode('team')}
+                style={{
+                  padding: '0.42rem 0.9rem',
+                  borderRadius: 7,
+                  border: 'none',
+                  background: calendarMode === 'team' ? '#ffffff' : 'transparent',
+                  color: calendarMode === 'team' ? '#0f172a' : '#64748b',
+                  fontWeight: 800,
+                  fontSize: '0.8rem',
+                  cursor: 'pointer',
+                  boxShadow: calendarMode === 'team' ? '0 1px 3px rgba(0,0,0,0.08)' : 'none',
+                }}
+              >
+                {isDe ? 'Teamkalender' : 'Team calendar'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setCalendarMode('my')}
+                style={{
+                  padding: '0.42rem 0.9rem',
+                  borderRadius: 7,
+                  border: 'none',
+                  background: calendarMode === 'my' ? '#ffffff' : 'transparent',
+                  color: calendarMode === 'my' ? '#0f172a' : '#64748b',
+                  fontWeight: 800,
+                  fontSize: '0.8rem',
+                  cursor: 'pointer',
+                  boxShadow: calendarMode === 'my' ? '0 1px 3px rgba(0,0,0,0.08)' : 'none',
+                }}
+              >
+                {isDe ? 'Mein Kalender' : 'My calendar'}
+              </button>
+            </div>
+
+            <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.45rem', fontSize: '0.78rem', color: '#64748b', fontWeight: 700 }}>
+              <span>{isDe ? 'Angemeldet als' : 'Signed in as'}</span>
+              <select
+                value={signedInAs}
+                onChange={(e) => setSignedInAs(e.target.value as PersonId)}
+                style={{ padding: '0.38rem 0.7rem', borderRadius: 8, border: '1px solid #cbd5e1', background: '#f8fafc', fontSize: '0.8rem', fontWeight: 800, color: '#0f172a' }}
+              >
+                <option value="M. Niazi">M. Niazi (Hanau)</option>
+                <option value="Mustafa">Mustafa (Hanau)</option>
+                <option value="Team Dubai">Team Dubai (Dubai)</option>
+              </select>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => openNewModal()}
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '0.4rem',
+              padding: '0.52rem 1rem',
+              borderRadius: '0.6rem',
+              border: 'none',
+              background: '#10b981',
+              color: '#ffffff',
+              fontWeight: 800,
+              fontSize: '0.82rem',
+              cursor: 'pointer',
+            }}
+          >
+            <Plus size={15} />
+            <span>{isDe ? 'Termin' : 'Appointment'}</span>
+          </button>
+        </div>
+
+        {/* Row 2: < Today > + Week Range + Week/Month/List + People Filter Chips */}
+        <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: '0.75rem' }}>
+          <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '0.6rem' }}>
+            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+              <button type="button" onClick={() => shiftPeriod(-1)} style={{ padding: '0.38rem 0.55rem', borderRadius: 7, border: '1px solid #cbd5e1', background: '#ffffff', cursor: 'pointer' }}>
+                <ChevronLeft size={15} />
+              </button>
+              <button type="button" onClick={() => setAnchorDate(new Date())} style={{ padding: '0.38rem 0.75rem', borderRadius: 7, border: '1px solid #cbd5e1', background: '#ffffff', fontWeight: 800, fontSize: '0.78rem', cursor: 'pointer' }}>
+                {isDe ? 'Heute' : 'Today'}
+              </button>
+              <button type="button" onClick={() => shiftPeriod(1)} style={{ padding: '0.38rem 0.55rem', borderRadius: 7, border: '1px solid #cbd5e1', background: '#ffffff', cursor: 'pointer' }}>
+                <ChevronRight size={15} />
+              </button>
+            </div>
+
+            <span style={{ fontWeight: 900, fontSize: '0.88rem', color: '#0f172a' }}>
+              {weekRangeLabel}
+            </span>
+
+            <div style={{ display: 'inline-flex', background: '#f1f5f9', padding: 3, borderRadius: 9, border: '1px solid #e2e8f0' }}>
+              {(['week', 'month', 'list'] as const).map((v) => (
+                <button
+                  key={v}
+                  type="button"
+                  onClick={() => setViewType(v)}
+                  style={{
+                    padding: '0.3rem 0.75rem',
+                    borderRadius: 7,
+                    border: 'none',
+                    background: viewType === v ? '#ffffff' : 'transparent',
+                    color: viewType === v ? '#0f172a' : '#64748b',
+                    fontWeight: 800,
+                    fontSize: '0.76rem',
+                    cursor: 'pointer',
+                  }}
+                >
+                  {v === 'week' ? (isDe ? 'Woche' : 'Week') : v === 'month' ? (isDe ? 'Monat' : 'Month') : (isDe ? 'Liste' : 'List')}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* People Filter Chips */}
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.45rem' }}>
+            {ALL_PEOPLE.map((p) => {
+              const active = peopleFilter.length === 0 || peopleFilter.includes(p.id);
+              return (
+                <button
+                  key={p.id}
+                  type="button"
+                  onClick={() => togglePersonFilter(p.id)}
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 6,
+                    padding: '0.32rem 0.75rem',
+                    borderRadius: 999,
+                    border: active ? `1.5px solid ${p.color}` : '1px solid #cbd5e1',
+                    background: active ? p.bg : '#f8fafc',
+                    color: active ? '#0f172a' : '#94a3b8',
+                    fontSize: '0.76rem',
+                    fontWeight: 800,
+                    cursor: 'pointer',
+                  }}
+                >
+                  <span style={{ width: 8, height: 8, borderRadius: '50%', background: p.color }} />
+                  <span>{p.label}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        <div style={{ fontSize: '0.73rem', color: '#64748b' }}>
+          {isDe ? `Zeiten in Ihrer Ortszeit (${viewerTzLabel}).` : `Times in your local time (${viewerTzLabel}).`}
+        </div>
+      </div>
+
+      {/* Appointment Requests from Client App */}
+      {requests.length > 0 && (
+        <div style={{ background: '#fffbeb', borderRadius: '1rem', border: '1px solid #fde68a', padding: '0.9rem 1.15rem' }}>
+          <div style={{ fontWeight: 900, fontSize: '0.86rem', color: '#92400e', marginBottom: 8 }}>
+            ⏳ {isDe ? 'Terminanfragen aus der Mandanten-App' : 'Appointment requests from the client app'} ({requests.length})
+          </div>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+            {requests.map((req) => (
+              <div key={req.id} style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8, background: '#ffffff', padding: '0.6rem 0.85rem', borderRadius: 10, border: '1px solid #fde68a' }}>
+                <div>
+                  <div style={{ fontWeight: 800, fontSize: '0.82rem', color: '#0f172a' }}>
+                    {req.client_number ? `${req.client_number} · ` : ''}{req.title}
+                  </div>
+                  <div style={{ fontSize: '0.73rem', color: '#64748b' }}>
+                    {formatDayDateInZone(req.start_utc, viewerTz)} · {formatTimeInZone(req.start_utc, viewerTz)}–{formatTimeInZone(req.end_utc, viewerTz)} · {req.type}
+                  </div>
+                </div>
+                <div style={{ display: 'flex', gap: 6 }}>
+                  <button
+                    type="button"
+                    onClick={() => handleRespondRequest(req.id, 'confirm')}
+                    style={{ padding: '4px 10px', borderRadius: 7, border: 'none', background: '#10b981', color: '#ffffff', fontSize: '0.75rem', fontWeight: 800, cursor: 'pointer' }}
+                  >
+                    {isDe ? 'Bestätigen' : 'Confirm'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleRespondRequest(req.id, 'propose')}
+                    style={{ padding: '4px 10px', borderRadius: 7, border: '1px solid #cbd5e1', background: '#f8fafc', color: '#334155', fontSize: '0.75rem', fontWeight: 700, cursor: 'pointer' }}
+                  >
+                    {isDe ? 'Andere Zeit vorschlagen' : 'Propose other time'}
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Selected Event Detail Card (matches Screenshots 1 & 2) */}
+      {selectedEvent && (
+        <div
+          style={{
+            background: '#ffffff',
+            borderRadius: '1rem',
+            border: '1px solid #cbd5e1',
+            borderLeft: `5px solid ${selectedEvent.color_hex}`,
+            padding: '1.1rem 1.25rem',
+            boxShadow: '0 4px 14px rgba(15, 23, 42, 0.05)',
+          }}
+        >
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '0.75rem', marginBottom: '0.8rem' }}>
+            <div>
+              <h3 style={{ margin: 0, fontSize: '1.08rem', fontWeight: 900, color: '#0f172a' }}>
+                {selectedEvent.title}
+              </h3>
+              <div style={{ fontSize: '0.78rem', color: '#64748b', marginTop: 3 }}>
+                {formatDayDateInZone(selectedEvent.start_utc, viewerTz)} · {formatTimeInZone(selectedEvent.start_utc, viewerTz)}–{formatTimeInZone(selectedEvent.end_utc, viewerTz)}
+                {selectedEvent.people.includes('Team Dubai') && signedInAs !== 'Team Dubai' && (
+                  <span style={{ marginLeft: 8, color: '#b45309', fontWeight: 700 }}>
+                    · Local time Dubai: {formatTimeInZone(selectedEvent.start_utc, 'Asia/Dubai')}–{formatTimeInZone(selectedEvent.end_utc, 'Asia/Dubai')}
+                  </span>
+                )}
+              </div>
+            </div>
+
+            <div style={{ display: 'flex', gap: '0.45rem', flexWrap: 'wrap' }}>
+              {selectedEvent.client_id && onOpenClient && (
+                <button
+                  type="button"
+                  onClick={() => onOpenClient(selectedEvent.client_id!)}
+                  style={{ padding: '0.38rem 0.75rem', borderRadius: 7, border: '1px solid #cbd5e1', background: '#f8fafc', fontWeight: 800, fontSize: '0.76rem', cursor: 'pointer' }}
+                >
+                  {isDe ? 'Mandant' : 'Client'}
+                </button>
+              )}
+              {selectedEvent.client_id && onOpenCrm && (
+                <button
+                  type="button"
+                  onClick={() => onOpenCrm(selectedEvent.client_id!)}
+                  style={{ padding: '0.38rem 0.75rem', borderRadius: 7, border: '1px solid #bfdbfe', background: '#eff6ff', color: '#1d4ed8', fontWeight: 800, fontSize: '0.76rem', cursor: 'pointer' }}
+                >
+                  CRM
+                </button>
+              )}
+              {!selectedEvent.masked_busy && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => openEditModal(selectedEvent)}
+                    style={{ padding: '0.38rem 0.75rem', borderRadius: 7, border: '1px solid #cbd5e1', background: '#ffffff', fontWeight: 800, fontSize: '0.76rem', cursor: 'pointer' }}
+                  >
+                    {isDe ? 'Bearbeiten' : 'Edit'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleDeleteEvent(selectedEvent.id)}
+                    style={{ padding: '0.38rem 0.75rem', borderRadius: 7, border: '1px solid #fecaca', background: '#fef2f2', color: '#dc2626', fontWeight: 800, fontSize: '0.76rem', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: 4 }}
+                  >
+                    <Trash2 size={13} /> {isDe ? 'Löschen' : 'Delete'}
+                  </button>
+                </>
+              )}
+              <button
+                type="button"
+                onClick={() => setSelectedEvent(null)}
+                style={{ padding: '0.38rem 0.55rem', borderRadius: 7, border: '1px solid #cbd5e1', background: '#ffffff', cursor: 'pointer' }}
+              >
+                <X size={14} />
+              </button>
+            </div>
+          </div>
+
+          {!selectedEvent.masked_busy && (
+            <div style={{ display: 'grid', gridTemplateColumns: '140px 1fr', gap: '0.45rem 1rem', fontSize: '0.8rem', borderTop: '1px solid #f1f5f9', paddingTop: '0.7rem' }}>
+              <div style={{ color: '#64748b', fontWeight: 700 }}>{isDe ? 'Personen' : 'People'}</div>
+              <div style={{ color: '#0f172a', fontWeight: 800 }}>{selectedEvent.people.join(', ')}</div>
+
+              <div style={{ color: '#64748b', fontWeight: 700 }}>{isDe ? 'Typ' : 'Type'}</div>
+              <div style={{ color: '#0f172a', fontWeight: 800 }}>{selectedEvent.type}</div>
+
+              <div style={{ color: '#64748b', fontWeight: 700 }}>{isDe ? 'Ort / Link' : 'Location / link'}</div>
+              <div style={{ color: '#0f172a', fontWeight: 800 }}>{selectedEvent.location_or_link || '–'}</div>
+
+              <div style={{ color: '#64748b', fontWeight: 700 }}>{isDe ? 'Mandant' : 'Client (optional)'}</div>
+              <div style={{ color: '#0f172a', fontWeight: 800 }}>
+                {selectedEvent.client_number && selectedEvent.client_name
+                  ? `${selectedEvent.client_number} ${selectedEvent.client_name}`
+                  : selectedEvent.client_name || '–'}
+              </div>
+
+              <div style={{ color: '#64748b', fontWeight: 700 }}>{isDe ? 'Notiz' : 'Note'}</div>
+              <div style={{ color: '#334155', fontWeight: 600 }}>{selectedEvent.note || '–'}</div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Calendar Views: Week | Month | List */}
+      <div style={{ background: '#ffffff', borderRadius: '1rem', border: '1px solid #e2e8f0', overflow: 'hidden', boxShadow: '0 2px 10px rgba(15, 23, 42, 0.03)' }}>
+        {loading && events.length === 0 ? (
+          <div style={{ padding: '2.5rem', textAlign: 'center', color: '#64748b' }}>
+            {isDe ? 'Lade Kalender...' : 'Loading calendar...'}
+          </div>
+        ) : viewType === 'week' ? (
+          <div style={{ overflowX: 'auto' }}>
+            <table style={{ width: '100%', borderCollapse: 'collapse', minWidth: 820, tableLayout: 'fixed' }}>
+              <thead>
+                <tr style={{ borderBottom: '1px solid #e2e8f0', background: '#f8fafc' }}>
+                  <th style={{ width: 64, padding: '0.65rem 0.5rem', fontSize: '0.72rem', color: '#94a3b8' }} />
+                  {weekDays.map((d) => {
+                    const key = getDateKeyInZone(d, viewerTz);
+                    const isToday = key === todayKey;
+                    return (
+                      <th
+                        key={key}
+                        style={{
+                          padding: '0.65rem 0.4rem',
+                          textAlign: 'center',
+                          fontSize: '0.78rem',
+                          fontWeight: 900,
+                          color: isToday ? '#1d4ed8' : '#334155',
+                          background: isToday ? '#eff6ff' : 'transparent',
+                          borderLeft: '1px solid #e2e8f0',
+                        }}
+                      >
+                        {d.toLocaleDateString('en-GB', { weekday: 'short', day: '2-digit', month: '2-digit' })}
+                      </th>
+                    );
+                  })}
+                </tr>
+              </thead>
+              <tbody>
+                {HOURS.map((hour) => (
+                  <tr key={hour} style={{ borderBottom: '1px solid #f1f5f9', height: 56 }}>
+                    <td style={{ padding: '0.35rem 0.5rem', fontSize: '0.72rem', color: '#94a3b8', fontWeight: 700, verticalAlign: 'top', textAlign: 'right' }}>
+                      {String(hour).padStart(2, '0')}:00
+                    </td>
+                    {weekDays.map((d) => {
+                      const dayKey = getDateKeyInZone(d, viewerTz);
+                      const cellEvents = events.filter((ev) => {
+                        const evDay = getDateKeyInZone(new Date(ev.start_utc), viewerTz);
+                        if (evDay !== dayKey) return false;
+                        const hm = getHourMinuteInZone(ev.start_utc, viewerTz);
+                        return hm.hour === hour;
+                      });
+
+                      return (
+                        <td
+                          key={dayKey}
+                          onClick={() => openNewModal(dayKey, hour)}
+                          style={{
+                            borderLeft: '1px solid #f1f5f9',
+                            padding: 3,
+                            verticalAlign: 'top',
+                            cursor: 'pointer',
+                            background: dayKey === todayKey ? 'rgba(239, 246, 255, 0.35)' : 'transparent',
+                          }}
+                        >
+                          <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
+                            {cellEvents.map((ev) => (
+                              <div
+                                key={ev.id}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setSelectedEvent(ev);
+                                }}
+                                style={{
+                                  padding: '4px 6px',
+                                  borderRadius: 6,
+                                  background: ev.color_hex,
+                                  color: '#ffffff',
+                                  fontSize: '0.71rem',
+                                  fontWeight: 800,
+                                  lineHeight: 1.25,
+                                  border: ev.status === 'requested' ? '1.5px dashed #fef08a' : 'none',
+                                  cursor: 'pointer',
+                                  boxShadow: '0 1px 3px rgba(0,0,0,0.12)',
+                                }}
+                              >
+                                <div>
+                                  {ev.status === 'requested' ? '⏳ ' : ''}
+                                  {formatTimeInZone(ev.start_utc, viewerTz)} {ev.title}
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        </td>
+                      );
+                    })}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : viewType === 'month' ? (
+          <div style={{ padding: '1rem', display: 'grid', gridTemplateColumns: 'repeat(7, 1fr)', gap: '0.5rem' }}>
+            {Array.from({ length: 30 }, (_, i) => {
+              const dt = new Date(anchorDate.getFullYear(), anchorDate.getMonth(), i + 1);
+              const k = getDateKeyInZone(dt, viewerTz);
+              const dayEvs = events.filter((ev) => getDateKeyInZone(new Date(ev.start_utc), viewerTz) === k);
+              return (
+                <div
+                  key={k}
+                  onClick={() => openNewModal(k, 10)}
+                  style={{
+                    minHeight: 82,
+                    padding: '0.45rem',
+                    borderRadius: 8,
+                    border: k === todayKey ? '1.5px solid #2563eb' : '1px solid #e2e8f0',
+                    background: k === todayKey ? '#eff6ff' : '#f8fafc',
+                    cursor: 'pointer',
+                  }}
+                >
+                  <div style={{ fontSize: '0.74rem', fontWeight: 900, color: '#334155', marginBottom: 4 }}>
+                    {i + 1}
+                  </div>
+                  {dayEvs.map((ev) => (
+                    <div
+                      key={ev.id}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setSelectedEvent(ev);
+                      }}
+                      style={{
+                        marginBottom: 3,
+                        padding: '2px 5px',
+                        borderRadius: 5,
+                        background: ev.color_hex,
+                        color: '#ffffff',
+                        fontSize: '0.67rem',
+                        fontWeight: 800,
+                        whiteSpace: 'nowrap',
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis',
+                      }}
+                    >
+                      {formatTimeInZone(ev.start_utc, viewerTz)} {ev.title}
+                    </div>
+                  ))}
+                </div>
+              );
+            })}
+          </div>
+        ) : (
+          <div style={{ padding: '1rem', display: 'flex', flexDirection: 'column', gap: '0.55rem' }}>
+            {events.map((ev) => (
+              <div
+                key={ev.id}
+                onClick={() => setSelectedEvent(ev)}
+                style={{
+                  padding: '0.75rem 0.9rem',
+                  borderRadius: 10,
+                  border: '1px solid #e2e8f0',
+                  borderLeft: `4px solid ${ev.color_hex}`,
+                  background: '#f8fafc',
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  cursor: 'pointer',
+                }}
+              >
+                <div>
+                  <div style={{ fontWeight: 800, fontSize: '0.86rem', color: '#0f172a' }}>{ev.title}</div>
+                  <div style={{ fontSize: '0.74rem', color: '#64748b', marginTop: 2 }}>
+                    <Clock size={12} style={{ display: 'inline', marginRight: 4 }} />
+                    {formatDayDateInZone(ev.start_utc, viewerTz)} · {formatTimeInZone(ev.start_utc, viewerTz)}–{formatTimeInZone(ev.end_utc, viewerTz)} · {ev.people.join(', ')}
+                  </div>
+                </div>
+                <span style={{ padding: '2px 8px', borderRadius: 6, background: '#e2e8f0', fontSize: '0.72rem', fontWeight: 700 }}>
+                  {ev.type}
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {/* "+ Appointment" Modal (matches Screenshot 3) */}
+      {modalOpen && (
+        <div
+          style={{
+            position: 'fixed',
+            inset: 0,
+            background: 'rgba(15, 23, 42, 0.5)',
+            zIndex: 9999,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: '1rem',
+          }}
+        >
+          <div style={{ background: '#ffffff', borderRadius: '1rem', width: '100%', maxWidth: 480, padding: '1.35rem', boxShadow: '0 20px 30px rgba(15, 23, 42, 0.2)' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.9rem' }}>
+              <h3 style={{ margin: 0, fontSize: '1.08rem', fontWeight: 900, color: '#0f172a' }}>
+                {editingId ? (isDe ? 'Termin bearbeiten' : 'Edit appointment') : (isDe ? '+ Termin' : '+ Appointment')}
+              </h3>
+              <button type="button" onClick={() => setModalOpen(false)} style={{ border: 'none', background: '#f1f5f9', borderRadius: 7, padding: 6, cursor: 'pointer' }}>
+                <X size={16} />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveEvent} style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
+              <div>
+                <label style={{ display: 'block', fontSize: '0.75rem', fontWeight: 700, color: '#475569', marginBottom: 4 }}>
+                  {isDe ? 'Titel *' : 'Title *'}
+                </label>
+                <input required value={formTitle} onChange={(e) => setFormTitle(e.target.value)} style={{ width: '100%', padding: '0.52rem 0.75rem', borderRadius: 8, border: '1px solid #cbd5e1', fontSize: '0.84rem', boxSizing: 'border-box' }} />
+              </div>
+
+              <div>
+                <label style={{ display: 'block', fontSize: '0.75rem', fontWeight: 700, color: '#475569', marginBottom: 4 }}>
+                  {isDe ? 'Mandant (optional)' : 'Client (optional)'}
+                </label>
+                <input placeholder="e.g. 750 Muster Gastro GmbH" value={formClientText} onChange={(e) => setFormClientText(e.target.value)} style={{ width: '100%', padding: '0.52rem 0.75rem', borderRadius: 8, border: '1px solid #cbd5e1', fontSize: '0.84rem', boxSizing: 'border-box' }} />
+              </div>
+
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.6rem' }}>
+                <div>
+                  <label style={{ display: 'block', fontSize: '0.75rem', fontWeight: 700, color: '#475569', marginBottom: 4 }}>
+                    {isDe ? 'Datum *' : 'Date *'}
+                  </label>
+                  <input type="date" required value={formDate} onChange={(e) => setFormDate(e.target.value)} style={{ width: '100%', padding: '0.52rem 0.7rem', borderRadius: 8, border: '1px solid #cbd5e1', fontSize: '0.84rem', boxSizing: 'border-box' }} />
+                </div>
+                <div>
+                  <label style={{ display: 'block', fontSize: '0.75rem', fontWeight: 700, color: '#475569', marginBottom: 4 }}>
+                    {isDe ? 'Typ' : 'Type'}
+                  </label>
+                  <select value={formType} onChange={(e) => setFormType(e.target.value as EventType)} style={{ width: '100%', padding: '0.52rem 0.7rem', borderRadius: 8, border: '1px solid #cbd5e1', fontSize: '0.84rem', boxSizing: 'border-box' }}>
+                    <option value="At the office">At the office</option>
+                    <option value="Video">Video</option>
+                    <option value="Phone">Phone</option>
+                    <option value="Internal">Internal</option>
+                    <option value="Private">Private</option>
+                  </select>
+                </div>
+              </div>
+
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.6rem' }}>
+                <div>
+                  <label style={{ display: 'block', fontSize: '0.75rem', fontWeight: 700, color: '#475569', marginBottom: 4 }}>
+                    {isDe ? `Von * (${viewerTzLabel})` : `From * (${viewerTzLabel})`}
+                  </label>
+                  <input type="time" required value={formFrom} onChange={(e) => setFormFrom(e.target.value)} style={{ width: '100%', padding: '0.52rem 0.7rem', borderRadius: 8, border: '1px solid #cbd5e1', fontSize: '0.84rem', boxSizing: 'border-box' }} />
+                </div>
+                <div>
+                  <label style={{ display: 'block', fontSize: '0.75rem', fontWeight: 700, color: '#475569', marginBottom: 4 }}>
+                    {isDe ? 'Bis *' : 'To *'}
+                  </label>
+                  <input type="time" required value={formTo} onChange={(e) => setFormTo(e.target.value)} style={{ width: '100%', padding: '0.52rem 0.7rem', borderRadius: 8, border: '1px solid #cbd5e1', fontSize: '0.84rem', boxSizing: 'border-box' }} />
+                </div>
+              </div>
+
+              <div>
+                <label style={{ display: 'block', fontSize: '0.75rem', fontWeight: 700, color: '#475569', marginBottom: 4 }}>
+                  {isDe ? 'Personen' : 'People'}
+                </label>
+                <div style={{ display: 'flex', gap: '0.85rem', flexWrap: 'wrap' }}>
+                  {ALL_PEOPLE.map((p) => (
+                    <label key={p.id} style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: '0.82rem', fontWeight: 700, color: '#0f172a' }}>
+                      <input
+                        type="checkbox"
+                        checked={formPeople.includes(p.id)}
+                        onChange={() =>
+                          setFormPeople((prev) =>
+                            prev.includes(p.id) ? prev.filter((x) => x !== p.id) : [...prev, p.id]
+                          )
+                        }
+                      />
+                      <span>{p.label}</span>
+                    </label>
+                  ))}
+                </div>
+              </div>
+
+              <div>
+                <label style={{ display: 'block', fontSize: '0.75rem', fontWeight: 700, color: '#475569', marginBottom: 4 }}>
+                  {isDe ? 'Ort / Link' : 'Location / link'}
+                </label>
+                <input value={formLocation} onChange={(e) => setFormLocation(e.target.value)} placeholder="Büro Hanau / Google Meet" style={{ width: '100%', padding: '0.52rem 0.75rem', borderRadius: 8, border: '1px solid #cbd5e1', fontSize: '0.84rem', boxSizing: 'border-box' }} />
+              </div>
+
+              <div>
+                <label style={{ display: 'block', fontSize: '0.75rem', fontWeight: 700, color: '#475569', marginBottom: 4 }}>
+                  {isDe ? 'Notiz' : 'Note'}
+                </label>
+                <textarea rows={2} value={formNote} onChange={(e) => setFormNote(e.target.value)} style={{ width: '100%', padding: '0.52rem 0.75rem', borderRadius: 8, border: '1px solid #cbd5e1', fontSize: '0.84rem', boxSizing: 'border-box' }} />
+              </div>
+
+              <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: '0.8rem', fontWeight: 700, color: '#334155' }}>
+                <input type="checkbox" checked={formPrivate} onChange={(e) => setFormPrivate(e.target.checked)} />
+                <span>{isDe ? 'Privat (andere sehen nur „Belegt“)' : 'Private (others see "busy" only)'}</span>
+              </label>
+
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.5rem', marginTop: '0.4rem' }}>
+                <button type="button" onClick={() => setModalOpen(false)} style={{ padding: '0.5rem 1rem', borderRadius: 8, border: '1px solid #cbd5e1', background: '#ffffff', fontWeight: 700, cursor: 'pointer' }}>
+                  {isDe ? 'Abbrechen' : 'Cancel'}
+                </button>
+                <button type="submit" disabled={saving} style={{ padding: '0.5rem 1.2rem', borderRadius: 8, border: 'none', background: '#10b981', color: '#ffffff', fontWeight: 800, cursor: 'pointer' }}>
+                  {saving ? '...' : (isDe ? 'Speichern' : 'Save')}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

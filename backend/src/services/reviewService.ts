@@ -2062,7 +2062,13 @@ Return ONLY JSON: { "results": [ { "id": 0, "gegenkonto": "....", "confidence": 
                 const inv = norm(r.invoiceNo || '').replace(/[^a-z0-9]/g, '');
                 if (inv.length >= 5 && bCompact.includes(inv)) return true;
                 const rWords = norm(`${r.partner || ''}`).split(/[^a-z0-9]+/).filter((w) => w.length >= 4 && w !== 'gmbh');
-                return rWords.some((w) => bCompact.includes(w.length >= 5 ? w.slice(0, 5) : w));
+                if (rWords.some((w) => bCompact.includes(w.length >= 5 ? w.slice(0, 5) : w))) return true;
+                // short company names (e.g. "FSP GmbH") only as a whole word
+                const bNorm = norm(`${it.buchungstext || ''} ${it.belegfeld1 || ''}`);
+                const shortWords = norm(`${r.partner || ''}`)
+                  .split(/[^a-z0-9]+/)
+                  .filter((w) => w.length === 3 && /[a-z]/.test(w) && !/^(und|der|die|das|von|fur|mbh|gbr)$/.test(w));
+                return shortWords.some((w) => new RegExp(`(^|[^a-z0-9])${w}([^a-z0-9]|$)`).test(bNorm));
               })));
 
         if (isBooked) continue;
@@ -2391,7 +2397,14 @@ Return ONLY JSON: { "results": [ { "id": 0, "gegenkonto": "....", "confidence": 
               .toLowerCase()
               .split(/[^a-zäöüß]+/)
               .filter((w) => w.length >= 4 && !oposStop.test(w));
-            const nameHit = opWords.some((ow) => itWords.includes(ow));
+            // Name-only hit counts only for a (near) full settlement or explicit vehicle payment wording — same rule as
+            // the export OPOS matcher. Otherwise a different, not-uploaded invoice of the same vendor (e.g. another
+            // mobile.de month) would be forced onto the old open Kreditor.
+            const nameAmtOk =
+              Math.abs(itAmt - op.amount) <= 1.0 ||
+              Math.abs(itAmt - Math.round(op.amount * 119) / 100) <= 0.05 ||
+              /(kauf|anzahlung|teilzahlung|restzahlung|rest|teil\s*\d|fahrzeug|kfz|rate)/i.test(itTxt);
+            const nameHit = nameAmtOk && opWords.some((ow) => itWords.includes(ow));
 
             if (vinHit || invHit || nameHit) {
               if (isTargetPersonenkonto || (op.konto && it.gegenkonto === op.konto)) {

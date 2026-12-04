@@ -242,6 +242,8 @@ export const SKR03_RULES: Skr03Rule[] = [
       'instagram ads', 'linkedin ads', 'flyer', 'anzeige', 'pr',
       'sponsoring', 'messe', 'trade fair', 'advertising', 'promotion',
       'plakat', 'banner', 'seo', 'sem',
+      // vehicle marketplaces (listing fees) - must beat the telecom keyword 'mobile'
+      'mobile.de', 'mobile de', 'autoscout24', 'autoscout', 'kleinanzeigen', 'inserat', 'inserate',
     ],
     accountCode: '4600',
     accountName: 'Werbekosten',

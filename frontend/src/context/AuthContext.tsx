@@ -75,12 +75,16 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, [user]);
 
   const login = async (identifier: string, password: string): Promise<LoginResult> => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 8000);
     try {
       const res = await fetch(`${API_BASE}/auth/login`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ identifier, password }),
+        signal: controller.signal,
       });
+      clearTimeout(timer);
 
       const data = await res.json();
       if (!res.ok) {

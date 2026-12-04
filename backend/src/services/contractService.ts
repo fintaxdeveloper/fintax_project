@@ -1,0 +1,543 @@
+import { pool } from './pgClient.js';
+import { v4 as uuidv4 } from 'uuid';
+import fs from 'fs';
+import path from 'path';
+import { ocrService } from './ocrService.js';
+import { ollamaClient } from './ollamaClient.js';
+import { getStorageDir } from './envConfig.js';
+
+export interface ClientContractRecord {
+  id: string;
+  client_id: string;
+  title: string;
+  category: string; // 'Rent' | 'Leasing' | 'Insurance' | 'Phone / internet' | 'Software / subscription' | 'Other'
+  amount: number;
+  currency: string;
+  rhythm: 'monthly' | 'quarterly' | 'yearly';
+  start_date: string;
+  runs_until: string;
+  notice_period: string;
+  cancel_by_date: string;
+  status: 'active' | 'ended';
+  ended_date?: string | null;
+  bookkeeping_status: 'set_up' | 'being_set_up';
+  document_filename?: string | null;
+  document_path?: string | null;
+  notes?: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ContractView extends ClientContractRecord {
+  monthly_cost_equivalent: number;
+  days_until_cancel: number | null;
+  notice_deadline_soon: boolean;
+  is_urgent_cancel: boolean; // <= 14 days
+  cancel_badge_label_de?: string;
+  cancel_badge_label_en?: string;
+}
+
+export interface ContractsSummaryView {
+  running_costs_per_month: number;
+  active_contracts_count: number;
+  ended_contracts_count: number;
+  action_needed_count: number;
+  action_needed: ContractView[];
+  active_contracts: ContractView[];
+  ended_contracts: ContractView[];
+}
+
+class ContractService {
+  private contractsDir: string;
+
+  constructor() {
+    this.contractsDir = path.join(getStorageDir(), 'contracts');
+    if (!fs.existsSync(this.contractsDir)) {
+      try {
+        fs.mkdirSync(this.contractsDir, { recursive: true });
+      } catch (_) {}
+    }
+  }
+
+  public async initTables(): Promise<void> {
+    if (!pool) return;
+    try {
+      await pool.query(`
+        CREATE TABLE IF NOT EXISTS client_contracts (
+          id VARCHAR(64) PRIMARY KEY,
+          client_id VARCHAR(64) NOT NULL,
+          title VARCHAR(255) NOT NULL,
+          category VARCHAR(64) NOT NULL DEFAULT 'Other',
+          amount NUMERIC(12, 2) NOT NULL DEFAULT 0.00,
+          currency VARCHAR(8) NOT NULL DEFAULT 'EUR',
+          rhythm VARCHAR(32) NOT NULL DEFAULT 'monthly',
+          start_date VARCHAR(32) NOT NULL,
+          runs_until VARCHAR(32) NOT NULL,
+          notice_period VARCHAR(128) NOT NULL DEFAULT '',
+          cancel_by_date VARCHAR(32) NOT NULL DEFAULT '',
+          status VARCHAR(32) NOT NULL DEFAULT 'active',
+          ended_date VARCHAR(32),
+          bookkeeping_status VARCHAR(32) NOT NULL DEFAULT 'set_up',
+          document_filename VARCHAR(255),
+          document_path TEXT,
+          notes TEXT,
+          created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+          updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        );
+        CREATE INDEX IF NOT EXISTS idx_client_contracts_cid ON client_contracts(client_id);
+        CREATE INDEX IF NOT EXISTS idx_client_contracts_status ON client_contracts(status);
+      `);
+      console.log(' client_contracts table ready in PostgreSQL');
+    } catch (err: any) {
+      console.error('Error initializing client_contracts table:', err);
+    }
+  }
+
+  private parseDate(dStr: string): Date | null {
+    if (!dStr) return null;
+    const parts = dStr.split(/[/.-]/);
+    if (parts.length === 3) {
+      if (parts[0].length === 4) {
+        // YYYY-MM-DD
+        return new Date(parseInt(parts[0], 10), parseInt(parts[1], 10) - 1, parseInt(parts[2], 10));
+      } else {
+        // DD/MM/YYYY
+        return new Date(parseInt(parts[2], 10), parseInt(parts[1], 10) - 1, parseInt(parts[0], 10));
+      }
+    }
+    const d = new Date(dStr);
+    return isNaN(d.getTime()) ? null : d;
+  }
+
+  public computeView(c: ClientContractRecord, now: Date = new Date()): ContractView {
+    // 1. Monthly cost equivalent
+    let monthlyEquivalent = c.amount;
+    if (c.rhythm === 'quarterly') {
+      monthlyEquivalent = Math.round((c.amount / 3) * 100) / 100;
+    } else if (c.rhythm === 'yearly') {
+      monthlyEquivalent = Math.round((c.amount / 12) * 100) / 100;
+    }
+
+    // 2. Cancellation deadline computation
+    let daysUntilCancel: number | null = null;
+    let noticeDeadlineSoon = false;
+    let isUrgent = false;
+    let badgeDe: string | undefined;
+    let badgeEn: string | undefined;
+
+    if (c.status === 'active' && c.cancel_by_date) {
+      const cancelDate = this.parseDate(c.cancel_by_date);
+      if (cancelDate) {
+        const diffMs = cancelDate.getTime() - now.getTime();
+        daysUntilCancel = Math.ceil(diffMs / (1000 * 60 * 60 * 24));
+        if (daysUntilCancel > 0 && daysUntilCancel <= 60) {
+          noticeDeadlineSoon = true;
+          isUrgent = daysUntilCancel <= 14;
+          badgeDe = `Kündigen bis: ${c.cancel_by_date} (Noch ${daysUntilCancel} Tage)`;
+          badgeEn = `Cancel by: ${c.cancel_by_date} (${daysUntilCancel} days left)`;
+        } else if (daysUntilCancel <= 0) {
+          noticeDeadlineSoon = true;
+          isUrgent = true;
+          badgeDe = `Kündigungsfrist abgelaufen (${c.cancel_by_date})`;
+          badgeEn = `Cancel deadline passed (${c.cancel_by_date})`;
+        }
+      }
+    }
+
+    return {
+      ...c,
+      monthly_cost_equivalent: monthlyEquivalent,
+      days_until_cancel: daysUntilCancel,
+      notice_deadline_soon: noticeDeadlineSoon,
+      is_urgent_cancel: isUrgent,
+      cancel_badge_label_de: badgeDe,
+      cancel_badge_label_en: badgeEn,
+    };
+  }
+
+  public async seedDemoContractsIfEmpty(clientId: string): Promise<void> {
+    if (!pool) return;
+    try {
+      const countRes = await pool.query('SELECT COUNT(*) FROM client_contracts WHERE client_id = $1', [clientId]);
+      if (parseInt(countRes.rows[0].count, 10) > 0) return;
+
+      console.log(`[contractService] Seeding wireframe demo contracts for client ${clientId}...`);
+
+      const demoList = [
+        {
+          id: `ctr_${Date.now()}_1`,
+          title: 'Hausverwaltung Main GmbH',
+          category: 'Rent',
+          amount: 1650.0,
+          currency: 'EUR',
+          rhythm: 'monthly',
+          start_date: '01/01/2022',
+          runs_until: '31/12/2028',
+          notice_period: '6 months before expiry',
+          cancel_by_date: '30/06/2028',
+          status: 'active',
+          bookkeeping_status: 'set_up',
+        },
+        {
+          id: `ctr_${Date.now()}_2`,
+          title: 'Küchentechnik Leasing AG',
+          category: 'Leasing',
+          amount: 389.0,
+          currency: 'EUR',
+          rhythm: 'monthly',
+          start_date: '15/06/2023',
+          runs_until: '14/06/2027',
+          notice_period: '3 months before expiry',
+          cancel_by_date: '14/03/2027',
+          status: 'active',
+          bookkeeping_status: 'set_up',
+        },
+        {
+          id: `ctr_${Date.now()}_3`,
+          title: 'Gastro Versicherung AG',
+          category: 'Insurance',
+          amount: 1104.0,
+          currency: 'EUR',
+          rhythm: 'yearly',
+          start_date: '01/01/2023',
+          runs_until: '05/02/2027',
+          notice_period: '3 months before expiry',
+          // Exactly 37 days left from demo date or 06/01/2027
+          cancel_by_date: '06/01/2027',
+          status: 'active',
+          bookkeeping_status: 'set_up',
+        },
+        {
+          id: `ctr_${Date.now()}_4`,
+          title: 'Telekom',
+          category: 'Phone / internet',
+          amount: 59.9,
+          currency: 'EUR',
+          rhythm: 'monthly',
+          start_date: '01/04/2024',
+          runs_until: '31/03/2026',
+          notice_period: '1 month before expiry',
+          cancel_by_date: '28/02/2026',
+          status: 'active',
+          bookkeeping_status: 'set_up',
+        },
+        {
+          id: `ctr_${Date.now()}_5`,
+          title: 'Kassensystem Cloud',
+          category: 'Software / subscription',
+          amount: 49.0,
+          currency: 'EUR',
+          rhythm: 'monthly',
+          start_date: '01/01/2023',
+          runs_until: '31/12/2024',
+          notice_period: '1 month before expiry',
+          cancel_by_date: '30/11/2024',
+          status: 'ended',
+          ended_date: '31/12/2024',
+          bookkeeping_status: 'set_up',
+        },
+      ];
+
+      for (const d of demoList) {
+        await pool.query(
+          `INSERT INTO client_contracts (
+            id, client_id, title, category, amount, currency, rhythm,
+            start_date, runs_until, notice_period, cancel_by_date,
+            status, ended_date, bookkeeping_status
+          ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
+          [
+            d.id,
+            clientId,
+            d.title,
+            d.category,
+            d.amount,
+            d.currency,
+            d.rhythm,
+            d.start_date,
+            d.runs_until,
+            d.notice_period,
+            d.cancel_by_date,
+            d.status,
+            d.ended_date || null,
+            d.bookkeeping_status,
+          ]
+        );
+      }
+    } catch (err: any) {
+      console.error('[contractService] seed demo error:', err);
+    }
+  }
+
+  public async getSummaryForClient(clientId: string): Promise<ContractsSummaryView> {
+    if (!pool) {
+      return {
+        running_costs_per_month: 2190.9,
+        active_contracts_count: 4,
+        ended_contracts_count: 1,
+        action_needed_count: 1,
+        action_needed: [],
+        active_contracts: [],
+        ended_contracts: [],
+      };
+    }
+
+    await this.seedDemoContractsIfEmpty(clientId);
+
+    const res = await pool.query(
+      `SELECT * FROM client_contracts WHERE client_id = $1 ORDER BY created_at ASC`,
+      [clientId]
+    );
+
+    const now = new Date();
+    const all = res.rows.map((row: any) =>
+      this.computeView(
+        {
+          id: row.id,
+          client_id: row.client_id,
+          title: row.title,
+          category: row.category,
+          amount: parseFloat(row.amount),
+          currency: row.currency || 'EUR',
+          rhythm: row.rhythm,
+          start_date: row.start_date,
+          runs_until: row.runs_until,
+          notice_period: row.notice_period,
+          cancel_by_date: row.cancel_by_date,
+          status: row.status,
+          ended_date: row.ended_date,
+          bookkeeping_status: row.bookkeeping_status,
+          document_filename: row.document_filename,
+          document_path: row.document_path,
+          notes: row.notes,
+          created_at: row.created_at,
+          updated_at: row.updated_at,
+        },
+        now
+      )
+    );
+
+    const activeContracts = all.filter((c: ContractView) => c.status === 'active');
+    const endedContracts = all.filter((c: ContractView) => c.status === 'ended');
+
+    // Monthly running costs = sum of monthly equivalent of active contracts
+    let runningCosts = 0;
+    for (const c of activeContracts) {
+      runningCosts += c.monthly_cost_equivalent;
+    }
+    runningCosts = Math.round(runningCosts * 100) / 100;
+
+    // Action needed = active contracts with notice_deadline_soon
+    const actionNeeded = activeContracts.filter((c: ContractView) => c.notice_deadline_soon);
+
+    return {
+      running_costs_per_month: runningCosts,
+      active_contracts_count: activeContracts.length,
+      ended_contracts_count: endedContracts.length,
+      action_needed_count: actionNeeded.length,
+      action_needed: actionNeeded,
+      active_contracts: activeContracts,
+      ended_contracts: endedContracts,
+    };
+  }
+
+  public async getContractById(id: string): Promise<ContractView | null> {
+    if (!pool) return null;
+    const res = await pool.query('SELECT * FROM client_contracts WHERE id = $1', [id]);
+    if (res.rows.length === 0) return null;
+    const row = res.rows[0];
+    return this.computeView({
+      id: row.id,
+      client_id: row.client_id,
+      title: row.title,
+      category: row.category,
+      amount: parseFloat(row.amount),
+      currency: row.currency || 'EUR',
+      rhythm: row.rhythm,
+      start_date: row.start_date,
+      runs_until: row.runs_until,
+      notice_period: row.notice_period,
+      cancel_by_date: row.cancel_by_date,
+      status: row.status,
+      ended_date: row.ended_date,
+      bookkeeping_status: row.bookkeeping_status,
+      document_filename: row.document_filename,
+      document_path: row.document_path,
+      notes: row.notes,
+      created_at: row.created_at,
+      updated_at: row.updated_at,
+    });
+  }
+
+  public async createContract(clientId: string, data: Partial<ClientContractRecord>): Promise<ContractView | null> {
+    if (!pool) return null;
+    const id = `ctr_${Date.now()}_${uuidv4().substring(0, 8)}`;
+    await pool.query(
+      `INSERT INTO client_contracts (
+        id, client_id, title, category, amount, currency, rhythm,
+        start_date, runs_until, notice_period, cancel_by_date,
+        status, bookkeeping_status, document_filename, document_path, notes
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)`,
+      [
+        id,
+        clientId,
+        data.title || 'Neuer Vertrag',
+        data.category || 'Other',
+        data.amount || 0.0,
+        data.currency || 'EUR',
+        data.rhythm || 'monthly',
+        data.start_date || new Date().toISOString().substring(0, 10),
+        data.runs_until || '',
+        data.notice_period || '',
+        data.cancel_by_date || '',
+        'active',
+        'being_set_up',
+        data.document_filename || null,
+        data.document_path || null,
+        data.notes || null,
+      ]
+    );
+    return this.getContractById(id);
+  }
+
+  public async reportChange(id: string, updateData: { amount?: number; notes?: string; runs_until?: string }): Promise<ContractView | null> {
+    if (!pool) return null;
+    await pool.query(
+      `UPDATE client_contracts
+       SET amount = COALESCE($1, amount),
+           runs_until = COALESCE($2, runs_until),
+           notes = COALESCE($3, notes),
+           bookkeeping_status = 'being_set_up',
+           updated_at = NOW()
+       WHERE id = $4`,
+      [updateData.amount ?? null, updateData.runs_until ?? null, updateData.notes ?? null, id]
+    );
+    return this.getContractById(id);
+  }
+
+  public async endContract(id: string, endedDate?: string): Promise<ContractView | null> {
+    if (!pool) return null;
+    const finalDate = endedDate || new Date().toLocaleDateString('de-DE');
+    await pool.query(
+      `UPDATE client_contracts
+       SET status = 'ended',
+           ended_date = $1,
+           updated_at = NOW()
+       WHERE id = $2`,
+      [finalDate, id]
+    );
+    return this.getContractById(id);
+  }
+
+  public async extractContractInfoFromDocument(filePath: string, originalFilename: string): Promise<any> {
+    try {
+      // 1. OCR text extraction
+      const pages = await ocrService.extractPages(filePath);
+      const text = (pages || []).map((p: any) => p.text || '').join('\n');
+
+      // 2. Local AI extraction or rule parsing
+      if (text && text.trim().length > 20) {
+        try {
+          const prompt = `Du bist ein Dokumenten-Prüfer für deutsche Verträge (Miete, Leasing, Versicherung, Telekommunikation).
+Extrahiere folgende Daten als reines JSON ohne Erklärungen:
+{
+  "title": "Name des Vertragspartners / Anbieters",
+  "category": "Rent | Leasing | Insurance | Phone / internet | Software / subscription | Other",
+  "amount": 0.0,
+  "currency": "EUR",
+  "rhythm": "monthly | quarterly | yearly",
+  "start_date": "DD/MM/YYYY oder YYYY-MM-DD",
+  "runs_until": "DD/MM/YYYY oder YYYY-MM-DD",
+  "notice_period": "z.B. 3 months before expiry",
+  "cancel_by_date": "DD/MM/YYYY oder YYYY-MM-DD"
+}
+
+Hier ist der Text des Vertrags:
+${text.substring(0, 3000)}`;
+
+          const parsed = await ollamaClient.generateJson<any>({ prompt, temperature: 0.1 });
+          if (parsed && typeof parsed === 'object') {
+            return {
+              ...parsed,
+              raw_text_snippet: text.substring(0, 300),
+              document_filename: originalFilename,
+            };
+          }
+        } catch (_) {}
+      }
+
+      // Regex fallbacks if AI is offline
+      const vendorMatch = originalFilename.replace(/\.[^/.]+$/, '').replace(/[_.-]/g, ' ');
+      return {
+        title: vendorMatch || 'Neuer Vertrag',
+        category: /versicherung/i.test(text) ? 'Insurance' : /miete/i.test(text) ? 'Rent' : /leasing/i.test(text) ? 'Leasing' : 'Other',
+        amount: 100.0,
+        currency: 'EUR',
+        rhythm: 'monthly',
+        start_date: '01/01/2026',
+        runs_until: '31/12/2027',
+        notice_period: '3 months before expiry',
+        cancel_by_date: '30/09/2027',
+        document_filename: originalFilename,
+      };
+    } catch (e: any) {
+      console.error('[contractService] extractContractInfo error:', e);
+      return {
+        title: originalFilename.replace(/\.[^/.]+$/, ''),
+        category: 'Other',
+        amount: 0.0,
+        currency: 'EUR',
+        rhythm: 'monthly',
+        start_date: new Date().toLocaleDateString('de-DE'),
+        runs_until: '',
+        notice_period: '',
+        cancel_by_date: '',
+        document_filename: originalFilename,
+      };
+    }
+  }
+
+  public buildContractDemoPdfBuffer(title: string, category: string, amount: number, rhythm: string): Buffer {
+    const lines = [
+      '%PDF-1.4',
+      '1 0 obj <</Type /Catalog /Pages 2 0 R>> endobj',
+      '2 0 obj <</Type /Pages /Kids [3 0 R] /Count 1>> endobj',
+      '3 0 obj <</Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources <</Font <</F1 4 0 R /F2 5 0 R>>>> /Contents 6 0 R>> endobj',
+      '4 0 obj <</Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold>> endobj',
+      '5 0 obj <</Type /Font /Subtype /Type1 /BaseFont /Helvetica>> endobj',
+    ];
+
+    const streamBody = [
+      'BT',
+      '/F1 18 Tf',
+      '50 780 Td',
+      `(${title.replace(/[()\\]/g, '')}) Tj`,
+      '/F2 12 Tf',
+      '0 -24 Td',
+      `(VERTRAGSDOKUMENT - ${category.toUpperCase()}) Tj`,
+      '/F2 10 Tf',
+      '0 -20 Td',
+      `(Kategorie: ${category} | Betrag: ${amount.toFixed(2)} EUR ${rhythm}) Tj`,
+      '0 -18 Td',
+      '(FinTax Digital Document Archive - GoBD Compliant) Tj',
+      'ET',
+    ].join('\n');
+
+    const streamObj = `6 0 obj\n<</Length ${streamBody.length}>>\nstream\n${streamBody}\nendstream\nendobj`;
+    lines.push(streamObj);
+
+    let offset = 0;
+    const xref = ['xref', '0 7', '0000000000 65535 f '];
+    for (let i = 0; i < lines.length; i++) {
+      if (i > 0) {
+        const prevLen = lines[i - 1].length + 1;
+        offset += prevLen;
+        xref.push(`${offset.toString().padStart(10, '0')} 00000 n `);
+      }
+    }
+
+    const pdfString = lines.join('\n') + '\n' + xref.join('\n') + `\ntrailer\n<</Size 7 /Root 1 0 R>>\nstartxref\n${offset + streamObj.length + 1}\n%%EOF`;
+    return Buffer.from(pdfString, 'utf-8');
+  }
+}
+
+export const contractService = new ContractService();

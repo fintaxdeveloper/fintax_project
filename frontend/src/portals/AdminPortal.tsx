@@ -4,6 +4,16 @@ import { useSnackbar } from '../context/SnackbarContext';
 import type { Language } from '../translations';
 import { FileExplorer } from '../components/FileExplorer';
 import { AdminClientWorkspace } from '../components/AdminClientWorkspace';
+import { AdminCompanyDetailsPanel } from '../components/AdminCompanyDetailsPanel';
+import { AdminClientOverviewPanel } from '../components/AdminClientOverviewPanel';
+import { AdminTodosPanel } from '../components/AdminTodosPanel';
+import { AdminCrmPanel } from '../components/AdminCrmPanel';
+import { AdminCalendarPanel } from '../components/AdminCalendarPanel';
+import { AdminContractsQueuePanel } from '../components/AdminContractsQueuePanel';
+import { AdminCorrespondenceQueuePanel } from '../components/AdminCorrespondenceQueuePanel';
+import { AdminBookkeepingPanel } from '../components/AdminBookkeepingPanel';
+import { AdminPayrollPanel } from '../components/AdminPayrollPanel';
+import type { AdminTabType } from '../components/Sidebar';
 import { openAuthenticatedFileInNewTab, downloadAuthenticatedFile, fetchAuthenticatedBlobUrl } from '../utils/authFile';
 import {
   ShieldCheck,
@@ -32,8 +42,8 @@ import {
 
 const API_BASE =
   typeof window !== 'undefined' &&
-  window.location.hostname !== 'localhost' &&
-  window.location.hostname !== '127.0.0.1'
+    window.location.hostname !== 'localhost' &&
+    window.location.hostname !== '127.0.0.1'
     ? '/api'
     : 'http://127.0.0.1:5000/api';
 
@@ -109,15 +119,15 @@ interface DeletionRequest {
 
 export const AdminPortal: React.FC<{
   lang: Language;
-  externalTab?: 'USERS' | 'ASSIGNMENTS' | 'DELETIONS' | 'FOLDERS' | 'AUDIT';
-  onTabChange?: (tab: 'USERS' | 'ASSIGNMENTS' | 'DELETIONS' | 'FOLDERS' | 'AUDIT') => void;
+  externalTab?: AdminTabType;
+  onTabChange?: (tab: AdminTabType) => void;
 }> = ({ lang, externalTab, onTabChange }) => {
   const isDe = lang === 'de';
   const { user: currentAdmin, token } = useAuth();
   const { success, error, info } = useSnackbar();
-  const [internalTab, setInternalTab] = useState<'USERS' | 'ASSIGNMENTS' | 'DELETIONS' | 'FOLDERS' | 'AUDIT'>('USERS');
+  const [internalTab, setInternalTab] = useState<AdminTabType>('CLIENT_OVERVIEW');
   const activeTab = externalTab || internalTab;
-  const setActiveTab = (t: 'USERS' | 'ASSIGNMENTS' | 'DELETIONS' | 'FOLDERS' | 'AUDIT') => {
+  const setActiveTab = (t: AdminTabType) => {
     setInternalTab(t);
     if (onTabChange) onTabChange(t);
   };
@@ -129,6 +139,19 @@ export const AdminPortal: React.FC<{
   const [deletionRequests, setDeletionRequests] = useState<DeletionRequest[]>([]);
   const [clientFolderList, setClientFolderList] = useState<string[]>([]);
   const [selectedClientForTree, setSelectedClientForTree] = useState<string>('ALL');
+  const [selectedTodoClientId, setSelectedTodoClientId] = useState<string | null>(null);
+  const [overdueTodosBadge, setOverdueTodosBadge] = useState<number>(0);
+  const [selectedCrmClientId, setSelectedCrmClientId] = useState<string | null>(null);
+  const [crmDueBadge, setCrmDueBadge] = useState<number>(0);
+  const [calendarTodayBadge, setCalendarTodayBadge] = useState<number>(0);
+  const [selectedContractClientId, setSelectedContractClientId] = useState<string | null>(null);
+  const [contractsOpenBadge, setContractsOpenBadge] = useState<number>(0);
+  const [selectedCorrClientId, setSelectedCorrClientId] = useState<string | null>(null);
+  const [corrOpenBadge, setCorrOpenBadge] = useState<number>(0);
+  const [selectedFibuClientId, setSelectedFibuClientId] = useState<string | null>(null);
+  const [fibuOpenBadge, setFibuOpenBadge] = useState<number>(0);
+  const [selectedPayrollClientId, setSelectedPayrollClientId] = useState<string | null>(null);
+  const [payrollOpenBadge, setPayrollOpenBadge] = useState<number>(0);
 
   const [loading, setLoading] = useState(true);
   const [auditFilter, setAuditFilter] = useState('ALL');
@@ -182,32 +205,45 @@ export const AdminPortal: React.FC<{
 
   const fetchData = async () => {
     setLoading(true);
+    const fetchWithTimeout = async (url: string, headers: Record<string, string>) => {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 5000);
+      try {
+        const res = await fetch(url, { headers, signal: controller.signal });
+        clearTimeout(timer);
+        return res;
+      } catch (err) {
+        clearTimeout(timer);
+        throw err;
+      }
+    };
+
     try {
       const headers: Record<string, string> = {};
       if (token) headers['Authorization'] = `Bearer ${token}`;
 
-      const [uRes, lRes, aRes, dRes, cRes, docRes] = await Promise.all([
-        fetch(`${API_BASE}/admin/users`, { headers }),
-        fetch(`${API_BASE}/admin/audit-logs`, { headers }),
-        fetch(`${API_BASE}/admin/assignments`, { headers }),
-        fetch(`${API_BASE}/admin/deletion-requests`, { headers }),
-        fetch(`${API_BASE}/storage/clients`, { headers }),
-        fetch(`${API_BASE}/documents`, { headers }),
+      const [uRes, lRes, aRes, dRes, cRes, docRes] = await Promise.allSettled([
+        fetchWithTimeout(`${API_BASE}/admin/users`, headers),
+        fetchWithTimeout(`${API_BASE}/admin/audit-logs`, headers),
+        fetchWithTimeout(`${API_BASE}/admin/assignments`, headers),
+        fetchWithTimeout(`${API_BASE}/admin/deletion-requests`, headers),
+        fetchWithTimeout(`${API_BASE}/storage/clients`, headers),
+        fetchWithTimeout(`${API_BASE}/documents`, headers),
       ]);
 
-      if (uRes.ok) setUsers(await uRes.json());
-      if (lRes.ok) setLogs(await lRes.json());
-      if (aRes.ok) setAssignments(await aRes.json());
-      if (dRes.ok) setDeletionRequests(await dRes.json());
-      if (cRes.ok) {
-        const clients = await cRes.json();
-        setClientFolderList(clients);
-        if (clients.length > 0 && !selectedClientForTree) {
+      if (uRes.status === 'fulfilled' && uRes.value.ok) setUsers(await uRes.value.json());
+      if (lRes.status === 'fulfilled' && lRes.value.ok) setLogs(await lRes.value.json());
+      if (aRes.status === 'fulfilled' && aRes.value.ok) setAssignments(await aRes.value.json());
+      if (dRes.status === 'fulfilled' && dRes.value.ok) setDeletionRequests(await dRes.value.json());
+      if (cRes.status === 'fulfilled' && cRes.value.ok) {
+        const clients = await cRes.value.json();
+        setClientFolderList(Array.isArray(clients) ? clients : []);
+        if (Array.isArray(clients) && clients.length > 0 && !selectedClientForTree) {
           setSelectedClientForTree(clients[0]);
         }
       }
-      if (docRes.ok) {
-        const docs = await docRes.json();
+      if (docRes.status === 'fulfilled' && docRes.value.ok) {
+        const docs = await docRes.value.json();
         setAllDocuments(Array.isArray(docs) ? docs : []);
       }
     } catch (err) {
@@ -303,7 +339,7 @@ export const AdminPortal: React.FC<{
 
       // Year Filter
       if (docYearFilter !== 'ALL') {
-        const hasYear = path.includes(docYearFilter) || 
+        const hasYear = path.includes(docYearFilter) ||
           (d.uploaded_at && new Date(d.uploaded_at).getFullYear().toString() === docYearFilter);
         if (!hasYear) return false;
       }
@@ -756,458 +792,458 @@ export const AdminPortal: React.FC<{
           onSuccess={(msg) => success(msg)}
           renderAllDocsSection={() => (
             <>
-        {/* Filter Toolbar Card */}
-        <div style={{
-          background: '#ffffff',
-          borderRadius: '1rem',
-          padding: '1.25rem 1.5rem',
-          border: '1px solid #e2e8f0',
-          boxShadow: '0 1px 3px rgba(0,0,0,0.05)',
-          display: 'flex',
-          flexDirection: 'column',
-          gap: '1rem',
-        }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.75rem' }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontSize: '0.9375rem', fontWeight: 800, color: '#0f172a' }}>
-              <Filter size={18} color="#2563eb" />
-              {isDe ? 'Belege filtern & durchsuchen' : 'Filter & Search Client Documents'}
-              <span style={{
-                background: '#eff6ff',
-                color: '#1d4ed8',
-                fontSize: '0.75rem',
-                fontWeight: 800,
-                padding: '0.2rem 0.65rem',
-                borderRadius: '9999px',
+              {/* Filter Toolbar Card */}
+              <div style={{
+                background: '#ffffff',
+                borderRadius: '1rem',
+                padding: '1.25rem 1.5rem',
+                border: '1px solid #e2e8f0',
+                boxShadow: '0 1px 3px rgba(0,0,0,0.05)',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '1rem',
               }}>
-                {filteredClientDocs.length} / {currentClientDocs.length} {isDe ? 'Belege angezeigt' : 'documents shown'}
-              </span>
-            </div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.75rem' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontSize: '0.9375rem', fontWeight: 800, color: '#0f172a' }}>
+                    <Filter size={18} color="#2563eb" />
+                    {isDe ? 'Belege filtern & durchsuchen' : 'Filter & Search Client Documents'}
+                    <span style={{
+                      background: '#eff6ff',
+                      color: '#1d4ed8',
+                      fontSize: '0.75rem',
+                      fontWeight: 800,
+                      padding: '0.2rem 0.65rem',
+                      borderRadius: '9999px',
+                    }}>
+                      {filteredClientDocs.length} / {currentClientDocs.length} {isDe ? 'Belege angezeigt' : 'documents shown'}
+                    </span>
+                  </div>
 
-            {isDocFilterActive && (
-              <button
-                type="button"
-                onClick={resetDocFilters}
-                style={{
-                  background: '#f1f5f9',
-                  color: '#475569',
-                  border: '1px solid #cbd5e1',
-                  padding: '0.35rem 0.85rem',
-                  borderRadius: '0.5rem',
-                  fontSize: '0.75rem',
-                  fontWeight: 700,
-                  cursor: 'pointer',
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: '0.35rem',
-                }}
-              >
-                <X size={13} />
-                {isDe ? 'Filter zurücksetzen' : 'Reset Filters'}
-              </button>
-            )}
-          </div>
+                  {isDocFilterActive && (
+                    <button
+                      type="button"
+                      onClick={resetDocFilters}
+                      style={{
+                        background: '#f1f5f9',
+                        color: '#475569',
+                        border: '1px solid #cbd5e1',
+                        padding: '0.35rem 0.85rem',
+                        borderRadius: '0.5rem',
+                        fontSize: '0.75rem',
+                        fontWeight: 700,
+                        cursor: 'pointer',
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: '0.35rem',
+                      }}
+                    >
+                      <X size={13} />
+                      {isDe ? 'Filter zurücksetzen' : 'Reset Filters'}
+                    </button>
+                  )}
+                </div>
 
-          {/* Filter Inputs Grid */}
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '0.75rem', alignItems: 'center' }}>
-            {/* Search Input */}
-            <div className="fintax-filter-search" style={{ position: 'relative', gridColumn: 'span 2' }}>
-              <Search size={16} color="#94a3b8" style={{ position: 'absolute', left: '0.85rem', top: '50%', transform: 'translateY(-50%)' }} />
-              <input
-                type="text"
-                value={docSearchQuery}
-                onChange={(e) => setDocSearchQuery(e.target.value)}
-                placeholder={isDe ? 'Dateiname, Belegnr., Pfad suchen...' : 'Search filename, document #, path...'}
-                style={{
-                  width: '100%',
-                  padding: '0.625rem 0.875rem 0.625rem 2.35rem',
-                  borderRadius: '0.5rem',
-                  border: '1.5px solid #cbd5e1',
-                  fontSize: '0.875rem',
-                  color: '#0f172a',
-                  fontWeight: 600,
-                  outline: 'none',
-                  boxSizing: 'border-box',
-                }}
-              />
-              {docSearchQuery && (
-                <button
-                  type="button"
-                  onClick={() => setDocSearchQuery('')}
-                  style={{ position: 'absolute', right: '0.625rem', top: '50%', transform: 'translateY(-50%)', background: 'none', border: 'none', cursor: 'pointer', color: '#94a3b8' }}
-                >
-                  <X size={15} />
-                </button>
-              )}
-            </div>
-
-            {/* Year Filter */}
-            <div>
-              <select
-                value={docYearFilter}
-                onChange={(e) => setDocYearFilter(e.target.value)}
-                style={{
-                  width: '100%',
-                  padding: '0.625rem 0.75rem',
-                  borderRadius: '0.5rem',
-                  border: '1.5px solid #cbd5e1',
-                  fontSize: '0.8125rem',
-                  fontWeight: 700,
-                  color: '#0f172a',
-                  backgroundColor: '#ffffff',
-                }}
-              >
-                <option value="ALL">📅 {isDe ? 'Alle Jahre' : 'All Years'}</option>
-                {availableYears.map((yr) => (
-                  <option key={yr} value={yr}>{yr}</option>
-                ))}
-              </select>
-            </div>
-
-            {/* Month Filter */}
-            <div>
-              <select
-                value={docMonthFilter}
-                onChange={(e) => setDocMonthFilter(e.target.value)}
-                style={{
-                  width: '100%',
-                  padding: '0.625rem 0.75rem',
-                  borderRadius: '0.5rem',
-                  border: '1.5px solid #cbd5e1',
-                  fontSize: '0.8125rem',
-                  fontWeight: 700,
-                  color: '#0f172a',
-                  backgroundColor: '#ffffff',
-                }}
-              >
-                <option value="ALL">🗓️ {isDe ? 'Alle Monate' : 'All Months'}</option>
-                {Object.entries(monthNames).map(([num, nameObj]) => (
-                  <option key={num} value={num}>
-                    {isDe ? nameObj.de : nameObj.en}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            {/* Category Filter */}
-            <div>
-              <select
-                value={docCategoryFilter}
-                onChange={(e) => setDocCategoryFilter(e.target.value)}
-                style={{
-                  width: '100%',
-                  padding: '0.625rem 0.75rem',
-                  borderRadius: '0.5rem',
-                  border: '1.5px solid #cbd5e1',
-                  fontSize: '0.8125rem',
-                  fontWeight: 700,
-                  color: '#0f172a',
-                  backgroundColor: '#ffffff',
-                }}
-              >
-                <option value="ALL">🗂️ {isDe ? 'Alle Kategorien' : 'All Categories'}</option>
-                <option value="01_FiBu">01_FiBu (Financial Accounting)</option>
-                <option value="00_Schriftverkehr">00_Schriftverkehr (Correspondence)</option>
-                <option value="02_LoBu">02_LoBu (Payroll)</option>
-                <option value="03_Agenda">03_Agenda / 00_CSV</option>
-              </select>
-            </div>
-
-            {/* Document Type Filter */}
-            <div>
-              <select
-                value={docTypeFilter}
-                onChange={(e) => setDocTypeFilter(e.target.value)}
-                style={{
-                  width: '100%',
-                  padding: '0.625rem 0.75rem',
-                  borderRadius: '0.5rem',
-                  border: '1.5px solid #cbd5e1',
-                  fontSize: '0.8125rem',
-                  fontWeight: 700,
-                  color: '#0f172a',
-                  backgroundColor: '#ffffff',
-                }}
-              >
-                <option value="ALL">📄 {isDe ? 'Alle Belegarten' : 'All Document Types'}</option>
-                <option value="BANK">{isDe ? 'Kontoauszug (Bank)' : 'Bank Statement'}</option>
-                <option value="INVOICE">{isDe ? 'Rechnung (Ein-/Verkauf)' : 'Invoice (Purchase/Sale)'}</option>
-                <option value="CASH">{isDe ? 'Kassenbeleg (Bargeld)' : 'Cash Receipt'}</option>
-                <option value="OTHER">{isDe ? 'Sonstige Dokumente' : 'Other Documents'}</option>
-              </select>
-            </div>
-
-            {/* Status Filter */}
-            <div>
-              <select
-                value={docStatusFilter}
-                onChange={(e) => setDocStatusFilter(e.target.value)}
-                style={{
-                  width: '100%',
-                  padding: '0.625rem 0.75rem',
-                  borderRadius: '0.5rem',
-                  border: '1.5px solid #cbd5e1',
-                  fontSize: '0.8125rem',
-                  fontWeight: 700,
-                  color: '#0f172a',
-                  backgroundColor: '#ffffff',
-                }}
-              >
-                <option value="ALL">🏷️ {isDe ? 'Alle Status' : 'All Statuses'}</option>
-                <option value="VERIFIED">{isDe ? 'Verifiziert / Freigegeben' : 'Verified / Approved'}</option>
-                <option value="EXPORTED">{isDe ? 'Exportiert (DATEV)' : 'Exported (DATEV)'}</option>
-                <option value="PROCESSING">{isDe ? 'In Verarbeitung' : 'Processing'}</option>
-                <option value="READY">{isDe ? 'Bereit' : 'Ready'}</option>
-              </select>
-            </div>
-          </div>
-        </div>
-
-        {/* Documents Table Card */}
-        <div style={{
-          background: '#ffffff',
-          borderRadius: '1rem',
-          border: '1px solid #e2e8f0',
-          overflow: 'hidden',
-          boxShadow: '0 1px 3px rgba(0,0,0,0.05)',
-        }}>
-          {filteredClientDocs.length === 0 ? (
-            <div style={{ textAlign: 'center', padding: '4rem 1.5rem', color: '#64748b' }}>
-              <FolderOpen size={48} color="#94a3b8" style={{ margin: '0 auto 1rem auto' }} />
-              <div style={{ fontSize: '1.125rem', fontWeight: 800, color: '#0f172a' }}>
-                {currentClientDocs.length === 0
-                  ? (isDe ? 'Keine Belege für diesen Mandanten gefunden.' : 'No documents uploaded for this client yet.')
-                  : (isDe ? 'Keine Belege entsprechen den aktuellen Filtern.' : 'No documents match the current filter criteria.')}
-              </div>
-              <div style={{ fontSize: '0.875rem', marginTop: '0.5rem' }}>
-                {currentClientDocs.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={resetDocFilters}
-                    style={{ background: '#2563eb', color: '#ffffff', border: 'none', padding: '0.5rem 1rem', borderRadius: '0.5rem', fontSize: '0.8125rem', fontWeight: 700, cursor: 'pointer' }}
-                  >
-                    {isDe ? 'Filter zurücksetzen' : 'Reset Filters'}
-                  </button>
-                )}
-              </div>
-            </div>
-          ) : (
-            <div style={{ overflowX: 'auto' }}>
-              <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.875rem', textAlign: 'left' }}>
-                <thead>
-                  <tr style={{ background: '#f8fafc', borderBottom: '2px solid #e2e8f0', color: '#475569', fontSize: '0.75rem', textTransform: 'uppercase' }}>
-                    <th style={{ padding: '0.875rem 1.25rem' }}>{isDe ? 'Dokument / Dateiname' : 'Document / Filename'}</th>
-                    <th style={{ padding: '0.875rem 1.25rem' }}>{isDe ? 'Kategorie & Typ' : 'Category & Type'}</th>
-                    <th style={{ padding: '0.875rem 1.25rem' }}>{isDe ? 'Upload-Datum' : 'Upload Date'}</th>
-                    <th style={{ padding: '0.875rem 1.25rem' }}>{isDe ? 'Dateigröße' : 'File Size'}</th>
-                    <th style={{ padding: '0.875rem 1.25rem' }}>{isDe ? 'Status' : 'Status'}</th>
-                    <th style={{ padding: '0.875rem 1.25rem', textAlign: 'right' }}>{isDe ? 'Aktionen' : 'Actions'}</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {filteredClientDocs.map((doc) => {
-                    const isPdf = (doc.original_filename || '').toLowerCase().endsWith('.pdf');
-                    const isCsv = (doc.original_filename || '').toLowerCase().endsWith('.csv');
-                    const isXlsx = (doc.original_filename || '').toLowerCase().endsWith('.xlsx') || (doc.original_filename || '').toLowerCase().endsWith('.xls');
-
-                    return (
-                      <tr
-                        key={doc.id}
-                        style={{ borderBottom: '1px solid #f1f5f9', transition: 'background 0.15s ease' }}
-                        onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = '#f8fafc'; }}
-                        onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = 'transparent'; }}
+                {/* Filter Inputs Grid */}
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '0.75rem', alignItems: 'center' }}>
+                  {/* Search Input */}
+                  <div className="fintax-filter-search" style={{ position: 'relative', gridColumn: 'span 2' }}>
+                    <Search size={16} color="#94a3b8" style={{ position: 'absolute', left: '0.85rem', top: '50%', transform: 'translateY(-50%)' }} />
+                    <input
+                      type="text"
+                      value={docSearchQuery}
+                      onChange={(e) => setDocSearchQuery(e.target.value)}
+                      placeholder={isDe ? 'Dateiname, Belegnr., Pfad suchen...' : 'Search filename, document #, path...'}
+                      style={{
+                        width: '100%',
+                        padding: '0.625rem 0.875rem 0.625rem 2.35rem',
+                        borderRadius: '0.5rem',
+                        border: '1.5px solid #cbd5e1',
+                        fontSize: '0.875rem',
+                        color: '#0f172a',
+                        fontWeight: 600,
+                        outline: 'none',
+                        boxSizing: 'border-box',
+                      }}
+                    />
+                    {docSearchQuery && (
+                      <button
+                        type="button"
+                        onClick={() => setDocSearchQuery('')}
+                        style={{ position: 'absolute', right: '0.625rem', top: '50%', transform: 'translateY(-50%)', background: 'none', border: 'none', cursor: 'pointer', color: '#94a3b8' }}
                       >
-                        <td style={{ padding: '0.875rem 1.25rem', maxWidth: '340px' }}>
-                          <div style={{ display: 'flex', alignItems: 'flex-start', gap: '0.75rem' }}>
-                            <div style={{
-                              marginTop: '2px',
-                              padding: '0.4rem',
-                              borderRadius: '0.375rem',
-                              background: isPdf ? '#fee2e2' : isCsv ? '#e0f2fe' : isXlsx ? '#dcfce7' : '#f1f5f9',
-                              color: isPdf ? '#dc2626' : isCsv ? '#0284c7' : isXlsx ? '#16a34a' : '#64748b',
-                              display: 'flex',
-                              alignItems: 'center',
-                              justifyContent: 'center',
-                            }}>
-                              {isPdf ? <FileText size={18} /> : isCsv ? <FileCode size={18} /> : isXlsx ? <FileSpreadsheet size={18} /> : <File size={18} />}
-                            </div>
-                            <div style={{ overflow: 'hidden' }}>
-                              <div
-                                title={doc.original_filename}
-                                onClick={() => setPreviewDoc(doc)}
-                                style={{
-                                  fontWeight: 700,
-                                  color: '#0f172a',
-                                  overflow: 'hidden',
-                                  textOverflow: 'ellipsis',
-                                  whiteSpace: 'nowrap',
-                                  cursor: 'pointer',
-                                }}
-                              >
-                                {doc.original_filename}
-                              </div>
-                              <div style={{ fontSize: '0.75rem', color: '#64748b', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: '300px' }}>
-                                {doc.relative_path || doc.file_path || '—'}
-                              </div>
-                            </div>
-                          </div>
-                        </td>
+                        <X size={15} />
+                      </button>
+                    )}
+                  </div>
 
-                        <td style={{ padding: '0.875rem 1.25rem' }}>
-                          <div style={{ display: 'flex', flexDirection: 'column', gap: '0.25rem', alignItems: 'flex-start' }}>
-                            <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                              <span style={{
-                                background: doc.category.includes('01_FiBu') ? '#eff6ff' : doc.category.includes('02_LoBu') ? '#faf5ff' : '#fef3c7',
-                                color: doc.category.includes('01_FiBu') ? '#1d4ed8' : doc.category.includes('02_LoBu') ? '#7e22ce' : '#b45309',
-                                padding: '0.2rem 0.6rem',
-                                borderRadius: '0.375rem',
-                                fontSize: '0.75rem',
-                                fontWeight: 700,
-                              }}>
-                                {doc.category}
-                              </span>
-                              {(() => {
-                                const rawCh = (doc as any).paymentChannel || (
-                                  (doc as any).uploadSlot === 'Kontoauszug' ? 'statement' :
-                                  (doc as any).uploadSlot === 'Bankbelege' ? 'bank' :
-                                  (doc as any).uploadSlot === 'Kassebelege' ? 'kasse' :
-                                  /kontoauszug|1200[-_ ]?bank/i.test(doc.original_filename || '') ? 'statement' :
-                                  /kasse/i.test(doc.original_filename || '') ? 'kasse' :
-                                  /bankbeleg/i.test(doc.original_filename || '') ? 'bank' :
-                                  'unknown'
-                                );
-                                const badgeMap: Record<string, { label: string; bg: string; color: string; border: string; icon: string }> = {
-                                  statement: { label: 'Kontoauszug', bg: '#eff6ff', color: '#1d4ed8', border: '#bfdbfe', icon: '🏛️' },
-                                  bank: { label: 'Bank', bg: '#ecfdf5', color: '#047857', border: '#a7f3d0', icon: '💳' },
-                                  kasse: { label: 'Kasse', bg: '#fffbeb', color: '#b45309', border: '#fde68a', icon: '🪙' },
-                                  unknown: { label: 'Sonstiges', bg: '#f8fafc', color: '#475569', border: '#cbd5e1', icon: '📄' },
-                                };
-                                const cfg = badgeMap[rawCh] || badgeMap.unknown;
-                                return (
-                                  <span
-                                    style={{
-                                      fontSize: '0.72rem',
+                  {/* Year Filter */}
+                  <div>
+                    <select
+                      value={docYearFilter}
+                      onChange={(e) => setDocYearFilter(e.target.value)}
+                      style={{
+                        width: '100%',
+                        padding: '0.625rem 0.75rem',
+                        borderRadius: '0.5rem',
+                        border: '1.5px solid #cbd5e1',
+                        fontSize: '0.8125rem',
+                        fontWeight: 700,
+                        color: '#0f172a',
+                        backgroundColor: '#ffffff',
+                      }}
+                    >
+                      <option value="ALL">📅 {isDe ? 'Alle Jahre' : 'All Years'}</option>
+                      {availableYears.map((yr) => (
+                        <option key={yr} value={yr}>{yr}</option>
+                      ))}
+                    </select>
+                  </div>
+
+                  {/* Month Filter */}
+                  <div>
+                    <select
+                      value={docMonthFilter}
+                      onChange={(e) => setDocMonthFilter(e.target.value)}
+                      style={{
+                        width: '100%',
+                        padding: '0.625rem 0.75rem',
+                        borderRadius: '0.5rem',
+                        border: '1.5px solid #cbd5e1',
+                        fontSize: '0.8125rem',
+                        fontWeight: 700,
+                        color: '#0f172a',
+                        backgroundColor: '#ffffff',
+                      }}
+                    >
+                      <option value="ALL">🗓️ {isDe ? 'Alle Monate' : 'All Months'}</option>
+                      {Object.entries(monthNames).map(([num, nameObj]) => (
+                        <option key={num} value={num}>
+                          {isDe ? nameObj.de : nameObj.en}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  {/* Category Filter */}
+                  <div>
+                    <select
+                      value={docCategoryFilter}
+                      onChange={(e) => setDocCategoryFilter(e.target.value)}
+                      style={{
+                        width: '100%',
+                        padding: '0.625rem 0.75rem',
+                        borderRadius: '0.5rem',
+                        border: '1.5px solid #cbd5e1',
+                        fontSize: '0.8125rem',
+                        fontWeight: 700,
+                        color: '#0f172a',
+                        backgroundColor: '#ffffff',
+                      }}
+                    >
+                      <option value="ALL">🗂️ {isDe ? 'Alle Kategorien' : 'All Categories'}</option>
+                      <option value="01_FiBu">01_FiBu (Financial Accounting)</option>
+                      <option value="00_Schriftverkehr">00_Schriftverkehr (Correspondence)</option>
+                      <option value="02_LoBu">02_LoBu (Payroll)</option>
+                      <option value="03_Agenda">03_Agenda / 00_CSV</option>
+                    </select>
+                  </div>
+
+                  {/* Document Type Filter */}
+                  <div>
+                    <select
+                      value={docTypeFilter}
+                      onChange={(e) => setDocTypeFilter(e.target.value)}
+                      style={{
+                        width: '100%',
+                        padding: '0.625rem 0.75rem',
+                        borderRadius: '0.5rem',
+                        border: '1.5px solid #cbd5e1',
+                        fontSize: '0.8125rem',
+                        fontWeight: 700,
+                        color: '#0f172a',
+                        backgroundColor: '#ffffff',
+                      }}
+                    >
+                      <option value="ALL">📄 {isDe ? 'Alle Belegarten' : 'All Document Types'}</option>
+                      <option value="BANK">{isDe ? 'Kontoauszug (Bank)' : 'Bank Statement'}</option>
+                      <option value="INVOICE">{isDe ? 'Rechnung (Ein-/Verkauf)' : 'Invoice (Purchase/Sale)'}</option>
+                      <option value="CASH">{isDe ? 'Kassenbeleg (Bargeld)' : 'Cash Receipt'}</option>
+                      <option value="OTHER">{isDe ? 'Sonstige Dokumente' : 'Other Documents'}</option>
+                    </select>
+                  </div>
+
+                  {/* Status Filter */}
+                  <div>
+                    <select
+                      value={docStatusFilter}
+                      onChange={(e) => setDocStatusFilter(e.target.value)}
+                      style={{
+                        width: '100%',
+                        padding: '0.625rem 0.75rem',
+                        borderRadius: '0.5rem',
+                        border: '1.5px solid #cbd5e1',
+                        fontSize: '0.8125rem',
+                        fontWeight: 700,
+                        color: '#0f172a',
+                        backgroundColor: '#ffffff',
+                      }}
+                    >
+                      <option value="ALL">🏷️ {isDe ? 'Alle Status' : 'All Statuses'}</option>
+                      <option value="VERIFIED">{isDe ? 'Verifiziert / Freigegeben' : 'Verified / Approved'}</option>
+                      <option value="EXPORTED">{isDe ? 'Exportiert (DATEV)' : 'Exported (DATEV)'}</option>
+                      <option value="PROCESSING">{isDe ? 'In Verarbeitung' : 'Processing'}</option>
+                      <option value="READY">{isDe ? 'Bereit' : 'Ready'}</option>
+                    </select>
+                  </div>
+                </div>
+              </div>
+
+              {/* Documents Table Card */}
+              <div style={{
+                background: '#ffffff',
+                borderRadius: '1rem',
+                border: '1px solid #e2e8f0',
+                overflow: 'hidden',
+                boxShadow: '0 1px 3px rgba(0,0,0,0.05)',
+              }}>
+                {filteredClientDocs.length === 0 ? (
+                  <div style={{ textAlign: 'center', padding: '4rem 1.5rem', color: '#64748b' }}>
+                    <FolderOpen size={48} color="#94a3b8" style={{ margin: '0 auto 1rem auto' }} />
+                    <div style={{ fontSize: '1.125rem', fontWeight: 800, color: '#0f172a' }}>
+                      {currentClientDocs.length === 0
+                        ? (isDe ? 'Keine Belege für diesen Mandanten gefunden.' : 'No documents uploaded for this client yet.')
+                        : (isDe ? 'Keine Belege entsprechen den aktuellen Filtern.' : 'No documents match the current filter criteria.')}
+                    </div>
+                    <div style={{ fontSize: '0.875rem', marginTop: '0.5rem' }}>
+                      {currentClientDocs.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={resetDocFilters}
+                          style={{ background: '#2563eb', color: '#ffffff', border: 'none', padding: '0.5rem 1rem', borderRadius: '0.5rem', fontSize: '0.8125rem', fontWeight: 700, cursor: 'pointer' }}
+                        >
+                          {isDe ? 'Filter zurücksetzen' : 'Reset Filters'}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ) : (
+                  <div style={{ overflowX: 'auto' }}>
+                    <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.875rem', textAlign: 'left' }}>
+                      <thead>
+                        <tr style={{ background: '#f8fafc', borderBottom: '2px solid #e2e8f0', color: '#475569', fontSize: '0.75rem', textTransform: 'uppercase' }}>
+                          <th style={{ padding: '0.875rem 1.25rem' }}>{isDe ? 'Dokument / Dateiname' : 'Document / Filename'}</th>
+                          <th style={{ padding: '0.875rem 1.25rem' }}>{isDe ? 'Kategorie & Typ' : 'Category & Type'}</th>
+                          <th style={{ padding: '0.875rem 1.25rem' }}>{isDe ? 'Upload-Datum' : 'Upload Date'}</th>
+                          <th style={{ padding: '0.875rem 1.25rem' }}>{isDe ? 'Dateigröße' : 'File Size'}</th>
+                          <th style={{ padding: '0.875rem 1.25rem' }}>{isDe ? 'Status' : 'Status'}</th>
+                          <th style={{ padding: '0.875rem 1.25rem', textAlign: 'right' }}>{isDe ? 'Aktionen' : 'Actions'}</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {filteredClientDocs.map((doc) => {
+                          const isPdf = (doc.original_filename || '').toLowerCase().endsWith('.pdf');
+                          const isCsv = (doc.original_filename || '').toLowerCase().endsWith('.csv');
+                          const isXlsx = (doc.original_filename || '').toLowerCase().endsWith('.xlsx') || (doc.original_filename || '').toLowerCase().endsWith('.xls');
+
+                          return (
+                            <tr
+                              key={doc.id}
+                              style={{ borderBottom: '1px solid #f1f5f9', transition: 'background 0.15s ease' }}
+                              onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = '#f8fafc'; }}
+                              onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = 'transparent'; }}
+                            >
+                              <td style={{ padding: '0.875rem 1.25rem', maxWidth: '340px' }}>
+                                <div style={{ display: 'flex', alignItems: 'flex-start', gap: '0.75rem' }}>
+                                  <div style={{
+                                    marginTop: '2px',
+                                    padding: '0.4rem',
+                                    borderRadius: '0.375rem',
+                                    background: isPdf ? '#fee2e2' : isCsv ? '#e0f2fe' : isXlsx ? '#dcfce7' : '#f1f5f9',
+                                    color: isPdf ? '#dc2626' : isCsv ? '#0284c7' : isXlsx ? '#16a34a' : '#64748b',
+                                    display: 'flex',
+                                    alignItems: 'center',
+                                    justifyContent: 'center',
+                                  }}>
+                                    {isPdf ? <FileText size={18} /> : isCsv ? <FileCode size={18} /> : isXlsx ? <FileSpreadsheet size={18} /> : <File size={18} />}
+                                  </div>
+                                  <div style={{ overflow: 'hidden' }}>
+                                    <div
+                                      title={doc.original_filename}
+                                      onClick={() => setPreviewDoc(doc)}
+                                      style={{
+                                        fontWeight: 700,
+                                        color: '#0f172a',
+                                        overflow: 'hidden',
+                                        textOverflow: 'ellipsis',
+                                        whiteSpace: 'nowrap',
+                                        cursor: 'pointer',
+                                      }}
+                                    >
+                                      {doc.original_filename}
+                                    </div>
+                                    <div style={{ fontSize: '0.75rem', color: '#64748b', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: '300px' }}>
+                                      {doc.relative_path || doc.file_path || '—'}
+                                    </div>
+                                  </div>
+                                </div>
+                              </td>
+
+                              <td style={{ padding: '0.875rem 1.25rem' }}>
+                                <div style={{ display: 'flex', flexDirection: 'column', gap: '0.25rem', alignItems: 'flex-start' }}>
+                                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                                    <span style={{
+                                      background: doc.category.includes('01_FiBu') ? '#eff6ff' : doc.category.includes('02_LoBu') ? '#faf5ff' : '#fef3c7',
+                                      color: doc.category.includes('01_FiBu') ? '#1d4ed8' : doc.category.includes('02_LoBu') ? '#7e22ce' : '#b45309',
+                                      padding: '0.2rem 0.6rem',
+                                      borderRadius: '0.375rem',
+                                      fontSize: '0.75rem',
                                       fontWeight: 700,
-                                      color: cfg.color,
-                                      background: cfg.bg,
-                                      border: `1px solid ${cfg.border}`,
-                                      padding: '2px 6px',
-                                      borderRadius: 4,
-                                      display: 'inline-flex',
+                                    }}>
+                                      {doc.category}
+                                    </span>
+                                    {(() => {
+                                      const rawCh = (doc as any).paymentChannel || (
+                                        (doc as any).uploadSlot === 'Kontoauszug' ? 'statement' :
+                                          (doc as any).uploadSlot === 'Bankbelege' ? 'bank' :
+                                            (doc as any).uploadSlot === 'Kassebelege' ? 'kasse' :
+                                              /kontoauszug|1200[-_ ]?bank/i.test(doc.original_filename || '') ? 'statement' :
+                                                /kasse/i.test(doc.original_filename || '') ? 'kasse' :
+                                                  /bankbeleg/i.test(doc.original_filename || '') ? 'bank' :
+                                                    'unknown'
+                                      );
+                                      const badgeMap: Record<string, { label: string; bg: string; color: string; border: string; icon: string }> = {
+                                        statement: { label: 'Kontoauszug', bg: '#eff6ff', color: '#1d4ed8', border: '#bfdbfe', icon: '🏛️' },
+                                        bank: { label: 'Bank', bg: '#ecfdf5', color: '#047857', border: '#a7f3d0', icon: '💳' },
+                                        kasse: { label: 'Kasse', bg: '#fffbeb', color: '#b45309', border: '#fde68a', icon: '🪙' },
+                                        unknown: { label: 'Sonstiges', bg: '#f8fafc', color: '#475569', border: '#cbd5e1', icon: '📄' },
+                                      };
+                                      const cfg = badgeMap[rawCh] || badgeMap.unknown;
+                                      return (
+                                        <span
+                                          style={{
+                                            fontSize: '0.72rem',
+                                            fontWeight: 700,
+                                            color: cfg.color,
+                                            background: cfg.bg,
+                                            border: `1px solid ${cfg.border}`,
+                                            padding: '2px 6px',
+                                            borderRadius: 4,
+                                            display: 'inline-flex',
+                                            alignItems: 'center',
+                                            gap: 3,
+                                          }}
+                                        >
+                                          <span>{cfg.icon}</span>
+                                          <span>{cfg.label}</span>
+                                        </span>
+                                      );
+                                    })()}
+                                  </div>
+                                  {doc.sub_types && doc.sub_types.length > 0 && (
+                                    <span style={{ fontSize: '0.75rem', color: '#475569' }}>
+                                      {doc.sub_types.slice(0, 2).join(', ')}
+                                    </span>
+                                  )}
+                                </div>
+                              </td>
+
+                              <td style={{ padding: '0.875rem 1.25rem', color: '#475569' }}>
+                                {doc.uploaded_at ? new Date(doc.uploaded_at).toLocaleDateString(isDe ? 'de-DE' : 'en-US', {
+                                  year: 'numeric',
+                                  month: '2-digit',
+                                  day: '2-digit',
+                                  hour: '2-digit',
+                                  minute: '2-digit',
+                                }) : '—'}
+                              </td>
+
+                              <td style={{ padding: '0.875rem 1.25rem', color: '#64748b', fontWeight: 600 }}>
+                                {formatBytes(doc.size_bytes)}
+                              </td>
+
+                              <td style={{ padding: '0.875rem 1.25rem' }}>
+                                <span style={{
+                                  padding: '0.25rem 0.625rem',
+                                  borderRadius: '0.375rem',
+                                  fontSize: '0.75rem',
+                                  fontWeight: 800,
+                                  background: doc.status === 'VERIFIED' || doc.status === 'APPROVED' ? '#dcfce7' : doc.status === 'EXPORTED' ? '#e0f2fe' : doc.status === 'PROCESSING' ? '#fef3c7' : '#f1f5f9',
+                                  color: doc.status === 'VERIFIED' || doc.status === 'APPROVED' ? '#15803d' : doc.status === 'EXPORTED' ? '#0369a1' : doc.status === 'PROCESSING' ? '#b45309' : '#475569',
+                                }}>
+                                  {doc.status === 'VERIFIED' || doc.status === 'APPROVED' ? (isDe ? '✓ Verifiziert' : '✓ Verified') :
+                                    doc.status === 'EXPORTED' ? (isDe ? '✓ Exportiert' : '✓ Exported') :
+                                      doc.status === 'PROCESSING' ? (isDe ? '⏳ In Prüfung' : '⏳ Processing') :
+                                        doc.status}
+                                </span>
+                              </td>
+
+                              <td style={{ padding: '0.875rem 1.25rem', textAlign: 'right' }}>
+                                <div style={{ display: 'flex', gap: '0.5rem', justifyContent: 'flex-end', alignItems: 'center' }}>
+                                  {/* Preview Button */}
+                                  <button
+                                    type="button"
+                                    onClick={() => setPreviewDoc(doc)}
+                                    title={isDe ? 'Beleg-Vorschau öffnen' : 'Open document preview'}
+                                    style={{
+                                      background: '#eff6ff',
+                                      color: '#2563eb',
+                                      border: '1px solid #bfdbfe',
+                                      padding: '0.4rem 0.75rem',
+                                      borderRadius: '0.5rem',
+                                      fontSize: '0.8125rem',
+                                      fontWeight: 700,
+                                      cursor: 'pointer',
+                                      display: 'flex',
                                       alignItems: 'center',
-                                      gap: 3,
+                                      gap: '0.35rem',
                                     }}
                                   >
-                                    <span>{cfg.icon}</span>
-                                    <span>{cfg.label}</span>
-                                  </span>
-                                );
-                              })()}
-                            </div>
-                            {doc.sub_types && doc.sub_types.length > 0 && (
-                              <span style={{ fontSize: '0.75rem', color: '#475569' }}>
-                                {doc.sub_types.slice(0, 2).join(', ')}
-                              </span>
-                            )}
-                          </div>
-                        </td>
+                                    <Eye size={14} />
+                                    {isDe ? 'Vorschau' : 'Preview'}
+                                  </button>
 
-                        <td style={{ padding: '0.875rem 1.25rem', color: '#475569' }}>
-                          {doc.uploaded_at ? new Date(doc.uploaded_at).toLocaleDateString(isDe ? 'de-DE' : 'en-US', {
-                            year: 'numeric',
-                            month: '2-digit',
-                            day: '2-digit',
-                            hour: '2-digit',
-                            minute: '2-digit',
-                          }) : '—'}
-                        </td>
-
-                        <td style={{ padding: '0.875rem 1.25rem', color: '#64748b', fontWeight: 600 }}>
-                          {formatBytes(doc.size_bytes)}
-                        </td>
-
-                        <td style={{ padding: '0.875rem 1.25rem' }}>
-                          <span style={{
-                            padding: '0.25rem 0.625rem',
-                            borderRadius: '0.375rem',
-                            fontSize: '0.75rem',
-                            fontWeight: 800,
-                            background: doc.status === 'VERIFIED' || doc.status === 'APPROVED' ? '#dcfce7' : doc.status === 'EXPORTED' ? '#e0f2fe' : doc.status === 'PROCESSING' ? '#fef3c7' : '#f1f5f9',
-                            color: doc.status === 'VERIFIED' || doc.status === 'APPROVED' ? '#15803d' : doc.status === 'EXPORTED' ? '#0369a1' : doc.status === 'PROCESSING' ? '#b45309' : '#475569',
-                          }}>
-                            {doc.status === 'VERIFIED' || doc.status === 'APPROVED' ? (isDe ? '✓ Verifiziert' : '✓ Verified') :
-                             doc.status === 'EXPORTED' ? (isDe ? '✓ Exportiert' : '✓ Exported') :
-                             doc.status === 'PROCESSING' ? (isDe ? '⏳ In Prüfung' : '⏳ Processing') :
-                             doc.status}
-                          </span>
-                        </td>
-
-                        <td style={{ padding: '0.875rem 1.25rem', textAlign: 'right' }}>
-                          <div style={{ display: 'flex', gap: '0.5rem', justifyContent: 'flex-end', alignItems: 'center' }}>
-                            {/* Preview Button */}
-                            <button
-                              type="button"
-                              onClick={() => setPreviewDoc(doc)}
-                              title={isDe ? 'Beleg-Vorschau öffnen' : 'Open document preview'}
-                              style={{
-                                background: '#eff6ff',
-                                color: '#2563eb',
-                                border: '1px solid #bfdbfe',
-                                padding: '0.4rem 0.75rem',
-                                borderRadius: '0.5rem',
-                                fontSize: '0.8125rem',
-                                fontWeight: 700,
-                                cursor: 'pointer',
-                                display: 'flex',
-                                alignItems: 'center',
-                                gap: '0.35rem',
-                              }}
-                            >
-                              <Eye size={14} />
-                              {isDe ? 'Vorschau' : 'Preview'}
-                            </button>
-
-                            {/* Excel Preview Export */}
-                            <button
-                              type="button"
-                              onClick={async () => {
-                                try {
-                                  const base = (doc.original_filename || 'SKR03').replace(/\.[^.]+$/, '');
-                                  await downloadAuthenticatedFile(
-                                    `${API_BASE}/documents/${doc.id}/skr03-xlsx`,
-                                    `${base}_VORSCHAU.xlsx`
-                                  );
-                                } catch (err: any) {
-                                  error(err?.message || (isDe ? 'Excel-Vorschau fehlgeschlagen.' : 'Excel preview download failed.'));
-                                }
-                              }}
-                              title={isDe ? 'Nur Lese-Vorschau (_VORSCHAU) – kein DATEV-Import' : 'Read-only preview (_VORSCHAU) – not for DATEV import'}
-                              style={{
-                                background: '#faf5ff',
-                                color: '#7e22ce',
-                                border: '1px solid #e9d5ff',
-                                padding: '0.4rem 0.65rem',
-                                borderRadius: '0.5rem',
-                                fontSize: '0.8125rem',
-                                fontWeight: 700,
-                                cursor: 'pointer',
-                                display: 'flex',
-                                alignItems: 'center',
-                                gap: '0.3rem',
-                              }}
-                            >
-                              <Download size={14} />
-                              {isDe ? 'XLSX (Vorschau)' : 'Excel Preview'}
-                            </button>
-                          </div>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </div>
+                                  {/* Excel Preview Export */}
+                                  <button
+                                    type="button"
+                                    onClick={async () => {
+                                      try {
+                                        const base = (doc.original_filename || 'SKR03').replace(/\.[^.]+$/, '');
+                                        await downloadAuthenticatedFile(
+                                          `${API_BASE}/documents/${doc.id}/skr03-xlsx`,
+                                          `${base}_VORSCHAU.xlsx`
+                                        );
+                                      } catch (err: any) {
+                                        error(err?.message || (isDe ? 'Excel-Vorschau fehlgeschlagen.' : 'Excel preview download failed.'));
+                                      }
+                                    }}
+                                    title={isDe ? 'Nur Lese-Vorschau (_VORSCHAU) – kein DATEV-Import' : 'Read-only preview (_VORSCHAU) – not for DATEV import'}
+                                    style={{
+                                      background: '#faf5ff',
+                                      color: '#7e22ce',
+                                      border: '1px solid #e9d5ff',
+                                      padding: '0.4rem 0.65rem',
+                                      borderRadius: '0.5rem',
+                                      fontSize: '0.8125rem',
+                                      fontWeight: 700,
+                                      cursor: 'pointer',
+                                      display: 'flex',
+                                      alignItems: 'center',
+                                      gap: '0.3rem',
+                                    }}
+                                  >
+                                    <Download size={14} />
+                                    {isDe ? 'XLSX (Vorschau)' : 'Excel Preview'}
+                                  </button>
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
             </>
           )}
         />
@@ -1511,6 +1547,103 @@ export const AdminPortal: React.FC<{
       <div className="fintax-tabs-bar" style={{ display: 'flex', gap: '0.5rem', borderBottom: '2px solid #e2e8f0', paddingBottom: '0.5rem', flexWrap: 'wrap' }}>
         <button
           type="button"
+          onClick={() => setActiveTab('CLIENT_OVERVIEW')}
+          style={{
+            background: activeTab === 'CLIENT_OVERVIEW' ? '#0f766e' : '#f0fdfa',
+            color: activeTab === 'CLIENT_OVERVIEW' ? '#ffffff' : '#0f766e',
+            border: '1px solid #99f6e4',
+            padding: '0.625rem 1.25rem',
+            borderRadius: '0.5rem',
+            fontWeight: 700,
+            fontSize: '0.875rem',
+            cursor: 'pointer',
+            display: 'flex',
+            alignItems: 'center',
+            gap: '0.5rem',
+          }}
+        >
+          <Users size={16} />
+          {isDe ? '📊 Mandantenübersicht' : '📊 Client overview'}
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveTab('TODOS')}
+          style={{
+            background: activeTab === 'TODOS' ? '#7c3aed' : '#f5f3ff',
+            color: activeTab === 'TODOS' ? '#ffffff' : '#6d28d9',
+            border: '1px solid #ddd6fe',
+            padding: '0.625rem 1.25rem',
+            borderRadius: '0.5rem',
+            fontWeight: 700,
+            fontSize: '0.875rem',
+            cursor: 'pointer',
+            display: 'flex',
+            alignItems: 'center',
+            gap: '0.5rem',
+          }}
+        >
+          <Clock size={16} />
+          {isDe ? 'To-dos & Fristen' : 'To-dos & deadlines'}
+          {overdueTodosBadge > 0 && (
+            <span style={{ background: '#dc2626', color: '#ffffff', padding: '0.08rem 0.45rem', borderRadius: '9999px', fontSize: '0.72rem', fontWeight: 800 }}>
+              {overdueTodosBadge}
+            </span>
+          )}
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveTab('CRM')}
+          style={{
+            background: activeTab === 'CRM' ? '#0284c7' : '#f0f9ff',
+            color: activeTab === 'CRM' ? '#ffffff' : '#0369a1',
+            border: '1px solid #bae6fd',
+            padding: '0.625rem 1.25rem',
+            borderRadius: '0.5rem',
+            fontWeight: 700,
+            fontSize: '0.875rem',
+            cursor: 'pointer',
+            display: 'flex',
+            alignItems: 'center',
+            gap: '0.5rem',
+          }}
+        >
+          <span>💬 CRM</span>
+          {crmDueBadge > 0 && (
+            <span style={{ background: '#dc2626', color: '#ffffff', padding: '0.08rem 0.45rem', borderRadius: '9999px', fontSize: '0.72rem', fontWeight: 800 }}>
+              {crmDueBadge}
+            </span>
+          )}
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveTab('CALENDAR')}
+          style={{
+            background: activeTab === 'CALENDAR' ? '#2563eb' : '#eff6ff',
+            color: activeTab === 'CALENDAR' ? '#ffffff' : '#1d4ed8',
+            border: '1px solid #bfdbfe',
+            padding: '0.625rem 1.25rem',
+            borderRadius: '0.5rem',
+            fontWeight: 700,
+            fontSize: '0.875rem',
+            cursor: 'pointer',
+            display: 'flex',
+            alignItems: 'center',
+            gap: '0.5rem',
+          }}
+        >
+          <span>📅 {isDe ? 'Kalender' : 'Calendar'}</span>
+          {calendarTodayBadge > 0 && (
+            <span style={{ background: '#1d4ed8', color: '#ffffff', padding: '0.08rem 0.45rem', borderRadius: '9999px', fontSize: '0.72rem', fontWeight: 800 }}>
+              {calendarTodayBadge}
+            </span>
+          )}
+        </button>
+
+        <button
+          type="button"
           onClick={() => setActiveTab('USERS')}
           style={{
             background: activeTab === 'USERS' ? '#2563eb' : '#eff6ff',
@@ -1600,6 +1733,129 @@ export const AdminPortal: React.FC<{
 
         <button
           type="button"
+          onClick={() => setActiveTab('COMPANY_DETAILS')}
+          style={{
+            background: activeTab === 'COMPANY_DETAILS' ? '#059669' : '#ecfdf5',
+            color: activeTab === 'COMPANY_DETAILS' ? '#ffffff' : '#059669',
+            border: 'none',
+            padding: '0.625rem 1.25rem',
+            borderRadius: '0.5rem',
+            fontWeight: 700,
+            fontSize: '0.875rem',
+            cursor: 'pointer',
+            display: 'flex',
+            alignItems: 'center',
+            gap: '0.5rem',
+          }}
+        >
+          <FileText size={16} />
+          {isDe ? '🏢 Unternehmensdetails' : '🏢 Company details'}
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveTab('CONTRACTS')}
+          style={{
+            background: activeTab === 'CONTRACTS' ? '#0f766e' : '#f0fdfa',
+            color: activeTab === 'CONTRACTS' ? '#ffffff' : '#0f766e',
+            border: '1px solid #99f6e4',
+            padding: '0.625rem 1.25rem',
+            borderRadius: '0.5rem',
+            fontWeight: 700,
+            fontSize: '0.875rem',
+            cursor: 'pointer',
+            display: 'flex',
+            alignItems: 'center',
+            gap: '0.5rem',
+          }}
+        >
+          <FileText size={16} />
+          {isDe ? '📄 Verträge' : '📄 Contracts'}
+          {contractsOpenBadge > 0 && (
+            <span style={{ background: '#0284c7', color: '#ffffff', padding: '0.08rem 0.45rem', borderRadius: '9999px', fontSize: '0.72rem', fontWeight: 800 }}>
+              {contractsOpenBadge}
+            </span>
+          )}
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveTab('CORRESPONDENCE')}
+          style={{
+            background: activeTab === 'CORRESPONDENCE' ? '#be185d' : '#fdf2f8',
+            color: activeTab === 'CORRESPONDENCE' ? '#ffffff' : '#be185d',
+            border: '1px solid #fbcfe8',
+            padding: '0.625rem 1.25rem',
+            borderRadius: '0.5rem',
+            fontWeight: 700,
+            fontSize: '0.875rem',
+            cursor: 'pointer',
+            display: 'flex',
+            alignItems: 'center',
+            gap: '0.5rem',
+          }}
+        >
+          <FileText size={16} />
+          {isDe ? '✉️ Korrespondenz' : '✉️ Correspondence'}
+          {corrOpenBadge > 0 && (
+            <span style={{ background: '#dc2626', color: '#ffffff', padding: '0.08rem 0.45rem', borderRadius: '9999px', fontSize: '0.72rem', fontWeight: 800 }}>
+              {corrOpenBadge}
+            </span>
+          )}
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveTab('BOOKKEEPING')}
+          style={{
+            background: activeTab === 'BOOKKEEPING' ? '#b45309' : '#fffbeb',
+            color: activeTab === 'BOOKKEEPING' ? '#ffffff' : '#b45309',
+            border: '1px solid #fde68a',
+            padding: '0.625rem 1.25rem',
+            borderRadius: '0.5rem',
+            fontWeight: 700,
+            fontSize: '0.875rem',
+            cursor: 'pointer',
+            display: 'flex',
+            alignItems: 'center',
+            gap: '0.5rem',
+          }}
+        >
+          <span>📒 {isDe ? 'Buchhaltung' : 'Bookkeeping'}</span>
+          {fibuOpenBadge > 0 && (
+            <span style={{ background: '#dc2626', color: '#ffffff', padding: '0.08rem 0.45rem', borderRadius: '9999px', fontSize: '0.72rem', fontWeight: 800 }}>
+              {fibuOpenBadge}
+            </span>
+          )}
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveTab('PAYROLL')}
+          style={{
+            background: activeTab === 'PAYROLL' ? '#7c3aed' : '#f5f3ff',
+            color: activeTab === 'PAYROLL' ? '#ffffff' : '#6d28d9',
+            border: '1px solid #ddd6fe',
+            padding: '0.625rem 1.25rem',
+            borderRadius: '0.5rem',
+            fontWeight: 700,
+            fontSize: '0.875rem',
+            cursor: 'pointer',
+            display: 'flex',
+            alignItems: 'center',
+            gap: '0.5rem',
+          }}
+        >
+          <span>👥 {isDe ? 'Lohn' : 'Payroll'}</span>
+          {payrollOpenBadge > 0 && (
+            <span style={{ background: '#dc2626', color: '#ffffff', padding: '0.08rem 0.45rem', borderRadius: '9999px', fontSize: '0.72rem', fontWeight: 800 }}>
+              {payrollOpenBadge}
+            </span>
+          )}
+        </button>
+
+        <button
+          type="button"
           onClick={() => setActiveTab('AUDIT')}
           style={{
             background: activeTab === 'AUDIT' ? '#2563eb' : '#eff6ff',
@@ -1619,6 +1875,123 @@ export const AdminPortal: React.FC<{
           {isDe ? 'DSGVO Audit-Logs' : 'Compliance Audit Logs'}
         </button>
       </div>
+
+      {/* TAB: CLIENT OVERVIEW (Mandantenübersicht + Single Client Page) */}
+      {activeTab === 'CLIENT_OVERVIEW' && (
+        <AdminClientOverviewPanel
+          lang={lang}
+          onOpenCompanyDetails={() => setActiveTab('COMPANY_DETAILS')}
+          onOpenTodos={(clientId) => {
+            setSelectedTodoClientId(clientId);
+            setActiveTab('TODOS');
+          }}
+          onOpenCrm={(clientId) => {
+            setSelectedCrmClientId(clientId);
+            setActiveTab('CRM');
+          }}
+          onOpenContracts={(clientId) => {
+            setSelectedContractClientId(clientId);
+            setActiveTab('CONTRACTS');
+          }}
+          onOpenCorrespondence={(clientId) => {
+            setSelectedCorrClientId(clientId);
+            setActiveTab('CORRESPONDENCE');
+          }}
+          onOpenBookkeeping={(clientId) => {
+            setSelectedFibuClientId(clientId);
+            setActiveTab('BOOKKEEPING');
+          }}
+          onOpenPayroll={(clientId) => {
+            setSelectedPayrollClientId(clientId);
+            setActiveTab('PAYROLL');
+          }}
+          onOpenClientFolders={(clientName) => {
+            const matched = clientFolderList.find((f) => f.toLowerCase().includes(clientName.toLowerCase()));
+            if (matched) setSelectedClientForTree(matched);
+            setActiveTab('FOLDERS');
+          }}
+        />
+      )}
+
+      {/* TAB: TO-DOS & DEADLINES */}
+      {activeTab === 'TODOS' && (
+        <AdminTodosPanel
+          lang={lang}
+          initialClientId={selectedTodoClientId}
+          onClearInitialClient={() => setSelectedTodoClientId(null)}
+          onOverdueCountChange={setOverdueTodosBadge}
+          onOpenClientOverview={() => setActiveTab('CLIENT_OVERVIEW')}
+        />
+      )}
+
+      {/* TAB: CRM */}
+      {activeTab === 'CRM' && (
+        <AdminCrmPanel
+          lang={lang}
+          initialClientId={selectedCrmClientId}
+          onClearInitialClient={() => setSelectedCrmClientId(null)}
+          onOpenClientOverview={() => setActiveTab('CLIENT_OVERVIEW')}
+          onDueBadgeChange={setCrmDueBadge}
+        />
+      )}
+
+      {/* TAB: CALENDAR */}
+      {activeTab === 'CALENDAR' && (
+        <AdminCalendarPanel
+          lang={lang}
+          onOpenClient={() => setActiveTab('CLIENT_OVERVIEW')}
+          onOpenCrm={(cid) => {
+            setSelectedCrmClientId(cid);
+            setActiveTab('CRM');
+          }}
+          onTodayBadgeChange={setCalendarTodayBadge}
+        />
+      )}
+
+      {/* TAB: COMPANY DETAILS */}
+      {activeTab === 'COMPANY_DETAILS' && <AdminCompanyDetailsPanel lang={lang} />}
+
+      {/* TAB: CONTRACTS QUEUE */}
+      {activeTab === 'CONTRACTS' && (
+        <AdminContractsQueuePanel
+          lang={lang}
+          initialClientId={selectedContractClientId}
+          onClearInitialClient={() => setSelectedContractClientId(null)}
+          onOpenClientOverview={() => setActiveTab('CLIENT_OVERVIEW')}
+          onOpenCountChange={setContractsOpenBadge}
+        />
+      )}
+
+      {/* TAB: CORRESPONDENCE QUEUE */}
+      {activeTab === 'CORRESPONDENCE' && (
+        <AdminCorrespondenceQueuePanel
+          lang={lang}
+          initialClientId={selectedCorrClientId}
+          onClearInitialClient={() => setSelectedCorrClientId(null)}
+          onOpenClientOverview={() => setActiveTab('CLIENT_OVERVIEW')}
+          onOpenCountChange={setCorrOpenBadge}
+        />
+      )}
+
+      {/* TAB: BOOKKEEPING (BANK + CASH) */}
+      {activeTab === 'BOOKKEEPING' && (
+        <AdminBookkeepingPanel
+          lang={lang}
+          initialClientId={selectedFibuClientId}
+          onClearInitialClient={() => setSelectedFibuClientId(null)}
+          onOpenCountChange={setFibuOpenBadge}
+        />
+      )}
+
+      {/* TAB: PAYROLL (LOHNBUCHHALTUNG) */}
+      {activeTab === 'PAYROLL' && (
+        <AdminPayrollPanel
+          lang={lang}
+          initialClientId={selectedPayrollClientId}
+          onClearInitialClient={() => setSelectedPayrollClientId(null)}
+          onOpenCountChange={setPayrollOpenBadge}
+        />
+      )}
 
       {/* TAB 1: USERS & ROLES */}
       {activeTab === 'USERS' && (
@@ -1840,8 +2213,8 @@ export const AdminPortal: React.FC<{
                         background: u.role === 'ADMIN'
                           ? 'linear-gradient(135deg, #be185d, #ec4899)'
                           : u.role === 'STAFF'
-                          ? 'linear-gradient(135deg, #1d4ed8, #3b82f6)'
-                          : 'linear-gradient(135deg, #059669, #10b981)',
+                            ? 'linear-gradient(135deg, #1d4ed8, #3b82f6)'
+                            : 'linear-gradient(135deg, #059669, #10b981)',
                         color: '#ffffff',
                         display: 'flex',
                         alignItems: 'center',

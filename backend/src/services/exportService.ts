@@ -34,6 +34,24 @@ import {
   MonthLinks,
 } from './ruleEngine.js';
 import { monthLockService } from './monthLockService.js';
+import { getStorageDir } from './envConfig.js';
+
+// Cross-request cache for prior-month Kasse deltas (deterministic opening). Keyed by a fingerprint of the stored
+// inputs (documents, Beleg index, review answers, locks) so any upload/answer invalidates it automatically.
+const openingDeltaCache = new Map<string, number>();
+const openingInputFingerprint = (docCount: number): string => {
+  const parts: string[] = [String(docCount)];
+  const dir = getStorageDir();
+  for (const f of ['database.json', 'beleg_index.json', 'review_resolutions.json', 'month_locks.json']) {
+    try {
+      const st = fs.statSync(path.join(dir, f));
+      parts.push(`${f}:${st.mtimeMs}:${st.size}`);
+    } catch {
+      parts.push(`${f}:-`);
+    }
+  }
+  return parts.join('|');
+};
 import { dbService } from './dbService.js';
 import { skr03AccountRules } from './skr03AccountRules.js';
 import { CashEntryRecord, mapCashEntryToSkr03 } from './cashEntryService.js';
@@ -1195,7 +1213,7 @@ export const exportService = {
               .replace(/ö/g, 'o')
               .replace(/ü/g, 'u')
               .replace(/ß/g, 'ss');
-          const GENERIC_PARTNER_TOKENS = /^(gmbh|kassenbeleg|rechnung|deutschland|lieferant|service|automobile|autohaus|tankstelle|station|kg|ohg|co)$/;
+          const GENERIC_PARTNER_TOKENS = /^(gmbh|kassenbeleg|rechnung|deutschland|lieferant|service|automobile|autohaus|tankstelle|station|kg|ohg|co|und|der|die|das|von|fur|mbh|ug|ag|gbr|auto)$/;
           const findBankLinePayingBeleg = (r: { id?: string; amount: number; invoiceNo?: string | null; partner?: string | null }) => {
             const amt = Number(r.amount) || 0;
             if (!(amt > 0)) return null;
@@ -1203,6 +1221,10 @@ export const exportService = {
             const tokens = normTxtLoc(r.partner || '')
               .split(/[^a-z0-9]+/)
               .filter((t) => t.length >= 5 && !GENERIC_PARTNER_TOKENS.test(t));
+            // short company names (e.g. "FSP GmbH") only as a whole word
+            const shortTokens = normTxtLoc(r.partner || '')
+              .split(/[^a-z0-9]+/)
+              .filter((t) => t.length >= 3 && t.length < 5 && /[a-z]/.test(t) && !GENERIC_PARTNER_TOKENS.test(t));
             for (const b of bankItems) {
               if (String(b.sh).toUpperCase() !== 'H') continue;
               const bAmt = Number(b.amount) || 0;
@@ -1213,6 +1235,7 @@ export const exportService = {
               const bCompact = bTxt.replace(/[^a-z0-9]/g, '');
               if (inv.length >= 5 && bCompact.includes(inv)) return b;
               if (tokens.some((t) => bCompact.includes(t.slice(0, 5)))) return b;
+              if (shortTokens.some((t) => new RegExp(`(^|[^a-z0-9])${t}([^a-z0-9]|$)`).test(bTxt))) return b;
             }
             return null;
           };
@@ -1872,7 +1895,13 @@ export const exportService = {
                   allMonthlyItems.push({
                     amount: r.amount,
                     sh: 'S',
-                    konto: r.skr03Account || '4540',
+                    // The OCR/AI account of older index records may be stale (e.g. 'mobile' -> 4920 Telefon); a
+                    // confident partner-name match in the SKR03 dictionary wins over a stored 4920.
+                    konto: (() => {
+                      const byPartner = skr03Mapper.suggestAccount(r.partner || '', '', 19)?.code;
+                      if (r.skr03Account === '4920' && byPartner && !['4900', '4920'].includes(byPartner)) return byPartner;
+                      return r.skr03Account || '4540';
+                    })(),
                     gegenkonto: kreditorPk.konto,
                     buCode: r.buCode || '9',
                     belegdatum: r.belegdatum,
@@ -2768,7 +2797,9 @@ export const exportService = {
           const avail = consumeRemaining ? op.remaining : op.amount;
           if (avail <= 0.50) continue;
           // Tolerance ±1 EUR for full settlement, OR partial payment <= remaining + 1 EUR
-          if (itAmt > avail + 1.0) continue;
+          // (also: bank paid gross while the open invoice was read as net -> net * 1.19 = bank amount)
+          const grossOfNetHit = Math.abs(itAmt - Math.round(avail * 119) / 100) <= 0.05;
+          if (itAmt > avail + 1.0 && !grossOfNetHit) continue;
           if (op.vin && itVin && !areVinsFuzzyEqual(op.vin, itVin, 2)) continue;
 
           const vinFullHit = Boolean(op.vin && itVin && (op.vin === itVin || areVinsFuzzyEqual(op.vin, itVin, 2)));
@@ -2782,10 +2813,18 @@ export const exportService = {
           const opTokens = extractOposDistinctiveTokens(op.partner);
           const matchedTokenCount = opTokens.filter((ot) => itTokens.some((itT) => similarTokenLoc(ot, itT))).length;
 
-          if (!vinFullHit && !vinPrefixHit && !invHit && matchedTokenCount === 0) continue;
+          // Invoice/customer number of the open item printed in the bank text (e.g. "Mobile.de - 823425-DE2400151312").
+          // Customer numbers repeat across invoices, so this only counts for an exact (or net*1.19) settlement.
+          const opInvCompact = (op.invoiceNo || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+          const invTextHit =
+            opInvCompact.length >= 5 &&
+            !skr03AccountRules.isPersonenkonto(op.invoiceNo || '') &&
+            itTxt.toLowerCase().replace(/[^a-z0-9]/g, '').includes(opInvCompact) &&
+            (Math.abs(itAmt - avail) <= 1.0 || grossOfNetHit);
+          if (!vinFullHit && !vinPrefixHit && !invHit && !invTextHit && matchedTokenCount === 0) continue;
           // Name-only match: a car seller who is also e.g. the landlord. Rent/energy/insurance/salary payments never
           // clear an open vehicle item; other name-only partial payments need purchase/sale wording.
-          if (!vinFullHit && !vinPrefixHit && !invHit) {
+          if (!vinFullHit && !vinPrefixHit && !invHit && !invTextHit) {
             if (/\b(miete|pacht|nebenkosten|strom|gas|versicherung|gehalt|lohn|beitrag)\b/i.test(itTxt)) continue;
             if (Math.abs(itAmt - avail) > 1.0 && !/(kauf|anzahlung|teilzahlung|restzahlung|rest|teil\s*\d|fahrzeug|kfz|rate)/i.test(itTxt)) continue;
           }
@@ -2793,7 +2832,7 @@ export const exportService = {
           let score = 0;
           if (vinFullHit) score += 10;
           else if (vinPrefixHit) score += 8;
-          if (invHit) score += 9;
+          if (invHit || invTextHit) score += 9;
           if (matchedTokenCount >= 2) score += 6;
           else if (matchedTokenCount === 1) score += 3;
           if (Math.abs(itAmt - avail) <= 1.0) score += 2;
@@ -3117,6 +3156,9 @@ export const exportService = {
           const optsAny = opts as any;
           const openingMemo: Map<string, number> = optsAny._openingMemo || (optsAny._openingMemo = new Map<string, number>());
           const memoKey = `${doc.client_id || ''}|${yearNum}|${mPrev}`;
+          const openingFp: string = optsAny._openingFp || (optsAny._openingFp = openingInputFingerprint(allDocs.length));
+          const crossKey = `${memoKey}|${openingFp}`;
+          if (!openingMemo.has(memoKey) && openingDeltaCache.has(crossKey)) openingMemo.set(memoKey, openingDeltaCache.get(crossKey)!);
           let freshDelta: number | null = openingMemo.has(memoKey) ? openingMemo.get(memoKey)! : null;
           if (freshDelta === null) {
             const prevDoc = allDocs.find((d) => {
@@ -3133,6 +3175,7 @@ export const exportService = {
                   writeFiles: false,
                   allowBlocked: true,
                   _openingMemo: openingMemo,
+                  _openingFp: openingFp,
                 } as any);
                 let sumPrev = 0;
                 for (const row of parseDatevExtfCsv(prevRes.buchungenCsvContent || '')) {
@@ -3146,7 +3189,11 @@ export const exportService = {
                 openingMemo.delete(memoKey);
               }
             }
-            if (freshDelta !== null) openingMemo.set(memoKey, freshDelta);
+            if (freshDelta !== null) {
+              openingMemo.set(memoKey, freshDelta);
+              if (openingDeltaCache.size > 500) openingDeltaCache.clear();
+              openingDeltaCache.set(crossKey, freshDelta);
+            }
           }
           if (freshDelta !== null) {
             kasseOpeningBalance = Math.round((kasseOpeningBalance + freshDelta) * 100) / 100;

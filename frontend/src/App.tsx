@@ -28,7 +28,7 @@ import {
 import { translations, type Language } from './translations';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { SnackbarProvider, useSnackbar } from './context/SnackbarContext';
-import { Sidebar, type ClientTabType } from './components/Sidebar';
+import { Sidebar, type ClientTabType, type AdminTabType } from './components/Sidebar';
 import { Navbar } from './components/Navbar';
 import { LoginModal } from './components/LoginModal';
 import { FirstLoginModal } from './components/FirstLoginModal';
@@ -104,7 +104,7 @@ function MainAppContent() {
   const { success, error } = useSnackbar();
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
-  const [adminNavTab, setAdminNavTab] = useState<'USERS' | 'ASSIGNMENTS' | 'DELETIONS' | 'FOLDERS' | 'AUDIT'>('USERS');
+  const [adminNavTab, setAdminNavTab] = useState<AdminTabType>('CLIENT_OVERVIEW');
   const [clientNavTab, setClientNavTab] = useState<ClientTabType>('OVERVIEW');
   const [lang, setLang] = useState<Language>(() => {
     const userSelected = localStorage.getItem('fintax_lang_user_selected');

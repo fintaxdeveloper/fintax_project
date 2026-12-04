@@ -1,11 +1,20 @@
 import 'dart:convert';
+import 'dart:io';
 import 'dart:typed_data';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
+import 'package:path_provider/path_provider.dart';
 import '../models/user_session.dart';
 import '../models/document_item.dart';
 import '../models/todo_task.dart';
 import '../models/company_master_data.dart';
+import '../features/client/documents/models/fintax_invoice_model.dart';
+import '../features/client/documents/models/contract_model.dart';
+import '../features/admin/models/admin_dashboard_model.dart';
+import '../features/admin/models/client_dossier_model.dart';
+import '../features/admin/todos/models/admin_todo_model.dart';
+import '../features/admin/crm/models/admin_crm_model.dart';
+import '../features/admin/company_details/models/admin_company_detail_model.dart';
 import '../core/constants/app_constants.dart';
 import 'auth_service.dart';
 
@@ -108,6 +117,26 @@ class ApiService {
     } catch (e) {
       sw.stop();
       _logError('PUT', uri, e);
+      rethrow;
+    }
+  }
+
+  static Future<http.Response> _patch(
+    Uri uri, {
+    Map<String, String>? headers,
+    Object? body,
+    Duration timeout = const Duration(seconds: 15),
+  }) async {
+    final sw = Stopwatch()..start();
+    _logRequest('PATCH', uri, body: body);
+    try {
+      final res = await http.patch(uri, headers: headers, body: body).timeout(timeout);
+      sw.stop();
+      _logResponse('PATCH', uri, res.statusCode, res.body, sw.elapsedMilliseconds);
+      return res;
+    } catch (e) {
+      sw.stop();
+      _logError('PATCH', uri, e);
       rethrow;
     }
   }
@@ -1856,6 +1885,1207 @@ class ApiService {
   // ---------------------------------------------------------------------------
   // HELPERS & FALLBACKS
   // ---------------------------------------------------------------------------
+  // ---------------------------------------------------------------------------
+  // FINTAX INVOICES TO CLIENT (inv_list & inv)
+  // ---------------------------------------------------------------------------
+  static Future<FinTaxInvoicesSummary?> getFinTaxInvoices({String? clientId}) async {
+    try {
+      final effectiveClientId = clientId ?? AuthService.instance.currentUser?.id ?? '';
+      final uri = Uri.parse('$baseUrl/fintax-invoices?client_id=${Uri.encodeComponent(effectiveClientId)}');
+      final res = await _get(uri, headers: _authHeaders());
+      if (res.statusCode == 200) {
+        final data = jsonDecode(res.body);
+        if (data['success'] == true) {
+          return FinTaxInvoicesSummary.fromJson(data);
+        }
+      }
+      return null;
+    } catch (e) {
+      debugPrint('[ApiService] getFinTaxInvoices error: $e');
+      return null;
+    }
+  }
+
+  static Future<FinTaxInvoice?> getFinTaxInvoiceDetail(String invoiceId) async {
+    try {
+      final uri = Uri.parse('$baseUrl/fintax-invoices/${Uri.encodeComponent(invoiceId)}');
+      final res = await _get(uri, headers: _authHeaders());
+      if (res.statusCode == 200) {
+        final data = jsonDecode(res.body);
+        if (data['success'] == true && data['invoice'] != null) {
+          return FinTaxInvoice.fromJson(data['invoice']);
+        }
+      }
+      return null;
+    } catch (e) {
+      debugPrint('[ApiService] getFinTaxInvoiceDetail error: $e');
+      return null;
+    }
+  }
+
+  static Future<File?> downloadFinTaxInvoicePdf(String invoiceId, String invoiceNumber) async {
+    try {
+      final uri = Uri.parse('$baseUrl/fintax-invoices/${Uri.encodeComponent(invoiceId)}/pdf');
+      final res = await _get(uri, headers: _authHeaders(jsonContent: false), isBinary: true, timeout: const Duration(seconds: 30));
+      if (res.statusCode == 200 && res.bodyBytes.isNotEmpty) {
+        final dir = await getApplicationDocumentsDirectory();
+        final safeName = invoiceNumber.replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '_');
+        final file = File('${dir.path}/FinTax_Invoice_$safeName.pdf');
+        await file.writeAsBytes(res.bodyBytes, flush: true);
+        return file;
+      }
+      return null;
+    } catch (e) {
+      debugPrint('[ApiService] downloadFinTaxInvoicePdf error: $e');
+      return null;
+    }
+  }
+
+  static Future<bool> markFinTaxInvoicePaid(String invoiceId, bool isPaid) async {
+    try {
+      final uri = Uri.parse('$baseUrl/fintax-invoices/${Uri.encodeComponent(invoiceId)}/mark-paid');
+      final res = await _post(
+        uri,
+        headers: _authHeaders(),
+        body: jsonEncode({'is_paid': isPaid}),
+      );
+      if (res.statusCode == 200) {
+        final data = jsonDecode(res.body);
+        return data['success'] == true;
+      }
+      return false;
+    } catch (e) {
+      debugPrint('[ApiService] markFinTaxInvoicePaid error: $e');
+      return false;
+    }
+  }
+
+  static Future<FinTaxInvoicesSummary?> seedFinTaxDemoInvoices({String? clientId}) async {
+    try {
+      final effectiveClientId = clientId ?? AuthService.instance.currentUser?.id ?? '';
+      final uri = Uri.parse('$baseUrl/fintax-invoices/seed-demo');
+      final res = await _post(
+        uri,
+        headers: _authHeaders(),
+        body: jsonEncode({'client_id': effectiveClientId}),
+      );
+      if (res.statusCode == 200) {
+        final data = jsonDecode(res.body);
+        if (data['summary'] != null) {
+          return FinTaxInvoicesSummary.fromJson(data['summary']);
+        }
+      }
+      return null;
+    } catch (e) {
+      debugPrint('[ApiService] seedFinTaxDemoInvoices error: $e');
+      return null;
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // CLIENT CONTRACTS (vert, contract, upVert)
+  // ---------------------------------------------------------------------------
+  static Future<ContractsSummary?> getContractsSummary({String? clientId}) async {
+    try {
+      final effectiveClientId = clientId ?? AuthService.instance.currentUser?.id ?? '';
+      final uri = Uri.parse('$baseUrl/contracts?client_id=${Uri.encodeComponent(effectiveClientId)}');
+      final res = await _get(uri, headers: _authHeaders());
+      if (res.statusCode == 200) {
+        final data = jsonDecode(res.body);
+        if (data['success'] == true) {
+          return ContractsSummary.fromJson(data);
+        }
+      }
+      return null;
+    } catch (e) {
+      debugPrint('[ApiService] getContractsSummary error: $e');
+      return null;
+    }
+  }
+
+  static Future<ContractModel?> getContractDetail(String contractId) async {
+    try {
+      final uri = Uri.parse('$baseUrl/contracts/${Uri.encodeComponent(contractId)}');
+      final res = await _get(uri, headers: _authHeaders());
+      if (res.statusCode == 200) {
+        final data = jsonDecode(res.body);
+        if (data['success'] == true && data['contract'] != null) {
+          return ContractModel.fromJson(data['contract']);
+        }
+      }
+      return null;
+    } catch (e) {
+      debugPrint('[ApiService] getContractDetail error: $e');
+      return null;
+    }
+  }
+
+  static Future<Map<String, dynamic>?> uploadAndReadContract(File file) async {
+    try {
+      final uri = Uri.parse('$baseUrl/contracts/upload-read');
+      final req = http.MultipartRequest('POST', uri);
+      _authHeaders(jsonContent: false).forEach((k, v) => req.headers[k] = v);
+
+      req.files.add(await http.MultipartFile.fromPath('contract_file', file.path));
+
+      final sw = Stopwatch()..start();
+      _logRequest('POST (MULTIPART)', uri);
+      final streamedRes = await req.send().timeout(const Duration(seconds: 45));
+      final res = await http.Response.fromStream(streamedRes);
+      sw.stop();
+      _logResponse('POST (MULTIPART)', uri, res.statusCode, res.body, sw.elapsedMilliseconds);
+
+      if (res.statusCode == 200) {
+        final data = jsonDecode(res.body);
+        if (data['success'] == true) {
+          return data;
+        }
+      }
+      return null;
+    } catch (e) {
+      debugPrint('[ApiService] uploadAndReadContract error: $e');
+      return null;
+    }
+  }
+
+  static Future<ContractModel?> createContract({
+    String? clientId,
+    required String title,
+    required String category,
+    required double amount,
+    String currency = 'EUR',
+    String rhythm = 'monthly',
+    required String startDate,
+    required String runsUntil,
+    required String noticePeriod,
+    required String cancelByDate,
+    String? documentFilename,
+    String? documentPath,
+    String? notes,
+  }) async {
+    try {
+      final effectiveClientId = clientId ?? AuthService.instance.currentUser?.id ?? '';
+      final uri = Uri.parse('$baseUrl/contracts');
+      final res = await _post(
+        uri,
+        headers: _authHeaders(),
+        body: jsonEncode({
+          'client_id': effectiveClientId,
+          'title': title,
+          'category': category,
+          'amount': amount,
+          'currency': currency,
+          'rhythm': rhythm,
+          'start_date': startDate,
+          'runs_until': runsUntil,
+          'notice_period': noticePeriod,
+          'cancel_by_date': cancelByDate,
+          'document_filename': documentFilename,
+          'document_path': documentPath,
+          'notes': notes,
+        }),
+      );
+      if (res.statusCode == 201 || res.statusCode == 200) {
+        final data = jsonDecode(res.body);
+        if (data['success'] == true && data['contract'] != null) {
+          return ContractModel.fromJson(data['contract']);
+        }
+      }
+      return null;
+    } catch (e) {
+      debugPrint('[ApiService] createContract error: $e');
+      return null;
+    }
+  }
+
+  static Future<ContractModel?> reportContractChange(
+    String contractId, {
+    double? amount,
+    String? runsUntil,
+    String? notes,
+  }) async {
+    try {
+      final uri = Uri.parse('$baseUrl/contracts/${Uri.encodeComponent(contractId)}/report-change');
+      final res = await _post(
+        uri,
+        headers: _authHeaders(),
+        body: jsonEncode({
+          if (amount != null) 'amount': amount,
+          if (runsUntil != null) 'runs_until': runsUntil,
+          if (notes != null) 'notes': notes,
+        }),
+      );
+      if (res.statusCode == 200) {
+        final data = jsonDecode(res.body);
+        if (data['success'] == true && data['contract'] != null) {
+          return ContractModel.fromJson(data['contract']);
+        }
+      }
+      return null;
+    } catch (e) {
+      debugPrint('[ApiService] reportContractChange error: $e');
+      return null;
+    }
+  }
+
+  static Future<ContractModel?> endContract(String contractId, {String? endedDate}) async {
+    try {
+      final uri = Uri.parse('$baseUrl/contracts/${Uri.encodeComponent(contractId)}/end');
+      final res = await _post(
+        uri,
+        headers: _authHeaders(),
+        body: jsonEncode({
+          if (endedDate != null) 'ended_date': endedDate,
+        }),
+      );
+      if (res.statusCode == 200) {
+        final data = jsonDecode(res.body);
+        if (data['success'] == true && data['contract'] != null) {
+          return ContractModel.fromJson(data['contract']);
+        }
+      }
+      return null;
+    } catch (e) {
+      debugPrint('[ApiService] endContract error: $e');
+      return null;
+    }
+  }
+
+  static Future<File?> downloadContractDocument(String contractId, String title) async {
+    try {
+      final uri = Uri.parse('$baseUrl/contracts/${Uri.encodeComponent(contractId)}/document');
+      final res = await _get(uri, headers: _authHeaders(jsonContent: false), isBinary: true, timeout: const Duration(seconds: 30));
+      if (res.statusCode == 200 && res.bodyBytes.isNotEmpty) {
+        final dir = await getApplicationDocumentsDirectory();
+        final safeName = title.replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '_');
+        final file = File('${dir.path}/Contract_${contractId}_$safeName.pdf');
+        await file.writeAsBytes(res.bodyBytes, flush: true);
+        return file;
+      }
+      return null;
+    } catch (e) {
+      debugPrint('[ApiService] downloadContractDocument error: $e');
+      return null;
+    }
+  }
+
+  static Future<ContractsSummary?> seedDemoContracts({String? clientId}) async {
+    try {
+      final effectiveClientId = clientId ?? AuthService.instance.currentUser?.id ?? '';
+      final uri = Uri.parse('$baseUrl/contracts/seed-demo');
+      final res = await _post(
+        uri,
+        headers: _authHeaders(),
+        body: jsonEncode({'client_id': effectiveClientId}),
+      );
+      if (res.statusCode == 200) {
+        final data = jsonDecode(res.body);
+        if (data['summary'] != null) {
+          return ContractsSummary.fromJson(data['summary']);
+        }
+      }
+      return null;
+    } catch (e) {
+      debugPrint('[ApiService] seedDemoContracts error: $e');
+      return null;
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // ADMIN DASHBOARD
+  // ---------------------------------------------------------------------------
+  static Future<AdminDashboardData?> getAdminDashboardStats() async {
+    try {
+      final uri = Uri.parse('$baseUrl/admin/dashboard-stats');
+      final res = await _get(uri, headers: _authHeaders());
+      if (res.statusCode == 200) {
+        final data = jsonDecode(res.body);
+        if (data['success'] == true) {
+          return AdminDashboardData.fromJson(data);
+        }
+      }
+      return null;
+    } catch (e) {
+      debugPrint('[ApiService] getAdminDashboardStats error: $e');
+      return null;
+    }
+  }
+
+  static Future<List<AdminCompanyDetailItem>?> getAdminCompanyDetails({
+    String status = 'open',
+    String search = '',
+    String clientId = '',
+  }) async {
+    try {
+      final uri = Uri.parse('$baseUrl/admin/company-details').replace(
+        queryParameters: {
+          'status': status,
+          if (search.isNotEmpty) 'search': search,
+          if (clientId.isNotEmpty) 'clientId': clientId,
+        },
+      );
+      final res = await _get(uri, headers: _authHeaders());
+      if (res.statusCode == 200) {
+        final data = jsonDecode(res.body);
+        if (data['ok'] == true && data['items'] is List) {
+          return (data['items'] as List)
+              .map((e) => AdminCompanyDetailItem.fromJson(e as Map<String, dynamic>))
+              .toList();
+        }
+      }
+      return null;
+    } catch (e) {
+      debugPrint('[ApiService] getAdminCompanyDetails error: $e');
+      return null;
+    }
+  }
+
+  static Future<Map<String, dynamic>> updateAdminCompanyDetail({
+    required String clientId,
+    required String action,
+    String? assignee,
+    String? queryMessage,
+    bool? agendaChecked,
+  }) async {
+    try {
+      final uri = Uri.parse('$baseUrl/admin/company-details/$clientId');
+      final body = <String, dynamic>{
+        'action': action,
+        if (assignee != null) 'assignee': assignee,
+        if (queryMessage != null) 'query_message': queryMessage,
+        if (agendaChecked != null) 'agenda_checked': agendaChecked,
+      };
+      final res = await _patch(uri, headers: _authHeaders(), body: jsonEncode(body));
+      final data = jsonDecode(res.body);
+      if (res.statusCode == 200 && data['ok'] == true) {
+        return {
+          'ok': true,
+          'item': data['item'] != null
+              ? AdminCompanyDetailItem.fromJson(data['item'] as Map<String, dynamic>)
+              : null,
+        };
+      }
+      return {'ok': false, 'error': data['error']?.toString() ?? 'Update failed'};
+    } catch (e) {
+      return {'ok': false, 'error': e.toString()};
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // ADMIN CLIENT OVERVIEW & SINGLE CLIENT DOSSIER ("Mandantenübersicht")
+  // ---------------------------------------------------------------------------
+  static Future<ClientOverviewSummary?> getAdminClientOverview({
+    String filter = 'all',
+    String search = '',
+    String sortBy = 'client_number',
+    String sortDir = 'asc',
+  }) async {
+    try {
+      final uri = Uri.parse('$baseUrl/admin/client-overview').replace(
+        queryParameters: {
+          'filter': filter,
+          'sortBy': sortBy,
+          'sortDir': sortDir,
+          if (search.trim().isNotEmpty) 'search': search.trim(),
+        },
+      );
+      final res = await _get(
+        uri,
+        headers: _authHeaders(),
+        timeout: const Duration(seconds: 6),
+      );
+      if (res.statusCode == 200) {
+        final data = jsonDecode(res.body);
+        if (data is Map<String, dynamic> && data['ok'] == true) {
+          return ClientOverviewSummary.fromJson(data);
+        }
+      }
+      return null;
+    } catch (e) {
+      debugPrint('[ApiService] getAdminClientOverview error: $e');
+      return null;
+    }
+  }
+
+  static Future<ClientDossierModel?> getAdminClientDossier(String clientId) async {
+    try {
+      final uri = Uri.parse('$baseUrl/admin/client-overview/${Uri.encodeComponent(clientId)}');
+      final res = await _get(
+        uri,
+        headers: _authHeaders(),
+        timeout: const Duration(seconds: 6),
+      );
+      if (res.statusCode == 200) {
+        final data = jsonDecode(res.body);
+        if (data is Map<String, dynamic> && data['ok'] == true && data['client'] is Map<String, dynamic>) {
+          return ClientDossierModel.fromJson(data['client'] as Map<String, dynamic>);
+        }
+      }
+      return null;
+    } catch (e) {
+      debugPrint('[ApiService] getAdminClientDossier error: $e');
+      return null;
+    }
+  }
+
+  static Future<Map<String, dynamic>> updateAdminClientDossier(
+    String clientId,
+    Map<String, dynamic> payload,
+  ) async {
+    try {
+      final uri = Uri.parse('$baseUrl/admin/client-overview/${Uri.encodeComponent(clientId)}');
+      final res = await _patch(
+        uri,
+        headers: _authHeaders(),
+        body: jsonEncode(payload),
+        timeout: const Duration(seconds: 8),
+      );
+      final data = jsonDecode(res.body);
+      if (res.statusCode == 200 && data is Map<String, dynamic> && data['ok'] == true) {
+        return {
+          'ok': true,
+          'client': data['client'] is Map<String, dynamic>
+              ? ClientDossierModel.fromJson(data['client'] as Map<String, dynamic>)
+              : null,
+        };
+      }
+      return {
+        'ok': false,
+        'error': (data is Map ? data['error']?.toString() : null) ?? 'Update failed',
+      };
+    } catch (e) {
+      return {'ok': false, 'error': e.toString()};
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // ADMIN CORRESPONDENCE QUEUE ("Screen: a_post")
+  // ---------------------------------------------------------------------------
+  static Future<List<Map<String, dynamic>>?> getAdminCorrespondenceQueue({
+    String status = 'open',
+    String clientId = '',
+  }) async {
+    try {
+      final uri = Uri.parse('$baseUrl/admin/correspondence-queue').replace(
+        queryParameters: {
+          'status': status,
+          if (clientId.isNotEmpty) 'clientId': clientId,
+        },
+      );
+      final res = await _get(
+        uri,
+        headers: _authHeaders(),
+        timeout: const Duration(seconds: 6),
+      );
+      if (res.statusCode == 200) {
+        final data = jsonDecode(res.body);
+        if (data is Map<String, dynamic> && data['ok'] == true && data['items'] is List) {
+          return (data['items'] as List)
+              .whereType<Map>()
+              .map((e) => Map<String, dynamic>.from(e))
+              .toList();
+        }
+      }
+      return null;
+    } catch (e) {
+      debugPrint('[ApiService] getAdminCorrespondenceQueue error: $e');
+      return null;
+    }
+  }
+
+  static Future<Map<String, dynamic>> updateAdminCorrespondenceQueueItem(
+    String itemId,
+    Map<String, dynamic> payload,
+  ) async {
+    try {
+      final uri = Uri.parse('$baseUrl/admin/correspondence-queue/${Uri.encodeComponent(itemId)}');
+      final res = await _patch(
+        uri,
+        headers: _authHeaders(),
+        body: jsonEncode(payload),
+        timeout: const Duration(seconds: 8),
+      );
+      final data = jsonDecode(res.body);
+      if (res.statusCode == 200 && data is Map<String, dynamic> && data['ok'] == true) {
+        return {'ok': true, 'item': data['item']};
+      }
+      return {
+        'ok': false,
+        'error': (data is Map ? data['error']?.toString() : null) ?? 'Update failed',
+      };
+    } catch (e) {
+      return {'ok': false, 'error': e.toString()};
+    }
+  }
+
+  static Future<Map<String, dynamic>> createAdminNewClient(Map<String, dynamic> payload) async {
+    try {
+      final uri = Uri.parse('$baseUrl/admin/client-overview');
+      final res = await _post(
+        uri,
+        headers: _authHeaders(),
+        body: jsonEncode(payload),
+        timeout: const Duration(seconds: 8),
+      );
+      final data = jsonDecode(res.body);
+      if ((res.statusCode == 200 || res.statusCode == 201) &&
+          data is Map<String, dynamic> &&
+          data['ok'] == true) {
+        return {
+          'ok': true,
+          'client': data['client'] is Map<String, dynamic>
+              ? ClientDossierModel.fromJson(data['client'] as Map<String, dynamic>)
+              : null,
+        };
+      }
+      return {
+        'ok': false,
+        'error': (data is Map ? data['error']?.toString() : null) ?? 'Create failed',
+      };
+    } catch (e) {
+      return {'ok': false, 'error': e.toString()};
+    }
+  }
+
+  static Future<Map<String, dynamic>> setAdminClientArchive(
+    String clientId,
+    bool archive,
+  ) async {
+    try {
+      final uri = Uri.parse('$baseUrl/admin/client-overview/${Uri.encodeComponent(clientId)}/archive');
+      final res = await _post(
+        uri,
+        headers: _authHeaders(),
+        body: jsonEncode({'archive': archive}),
+        timeout: const Duration(seconds: 8),
+      );
+      final data = jsonDecode(res.body);
+      if (res.statusCode == 200 && data is Map<String, dynamic> && data['ok'] == true) {
+        return {
+          'ok': true,
+          'client': data['client'] is Map<String, dynamic>
+              ? ClientDossierModel.fromJson(data['client'] as Map<String, dynamic>)
+              : null,
+        };
+      }
+      return {
+        'ok': false,
+        'error': (data is Map ? data['error']?.toString() : null) ?? 'Archive action failed',
+      };
+    } catch (e) {
+      return {'ok': false, 'error': e.toString()};
+    }
+  }
+
+  static Future<Map<String, dynamic>> uploadAdminClientDossierDoc({
+    required String clientId,
+    required String docKey,
+    required String fileSource, // 'scan' | 'by_office'
+    required List<int> bytes,
+    required String filename,
+  }) async {
+    try {
+      final request = http.MultipartRequest(
+        'POST',
+        Uri.parse('$baseUrl/admin/client-overview/${Uri.encodeComponent(clientId)}/upload-doc'),
+      );
+      request.headers.addAll(_authHeaders(jsonContent: false));
+      request.fields['doc_key'] = docKey;
+      request.fields['file_source'] = fileSource;
+      request.files.add(
+        http.MultipartFile.fromBytes('file', bytes, filename: filename),
+      );
+      final response = await _sendMultipart(
+        request,
+        timeout: const Duration(seconds: 30),
+      );
+      final data = jsonDecode(response.body);
+      if (response.statusCode == 200 && data is Map<String, dynamic> && data['ok'] == true) {
+        return {
+          'ok': true,
+          'client': data['client'] is Map<String, dynamic>
+              ? ClientDossierModel.fromJson(data['client'] as Map<String, dynamic>)
+              : null,
+        };
+      }
+      return {
+        'ok': false,
+        'error': (data is Map ? data['error']?.toString() : null) ?? 'Upload failed',
+      };
+    } catch (e) {
+      return {'ok': false, 'error': e.toString()};
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // ADMIN TO-DOS & DEADLINES
+  // ---------------------------------------------------------------------------
+  static Future<AllClientsTodosModel?> getAdminTodos({
+    String filter = 'all_open',
+  }) async {
+    try {
+      final uri = Uri.parse('$baseUrl/admin/todos').replace(
+        queryParameters: {'filter': filter},
+      );
+      final res = await _get(
+        uri,
+        headers: _authHeaders(),
+        timeout: const Duration(seconds: 6),
+      );
+      if (res.statusCode == 200) {
+        final data = jsonDecode(res.body);
+        if (data is Map<String, dynamic> && data['ok'] == true) {
+          return AllClientsTodosModel.fromJson(data);
+        }
+      }
+      return null;
+    } catch (e) {
+      debugPrint('[ApiService] getAdminTodos error: $e');
+      return null;
+    }
+  }
+
+  static Future<ClientTodoPageModel?> getAdminClientTodos(String clientId) async {
+    try {
+      final uri = Uri.parse('$baseUrl/admin/todos/${Uri.encodeComponent(clientId)}');
+      final res = await _get(
+        uri,
+        headers: _authHeaders(),
+        timeout: const Duration(seconds: 6),
+      );
+      if (res.statusCode == 200) {
+        final data = jsonDecode(res.body);
+        if (data is Map<String, dynamic> && data['ok'] == true) {
+          return ClientTodoPageModel.fromJson(data);
+        }
+      }
+      return null;
+    } catch (e) {
+      debugPrint('[ApiService] getAdminClientTodos error: $e');
+      return null;
+    }
+  }
+
+  static Future<ClientTodoPageModel?> updateAdminClientTodoConfig(
+    String clientId,
+    Map<String, dynamic> patch,
+  ) async {
+    try {
+      final uri = Uri.parse('$baseUrl/admin/todos/${Uri.encodeComponent(clientId)}/config');
+      final res = await _patch(
+        uri,
+        headers: _authHeaders(),
+        body: jsonEncode(patch),
+        timeout: const Duration(seconds: 8),
+      );
+      if (res.statusCode == 200) {
+        final data = jsonDecode(res.body);
+        if (data is Map<String, dynamic> && data['ok'] == true) {
+          return ClientTodoPageModel.fromJson(data);
+        }
+      }
+      return null;
+    } catch (e) {
+      debugPrint('[ApiService] updateAdminClientTodoConfig error: $e');
+      return null;
+    }
+  }
+
+  static Future<ClientTodoPageModel?> updateAdminClientTodoCell(
+    String clientId,
+    String cellKey,
+    String status,
+  ) async {
+    try {
+      final uri = Uri.parse('$baseUrl/admin/todos/${Uri.encodeComponent(clientId)}/cell');
+      final res = await _patch(
+        uri,
+        headers: _authHeaders(),
+        body: jsonEncode({'cell_key': cellKey, 'status': status}),
+        timeout: const Duration(seconds: 8),
+      );
+      if (res.statusCode == 200) {
+        final data = jsonDecode(res.body);
+        if (data is Map<String, dynamic> && data['ok'] == true) {
+          return ClientTodoPageModel.fromJson(data);
+        }
+      }
+      return null;
+    } catch (e) {
+      debugPrint('[ApiService] updateAdminClientTodoCell error: $e');
+      return null;
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // ADMIN CRM (Client Communication, Follow-ups, Appointments, Timeline)
+  // ---------------------------------------------------------------------------
+  static Future<List<CrmClientListItemModel>?> getAdminCrmClients() async {
+    try {
+      final uri = Uri.parse('$baseUrl/admin/crm');
+      final res = await _get(
+        uri,
+        headers: _authHeaders(),
+        timeout: const Duration(seconds: 6),
+      );
+      if (res.statusCode == 200) {
+        final data = jsonDecode(res.body);
+        if (data is Map<String, dynamic> && data['ok'] == true && data['clients'] is List) {
+          return (data['clients'] as List)
+              .whereType<Map<String, dynamic>>()
+              .map(CrmClientListItemModel.fromJson)
+              .toList();
+        }
+      }
+      return null;
+    } catch (e) {
+      debugPrint('[ApiService] getAdminCrmClients error: $e');
+      return null;
+    }
+  }
+
+  static Future<CrmClientDetailModel?> getAdminCrmDetail(String clientId) async {
+    try {
+      final uri = Uri.parse('$baseUrl/admin/crm/${Uri.encodeComponent(clientId)}');
+      final res = await _get(
+        uri,
+        headers: _authHeaders(),
+        timeout: const Duration(seconds: 6),
+      );
+      if (res.statusCode == 200) {
+        final data = jsonDecode(res.body);
+        if (data is Map<String, dynamic> && data['ok'] == true) {
+          return CrmClientDetailModel.fromJson(data);
+        }
+      }
+      return null;
+    } catch (e) {
+      debugPrint('[ApiService] getAdminCrmDetail error: $e');
+      return null;
+    }
+  }
+
+  static Future<Map<String, dynamic>> postAdminCrmAction(
+    String clientId,
+    String subPath, // 'actions' | 'followups' | 'contacts' | 'appointments'
+    Map<String, dynamic> payload,
+  ) async {
+    try {
+      final uri = Uri.parse('$baseUrl/admin/crm/${Uri.encodeComponent(clientId)}/$subPath');
+      final res = await _post(
+        uri,
+        headers: _authHeaders(),
+        body: jsonEncode(payload),
+        timeout: const Duration(seconds: 8),
+      );
+      final data = jsonDecode(res.body);
+      if (res.statusCode == 200 && data is Map<String, dynamic> && data['ok'] == true) {
+        return {'ok': true, 'detail': CrmClientDetailModel.fromJson(data)};
+      }
+      return {
+        'ok': false,
+        'error': (data is Map ? data['error']?.toString() : null) ?? 'CRM action failed',
+      };
+    } catch (e) {
+      return {'ok': false, 'error': e.toString()};
+    }
+  }
+
+  static Future<CrmClientDetailModel?> markAdminCrmFollowUpDone(
+    String clientId,
+    String followUpId,
+  ) async {
+    try {
+      final uri = Uri.parse(
+        '$baseUrl/admin/crm/${Uri.encodeComponent(clientId)}/followups/${Uri.encodeComponent(followUpId)}/done',
+      );
+      final res = await _patch(
+        uri,
+        headers: _authHeaders(),
+        body: jsonEncode({'actor': 'M. Niazi'}),
+        timeout: const Duration(seconds: 8),
+      );
+      if (res.statusCode == 200) {
+        final data = jsonDecode(res.body);
+        if (data is Map<String, dynamic> && data['ok'] == true) {
+          return CrmClientDetailModel.fromJson(data);
+        }
+      }
+      return null;
+    } catch (e) {
+      debugPrint('[ApiService] markAdminCrmFollowUpDone error: $e');
+      return null;
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // ADMIN CALENDAR ("Screen: cal")
+  // ---------------------------------------------------------------------------
+  static Future<List<Map<String, dynamic>>?> getAdminCalendarEvents({
+    String view = 'team',
+    String person = 'M. Niazi',
+  }) async {
+    try {
+      final uri = Uri.parse('$baseUrl/admin/calendar').replace(
+        queryParameters: {'view': view, 'person': person},
+      );
+      final res = await _get(
+        uri,
+        headers: _authHeaders(),
+        timeout: const Duration(seconds: 6),
+      );
+      if (res.statusCode == 200) {
+        final data = jsonDecode(res.body);
+        if (data is Map<String, dynamic> && data['ok'] == true && data['events'] is List) {
+          return (data['events'] as List)
+              .whereType<Map>()
+              .map((e) => Map<String, dynamic>.from(e))
+              .toList();
+        }
+      }
+      return null;
+    } catch (e) {
+      debugPrint('[ApiService] getAdminCalendarEvents error: $e');
+      return null;
+    }
+  }
+
+  static Future<bool> createAdminCalendarEvent(Map<String, dynamic> payload) async {
+    try {
+      final uri = Uri.parse('$baseUrl/admin/calendar');
+      final res = await _post(
+        uri,
+        headers: _authHeaders(),
+        body: jsonEncode(payload),
+        timeout: const Duration(seconds: 8),
+      );
+      return res.statusCode == 201 || res.statusCode == 200;
+    } catch (e) {
+      debugPrint('[ApiService] createAdminCalendarEvent error: $e');
+      return false;
+    }
+  }
+
+  static Future<bool> deleteAdminCalendarEvent(String id) async {
+    try {
+      final uri = Uri.parse('$baseUrl/admin/calendar/${Uri.encodeComponent(id)}');
+      final res = await _delete(uri, headers: _authHeaders(), timeout: const Duration(seconds: 6));
+      return res.statusCode == 200;
+    } catch (e) {
+      debugPrint('[ApiService] deleteAdminCalendarEvent error: $e');
+      return false;
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // ADMIN CONTRACTS QUEUE ("Screen: a_vert")
+  // ---------------------------------------------------------------------------
+  static Future<List<Map<String, dynamic>>?> getAdminContractsQueue({
+    String status = 'open',
+    String clientId = '',
+  }) async {
+    try {
+      final uri = Uri.parse('$baseUrl/admin/contracts-queue').replace(
+        queryParameters: {
+          'status': status,
+          if (clientId.isNotEmpty) 'clientId': clientId,
+        },
+      );
+      final res = await _get(
+        uri,
+        headers: _authHeaders(),
+        timeout: const Duration(seconds: 6),
+      );
+      if (res.statusCode == 200) {
+        final data = jsonDecode(res.body);
+        if (data is Map<String, dynamic> && data['ok'] == true && data['items'] is List) {
+          return (data['items'] as List)
+              .whereType<Map>()
+              .map((e) => Map<String, dynamic>.from(e))
+              .toList();
+        }
+      }
+      return null;
+    } catch (e) {
+      debugPrint('[ApiService] getAdminContractsQueue error: $e');
+      return null;
+    }
+  }
+
+  static Future<Map<String, dynamic>> updateAdminContractQueueItem(
+    String itemId,
+    Map<String, dynamic> payload,
+  ) async {
+    try {
+      final uri = Uri.parse('$baseUrl/admin/contracts-queue/${Uri.encodeComponent(itemId)}');
+      final res = await _patch(
+        uri,
+        headers: _authHeaders(),
+        body: jsonEncode(payload),
+        timeout: const Duration(seconds: 8),
+      );
+      final data = jsonDecode(res.body);
+      if (res.statusCode == 200 && data is Map<String, dynamic> && data['ok'] == true) {
+        return {'ok': true, 'item': data['item']};
+      }
+      return {
+        'ok': false,
+        'error': (data is Map ? data['error']?.toString() : null) ?? 'Update failed',
+      };
+    } catch (e) {
+      return {'ok': false, 'error': e.toString()};
+    }
+  }
+
+  // ==================== ADMIN BOOKKEEPING ====================
+
+  static Future<Map<String, dynamic>?> getAdminBookkeepingDetail(String clientId) async {
+    try {
+      final uri = Uri.parse('$baseUrl/admin/bookkeeping/${Uri.encodeComponent(clientId)}');
+      final res = await _get(uri, headers: _authHeaders(), timeout: const Duration(seconds: 8));
+      if (res.statusCode >= 200 && res.statusCode < 300) {
+        final data = jsonDecode(res.body);
+        if (data is Map<String, dynamic> && data['ok'] == true) {
+          return data;
+        }
+      }
+      return null;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  static Future<Map<String, dynamic>> postAdminBookkeepingRowAction(
+    String clientId,
+    Map<String, dynamic> payload,
+  ) async {
+    try {
+      final uri = Uri.parse('$baseUrl/admin/bookkeeping/${Uri.encodeComponent(clientId)}/row-action');
+      final res = await _post(
+        uri,
+        headers: _authHeaders(),
+        body: jsonEncode(payload),
+        timeout: const Duration(seconds: 8),
+      );
+      final data = jsonDecode(res.body);
+      if (res.statusCode >= 200 && res.statusCode < 300 && data is Map && data['ok'] == true) {
+        return Map<String, dynamic>.from(data);
+      }
+      return {
+        'ok': false,
+        'error': (data is Map ? data['error']?.toString() : null) ?? 'Action failed',
+      };
+    } catch (e) {
+      return {'ok': false, 'error': e.toString()};
+    }
+  }
+
+  static Future<Map<String, dynamic>> generateAdminBookkeepingCsv(
+    String clientId,
+    Map<String, dynamic> payload,
+  ) async {
+    try {
+      final uri = Uri.parse('$baseUrl/admin/bookkeeping/${Uri.encodeComponent(clientId)}/generate-csv');
+      final res = await _post(
+        uri,
+        headers: _authHeaders(),
+        body: jsonEncode(payload),
+        timeout: const Duration(seconds: 8),
+      );
+      final data = jsonDecode(res.body);
+      if (res.statusCode >= 200 && res.statusCode < 300 && data is Map && data['ok'] == true) {
+        return Map<String, dynamic>.from(data);
+      }
+      return {
+        'ok': false,
+        'error': (data is Map ? data['error']?.toString() : null) ?? 'CSV generation failed',
+      };
+    } catch (e) {
+      return {'ok': false, 'error': e.toString()};
+    }
+  }
+
+  // ==================== ADMIN PAYROLL ====================
+
+  static Future<Map<String, dynamic>?> getAdminPayrollDetail(String clientId) async {
+    try {
+      final uri = Uri.parse('$baseUrl/admin/payroll/${Uri.encodeComponent(clientId)}');
+      final res = await _get(uri, headers: _authHeaders(), timeout: const Duration(seconds: 8));
+      if (res.statusCode >= 200 && res.statusCode < 300) {
+        final data = jsonDecode(res.body);
+        if (data is Map<String, dynamic> && data['ok'] == true) {
+          return data;
+        }
+      }
+      return null;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  static Future<Map<String, dynamic>> postAdminPayrollItemAction(
+    String clientId,
+    String itemId,
+    Map<String, dynamic> payload,
+  ) async {
+    try {
+      final uri = Uri.parse(
+        '$baseUrl/admin/payroll/${Uri.encodeComponent(clientId)}/items/${Uri.encodeComponent(itemId)}/action',
+      );
+      final res = await _post(
+        uri,
+        headers: _authHeaders(),
+        body: jsonEncode(payload),
+        timeout: const Duration(seconds: 8),
+      );
+      final data = jsonDecode(res.body);
+      if (res.statusCode >= 200 && res.statusCode < 300 && data is Map && data['ok'] == true) {
+        return Map<String, dynamic>.from(data);
+      }
+      return {
+        'ok': false,
+        'error': (data is Map ? data['error']?.toString() : null) ?? 'Action failed',
+      };
+    } catch (e) {
+      return {'ok': false, 'error': e.toString()};
+    }
+  }
+
+  // ==================== CLIENT BANK (#bank & #konto) ====================
+
+  static Future<List<Map<String, dynamic>>> getBankAccountMonths({
+    required String clientId,
+    required String accountKey,
+  }) async {
+    try {
+      final uri = Uri.parse('$baseUrl/bank/account-months').replace(
+        queryParameters: {'client_id': clientId, 'account_id': accountKey},
+      );
+      // First load computes the AI check of every month on the server (can take a while), later loads are cached.
+      final res = await _get(uri, headers: _authHeaders(), timeout: const Duration(seconds: 60));
+      if (res.statusCode == 200) {
+        final data = jsonDecode(res.body);
+        if (data is Map && data['ok'] == true && data['months'] is List) {
+          return (data['months'] as List)
+              .whereType<Map>()
+              .map((e) => Map<String, dynamic>.from(e))
+              .toList();
+        }
+      }
+      return [];
+    } catch (_) {
+      return [];
+    }
+  }
+
+  /// #bank overview for one month: per saved account statement present + receipts count (real data from the server).
+  static Future<Map<String, dynamic>?> fetchBankOverview({
+    required String clientId,
+    required int month, // 1-12
+    required int year,
+  }) async {
+    try {
+      final uri = Uri.parse('$baseUrl/bank/overview').replace(
+        queryParameters: {'client_id': clientId, 'month': month.toString(), 'year': year.toString()},
+      );
+      final res = await _get(uri, headers: _authHeaders(), timeout: const Duration(seconds: 20));
+      if (res.statusCode == 200) {
+        final data = jsonDecode(res.body);
+        if (data is Map && data['ok'] == true) return Map<String, dynamic>.from(data);
+      }
+      return null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// "Send to tax office": marks the month as submitted for Bank and sends the optional note to the firm.
+  static Future<bool> submitBankMonth({
+    required String clientId,
+    required int month, // 1-12
+    required int year,
+    String? note,
+  }) async {
+    try {
+      final uri = Uri.parse('$baseUrl/bank/submit-month');
+      final res = await _post(
+        uri,
+        headers: _authHeaders(),
+        body: jsonEncode({
+          'client_id': clientId,
+          'month': month,
+          'year': year,
+          'note': (note ?? '').trim(),
+        }),
+        timeout: const Duration(seconds: 15),
+      );
+      final data = jsonDecode(res.body);
+      return res.statusCode == 200 && data is Map && data['ok'] == true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static Future<Map<String, dynamic>> answerBankOpenItem({
+    required String clientId,
+    String? accountId,
+    String? last4,
+    required String monthKey,
+    required String entryId,
+    required String answer,
+  }) async {
+    try {
+      final uri = Uri.parse('$baseUrl/bank/answer-item');
+      final res = await _post(
+        uri,
+        headers: _authHeaders(),
+        body: jsonEncode({
+          'client_id': clientId,
+          if (accountId != null) 'account_id': accountId,
+          if (last4 != null) 'last4': last4,
+          'month_key': monthKey,
+          'entry_id': entryId,
+          'answer': answer,
+        }),
+        timeout: const Duration(seconds: 8),
+      );
+      final data = jsonDecode(res.body);
+      if (res.statusCode == 200 && data is Map && data['ok'] == true) {
+        return Map<String, dynamic>.from(data);
+      }
+      return {
+        'ok': false,
+        'error': (data is Map ? data['error']?.toString() : null) ?? 'Failed to save answer',
+      };
+    } catch (e) {
+      return {'ok': false, 'error': e.toString()};
+    }
+  }
+
+  static Future<String> classifyBankUpload({
+    required List<int> bytes,
+    required String filename,
+  }) async {
+    try {
+      final uri = Uri.parse('$baseUrl/bank/classify-upload');
+      final req = http.MultipartRequest('POST', uri);
+      req.headers.addAll(_authHeaders());
+      req.files.add(http.MultipartFile.fromBytes('file', bytes, filename: filename));
+      final streamed = await req.send().timeout(const Duration(seconds: 10));
+      final body = await streamed.stream.bytesToString();
+      if (streamed.statusCode == 200) {
+        final data = jsonDecode(body);
+        if (data is Map && data['detected_type'] != null) {
+          return data['detected_type'].toString();
+        }
+      }
+    } catch (_) {}
+    final lower = filename.toLowerCase();
+    return (lower.contains('kontoauszug') || lower.contains('statement') || lower.endsWith('.csv'))
+        ? 'statement'
+        : 'receipt';
+  }
+
   static String _formatDate(String raw) {
     try {
       final dt = DateTime.parse(raw);

@@ -520,6 +520,14 @@ function stepD(inp: RuleInput, lower: string): RuleDecision | null {
     };
   }
 
+  // A large outgoing payment that names a VIN is a vehicle purchase (or a part of one), never an expense
+  // picked from a dictionary / stale first classification -> link it or ask.
+  if (isCarDealer && sh === 'H' && hasVinInText && amount >= 1000) {
+    const linked = tryLinks(inp, lower);
+    if (linked) return linked;
+    return null;
+  }
+
   // Dictionary fallbacks (learned suppliers, matched purchase Beleg, SKR03 keyword dictionary)
   // Never keep a stale 3200 without matching an explicit vehicle purchase rule above
   const weakCurrent = ['4900', '4930', '3200'];
@@ -531,11 +539,15 @@ function stepD(inp: RuleInput, lower: string): RuleDecision | null {
   if (sh === 'H' && bAcc && !['1000', '1200', '4900'].includes(bAcc)) {
     return ok(bAcc, inp.beleg?.buCode ?? '', 'account of the matched purchase Beleg');
   }
-  if (inp.phase === 'normalize' && inp.currentAccount && !weakCurrent.includes(inp.currentAccount)) {
+  const staleFeeDecision = inp.currentAccount === '4970' && amount > 10 && !/^(geldautomat|echtzeit-überweisung entgelt)/i.test(inp.text); // see isFeeWordOnly below
+  if (inp.phase === 'normalize' && inp.currentAccount && !staleFeeDecision && !weakCurrent.includes(inp.currentAccount)) {
     return ok(inp.currentAccount, '', 'kept the decision made when the line was first classified');
   }
   const general = skr03Mapper.suggestAccount(counterparty, purpose, 19);
-  if (general && general.code && !['1000', '1200', '1400', '1600', '4900'].includes(general.code)) {
+  // The words 'Echtzeit-Überweisung' / 'Entgelt' appear in the text of EVERY instant transfer, not only on the fee.
+  // A real transfer fee is a few euros; a larger amount with those words is a payment to someone -> ask.
+  const isFeeWordOnly = general?.code === '4970' && amount > 10 && !/^(geldautomat|echtzeit-überweisung entgelt)/i.test(inp.text);
+  if (general && general.code && !isFeeWordOnly && !['1000', '1200', '1400', '1600', '4900'].includes(general.code)) {
     return ok(general.code, general.code.startsWith('4') ? '9' : '', 'SKR03 keyword dictionary');
   }
   return null;

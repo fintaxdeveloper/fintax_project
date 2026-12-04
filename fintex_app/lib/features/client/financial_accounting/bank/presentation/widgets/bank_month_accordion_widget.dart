@@ -1,0 +1,371 @@
+import 'package:flutter/material.dart';
+import '../../../../../../core/theme/app_colors.dart';
+import '../../models/bank_model.dart';
+
+class BankMonthAccordionWidget extends StatefulWidget {
+  final BankMonthModel month;
+  final bool isDe;
+  final VoidCallback onUploadForMonth;
+  final void Function(BankEntryModel entry) onAnswerItem;
+
+  const BankMonthAccordionWidget({
+    super.key,
+    required this.month,
+    required this.isDe,
+    required this.onUploadForMonth,
+    required this.onAnswerItem,
+  });
+
+  @override
+  State<BankMonthAccordionWidget> createState() => _BankMonthAccordionWidgetState();
+}
+
+class _BankMonthAccordionWidgetState extends State<BankMonthAccordionWidget> {
+  bool _expanded = false;
+  int _tab = 0; // 0 = Statement, 1 = Receipts
+
+  @override
+  Widget build(BuildContext context) {
+    final m = widget.month;
+    final de = widget.isDe;
+    final hasStmt = m.statementPdf != null && m.statementPdf!.isNotEmpty;
+    final missing = m.missingCount;
+    final problems = m.problemCount;
+
+    String chipText;
+    Color chipBg;
+    Color chipFg;
+    if (m.csvGenerated) {
+      chipText = de ? 'Abgeschlossen' : 'Closed';
+      chipBg = const Color(0xFFE2E8F0);
+      chipFg = const Color(0xFF334155);
+    } else if (!hasStmt) {
+      chipText = de ? 'Auszug fehlt' : 'statement missing';
+      chipBg = const Color(0xFFFEF3C7);
+      chipFg = const Color(0xFFB45309);
+    } else if (missing > 0) {
+      chipText = de ? '$missing fehlt' : '$missing missing';
+      chipBg = const Color(0xFFFEE2E2);
+      chipFg = const Color(0xFFB91C1C);
+    } else if (problems > 0) {
+      chipText = de ? '$problems prüfen' : '$problems to check';
+      chipBg = const Color(0xFFFEF3C7);
+      chipFg = const Color(0xFFB45309);
+    } else {
+      chipText = de ? 'vollständig' : 'complete';
+      chipBg = const Color(0xFFDCFCE7);
+      chipFg = const Color(0xFF15803D);
+    }
+
+    final missingEntries = m.entries.where((e) => e.status == 'missing' || e.status == 'requested').toList();
+    final problemEntries = m.entries.where((e) => e.status == 'problem').toList();
+
+    return Container(
+      margin: const EdgeInsets.only(bottom: 12),
+      decoration: BoxDecoration(
+        color: AppColors.surface,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: AppColors.border),
+      ),
+      child: Column(
+        children: [
+          InkWell(
+            onTap: () => setState(() => _expanded = !_expanded),
+            borderRadius: BorderRadius.circular(16),
+            child: Padding(
+              padding: const EdgeInsets.all(14),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          de ? m.labelDe : m.labelEn,
+                          style: const TextStyle(color: AppColors.textPrimary, fontSize: 15, fontWeight: FontWeight.w800),
+                        ),
+                        const SizedBox(height: 3),
+                        Text(
+                          '${hasStmt ? (de ? 'Kontoauszug ✓' : 'Statement ✓') : (de ? 'Kontoauszug fehlt' : 'statement missing')} · ${de ? 'Belege' : 'Receipts'}: ${m.receipts.length}',
+                          style: const TextStyle(color: AppColors.textSecondary, fontSize: 12),
+                        ),
+                      ],
+                    ),
+                  ),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                    decoration: BoxDecoration(color: chipBg, borderRadius: BorderRadius.circular(999)),
+                    child: Text(chipText, style: TextStyle(color: chipFg, fontSize: 11.5, fontWeight: FontWeight.w700)),
+                  ),
+                  const SizedBox(width: 6),
+                  Icon(_expanded ? Icons.keyboard_arrow_up_rounded : Icons.keyboard_arrow_down_rounded, color: AppColors.textTertiary),
+                ],
+              ),
+            ),
+          ),
+          if (_expanded) ...[
+            const Divider(height: 1, color: AppColors.borderLight),
+            Padding(
+              padding: const EdgeInsets.all(14),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  // AI Check Summary
+                  if (!hasStmt)
+                    Text(
+                      de
+                          ? 'Für diesen Monat wurde noch kein Kontoauszug hochgeladen. Die Prüfung startet automatisch danach.'
+                          : 'No statement uploaded for this month yet. The check starts once it is there.',
+                      style: const TextStyle(color: AppColors.textSecondary, fontSize: 12.5),
+                    )
+                  else
+                    Container(
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                        color: AppColors.background,
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(color: AppColors.borderLight),
+                      ),
+                      child: Text(
+                        '${m.entries.length} ${de ? 'Buchungen' : 'transactions'} · ${m.matchedCount} ${de ? 'mit Beleg' : 'with receipt'} · ${missingEntries.length} ${de ? 'offen' : 'missing'}',
+                        style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: AppColors.textPrimary),
+                      ),
+                    ),
+
+                  if (missingEntries.isNotEmpty) ...[
+                    const SizedBox(height: 12),
+                    Text(
+                      de ? 'Beleg fehlt für diese Buchungen:' : 'Receipt missing for these transactions:',
+                      style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800, color: Color(0xFFB91C1C)),
+                    ),
+                    const SizedBox(height: 6),
+                    for (final e in missingEntries) _buildActionRow(e, isProblem: false),
+                  ],
+
+                  if (problemEntries.isNotEmpty) ...[
+                    const SizedBox(height: 12),
+                    Text(
+                      de ? 'Bitte diese Belege korrigieren:' : 'Please correct these receipts:',
+                      style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800, color: Color(0xFFB45309)),
+                    ),
+                    const SizedBox(height: 6),
+                    for (final e in problemEntries) _buildActionRow(e, isProblem: true),
+                  ],
+
+                  const SizedBox(height: 12),
+                  // Tabs: Statement | Receipts
+                  Container(
+                    padding: const EdgeInsets.all(3),
+                    decoration: BoxDecoration(
+                      color: AppColors.background,
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: AppColors.borderLight),
+                    ),
+                    child: Row(
+                      children: [
+                        _tabBtn(de ? 'Kontoauszug' : 'Statement', 0),
+                        _tabBtn('${de ? 'Belege' : 'Receipts'} (${m.receipts.length})', 1),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  if (_tab == 0)
+                    for (final e in m.entries) _buildStatementRow(e)
+                  else
+                    for (final r in m.receipts) _buildReceiptRow(r),
+
+                  const SizedBox(height: 12),
+                  if (m.csvGenerated)
+                    Container(
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(color: const Color(0xFFF1F5F9), borderRadius: BorderRadius.circular(10)),
+                      child: Text(
+                        de
+                            ? 'Monat abgeschlossen (Agenda CSV erstellt). Ergänzungen bitte mit FinTax absprechen.'
+                            : 'Closed month (office generated Agenda CSV). Please agree any additions with FinTax.',
+                        style: const TextStyle(fontSize: 12, color: AppColors.textSecondary, fontWeight: FontWeight.w600),
+                      ),
+                    )
+                  else
+                    ElevatedButton(
+                      onPressed: widget.onUploadForMonth,
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: AppColors.primary,
+                        foregroundColor: Colors.white,
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                      ),
+                      child: Text(
+                        de ? 'Für ${m.labelDe} hochladen' : 'Upload for ${m.labelEn}',
+                        style: const TextStyle(fontWeight: FontWeight.w800),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _tabBtn(String label, int idx) {
+    final active = _tab == idx;
+    return Expanded(
+      child: GestureDetector(
+        onTap: () => setState(() => _tab = idx),
+        child: Container(
+          padding: const EdgeInsets.symmetric(vertical: 8),
+          decoration: BoxDecoration(
+            color: active ? AppColors.primary : Colors.transparent,
+            borderRadius: BorderRadius.circular(8),
+          ),
+          child: Text(
+            label,
+            textAlign: TextAlign.center,
+            style: TextStyle(color: active ? Colors.white : AppColors.textSecondary, fontSize: 12, fontWeight: FontWeight.w700),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildActionRow(BankEntryModel e, {required bool isProblem}) {
+    final de = widget.isDe;
+    final isRequested = e.status == 'requested';
+    return Container(
+      margin: const EdgeInsets.only(bottom: 8),
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(
+        color: isProblem ? const Color(0xFFFFFBEB) : const Color(0xFFFEF2F2),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: isProblem ? const Color(0xFFFDE68A) : const Color(0xFFFECACA)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  '${e.date} · ${e.text}',
+                  style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: AppColors.textPrimary),
+                ),
+              ),
+              Text(
+                '${e.amount.toStringAsFixed(2)} €',
+                style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800),
+              ),
+            ],
+          ),
+          if (isRequested)
+            Padding(
+              padding: const EdgeInsets.only(top: 4),
+              child: Text(
+                de ? 'Von FinTax angefragt' : 'requested by FinTax',
+                style: const TextStyle(fontSize: 11, color: Color(0xFFB45309), fontWeight: FontWeight.w700),
+              ),
+            ),
+          if (e.clientAnswer != null && e.clientAnswer!.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(top: 4),
+              child: Text(
+                '${de ? 'Antwort' : 'Answer'}: ${e.clientAnswer}',
+                style: const TextStyle(fontSize: 11, color: AppColors.primary, fontWeight: FontWeight.w700),
+              ),
+            ),
+          if (!widget.month.csvGenerated) ...[
+            const SizedBox(height: 6),
+            Row(
+              children: [
+                OutlinedButton(
+                  onPressed: widget.onUploadForMonth,
+                  child: Text(
+                    isProblem ? (de ? 'Erneut hochladen' : 'Upload again') : (de ? 'Beleg hochladen' : 'Upload receipt'),
+                    style: const TextStyle(fontSize: 11),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                TextButton(
+                  onPressed: () => widget.onAnswerItem(e),
+                  child: Text(de ? 'Antworten' : 'Answer', style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w700)),
+                ),
+              ],
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildStatementRow(BankEntryModel e) {
+    final isGrey = e.status == 'no_receipt_needed';
+    final isOk = e.status == 'matched';
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 4),
+      child: Row(
+        children: [
+          Icon(
+            isOk ? Icons.check_circle_rounded : (isGrey ? Icons.remove_circle_outline : Icons.cancel_rounded),
+            size: 16,
+            color: isOk ? const Color(0xFF15803D) : (isGrey ? AppColors.textTertiary : const Color(0xFFB91C1C)),
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  '${e.date} · ${e.text}',
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: isGrey ? AppColors.textTertiary : AppColors.textPrimary,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                if (isGrey)
+                  Text(
+                    widget.isDe ? 'Von FinTax bestätigt (kein Beleg nötig)' : 'confirmed by FinTax',
+                    style: const TextStyle(fontSize: 10.5, color: AppColors.textTertiary),
+                  ),
+              ],
+            ),
+          ),
+          Text(
+            '${e.amount.toStringAsFixed(2)} €',
+            style: TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w700,
+              color: isGrey ? AppColors.textTertiary : AppColors.textPrimary,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildReceiptRow(BankReceiptModel r) {
+    final isProblem = r.status == 'problem';
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 4),
+      child: Row(
+        children: [
+          Icon(
+            isProblem ? Icons.warning_amber_rounded : Icons.receipt_long_rounded,
+            size: 16,
+            color: isProblem ? const Color(0xFFB45309) : AppColors.blueIcon,
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              '${r.date} · ${r.filename}',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+            ),
+          ),
+          Text('${r.amount.toStringAsFixed(2)} €', style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700)),
+        ],
+      ),
+    );
+  }
+}

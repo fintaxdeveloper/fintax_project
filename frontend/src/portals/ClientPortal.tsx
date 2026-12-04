@@ -7,6 +7,7 @@ import { FileExplorer } from '../components/FileExplorer';
 import { CorrespondenceWorkspace } from '../components/CorrespondenceWorkspace';
 import { AiProcessingOverlay } from '../components/AiProcessingOverlay';
 import { ReviewGateModal } from '../components/ReviewGateModal';
+import { ClientCompanyDetailsPanel } from '../components/ClientCompanyDetailsPanel';
 import {
   Users,
   FolderTree,
@@ -37,8 +38,8 @@ import { openAuthenticatedFileInNewTab, downloadAuthenticatedFile } from '../uti
 
 const API_BASE =
   typeof window !== 'undefined' &&
-  window.location.hostname !== 'localhost' &&
-  window.location.hostname !== '127.0.0.1'
+    window.location.hostname !== 'localhost' &&
+    window.location.hostname !== '127.0.0.1'
     ? '/api'
     : 'http://127.0.0.1:5000/api';
 
@@ -756,12 +757,12 @@ export const ClientPortal: React.FC<ClientPortalProps> = ({
     const uploadQueue: Array<{ file: File; slot?: UploadSlotKey; paymentChannel?: string }> =
       activeModal === 'ACCOUNTING'
         ? (['Kontoauszug', 'Bankbelege', 'Kassebelege', 'Sonstiges'] as UploadSlotKey[]).flatMap((slot) =>
-            slotFiles[slot].map((file) => ({
-              file,
-              slot,
-              paymentChannel: SLOT_CHANNEL_MAP[slot],
-            }))
-          )
+          slotFiles[slot].map((file) => ({
+            file,
+            slot,
+            paymentChannel: SLOT_CHANNEL_MAP[slot],
+          }))
+        )
         : modalFiles.map((file) => ({ file }));
 
     if (uploadQueue.length === 0) {
@@ -2049,7 +2050,7 @@ export const ClientPortal: React.FC<ClientPortalProps> = ({
                           <input
                             type="checkbox"
                             checked={task.done}
-                            onChange={() => {}}
+                            onChange={() => { }}
                             style={{ width: 18, height: 18, accentColor: '#2563eb', cursor: 'pointer' }}
                           />
                           <div>
@@ -2669,12 +2670,12 @@ export const ClientPortal: React.FC<ClientPortalProps> = ({
                           {(() => {
                             const rawCh = doc.paymentChannel || (
                               doc.uploadSlot === 'Kontoauszug' ? 'statement' :
-                              doc.uploadSlot === 'Bankbelege' ? 'bank' :
-                              doc.uploadSlot === 'Kassebelege' ? 'kasse' :
-                              /kontoauszug|1200[-_ ]?bank/i.test(doc.original_filename || '') ? 'statement' :
-                              /kasse/i.test(doc.original_filename || '') ? 'kasse' :
-                              /bankbeleg/i.test(doc.original_filename || '') ? 'bank' :
-                              'unknown'
+                                doc.uploadSlot === 'Bankbelege' ? 'bank' :
+                                  doc.uploadSlot === 'Kassebelege' ? 'kasse' :
+                                    /kontoauszug|1200[-_ ]?bank/i.test(doc.original_filename || '') ? 'statement' :
+                                      /kasse/i.test(doc.original_filename || '') ? 'kasse' :
+                                        /bankbeleg/i.test(doc.original_filename || '') ? 'bank' :
+                                          'unknown'
                             );
                             const badgeMap: Record<string, { label: string; bg: string; color: string; border: string; icon: string }> = {
                               statement: { label: 'Kontoauszug', bg: '#eff6ff', color: '#1d4ed8', border: '#bfdbfe', icon: '🏛️' },
@@ -2800,8 +2801,8 @@ export const ClientPortal: React.FC<ClientPortalProps> = ({
                                 {isApproved
                                   ? (isDe ? 'Freigegeben' : 'Approved')
                                   : isAttention
-                                  ? (isDe ? 'In Prüfung' : 'Needs Review')
-                                  : (isDe ? 'Verarbeitet' : 'Processing')}
+                                    ? (isDe ? 'In Prüfung' : 'Needs Review')
+                                    : (isDe ? 'Verarbeitet' : 'Processing')}
                               </span>
                             </span>
                           </div>
@@ -2994,7 +2995,7 @@ export const ClientPortal: React.FC<ClientPortalProps> = ({
                       <input
                         type="checkbox"
                         checked={task.done}
-                        onChange={() => {}}
+                        onChange={() => { }}
                         style={{ width: 18, height: 18, accentColor: '#2563eb', cursor: 'pointer' }}
                       />
                       <div>
@@ -3241,14 +3242,16 @@ export const ClientPortal: React.FC<ClientPortalProps> = ({
 
         {/* ── TAB CONTENT 5: FORMATION DOCUMENTS MANAGEMENT (DEDICATED VIEW) ── */}
         {activeInternalTab === 'FORMATION' && (
-          <div style={{
-            background: '#ffffff',
-            borderRadius: 18,
-            border: '1px solid #e2e8f0',
-            padding: '24px 28px',
-            boxShadow: '0 4px 20px -2px rgba(15, 23, 42, 0.04)',
-          }}>
-            {/* Header Banner */}
+          <>
+            <ClientCompanyDetailsPanel lang={lang} />
+            <div style={{
+              background: '#ffffff',
+              borderRadius: 18,
+              border: '1px solid #e2e8f0',
+              padding: '24px 28px',
+              boxShadow: '0 4px 20px -2px rgba(15, 23, 42, 0.04)',
+            }}>
+              {/* Header Banner */}
               <div
                 style={{
                   background: 'linear-gradient(135deg, #0b1a30 0%, #1e293b 100%)',
@@ -3646,8 +3649,8 @@ export const ClientPortal: React.FC<ClientPortalProps> = ({
                     <p style={{ margin: '0 auto 18px auto', maxWidth: 440, fontSize: '0.85rem', color: '#64748b' }}>
                       {allFormationDocs.length === 0
                         ? (isDe
-                            ? 'Laden Sie Ausweis, Handelsregisterauszug, Gewerbeanmeldung oder Gesellschaftsvertrag hoch, um Ihr Mandantenprofil zu vervollständigen.'
-                            : 'Upload your founder ID, trade register extract, trade permit, or company agreement to complete onboarding.')
+                          ? 'Laden Sie Ausweis, Handelsregisterauszug, Gewerbeanmeldung oder Gesellschaftsvertrag hoch, um Ihr Mandantenprofil zu vervollständigen.'
+                          : 'Upload your founder ID, trade register extract, trade permit, or company agreement to complete onboarding.')
                         : (isDe ? 'Bitte wählen Sie „Alle“ oder passen Sie Ihre Suche an.' : 'Please select "All" or adjust your search filter.')}
                     </p>
                     {allFormationDocs.length === 0 ? (
@@ -3782,9 +3785,8 @@ export const ClientPortal: React.FC<ClientPortalProps> = ({
                                     style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 4, flexShrink: 0 }}
                                     title={
                                       expInfo?.formatted_date
-                                        ? `${isDe ? 'Ablaufdatum' : 'Expiry date'}: ${expInfo.formatted_date}${
-                                            ring.daysLeft > 0 ? ` • ${ring.daysLeft} ${isDe ? 'Tage übrig' : 'days left'} (${ring.percent}%)` : ` • ${isDe ? 'Abgelaufen' : 'Expired'}`
-                                          }`
+                                        ? `${isDe ? 'Ablaufdatum' : 'Expiry date'}: ${expInfo.formatted_date}${ring.daysLeft > 0 ? ` • ${ring.daysLeft} ${isDe ? 'Tage übrig' : 'days left'} (${ring.percent}%)` : ` • ${isDe ? 'Abgelaufen' : 'Expired'}`
+                                        }`
                                         : undefined
                                     }
                                   >
@@ -3840,7 +3842,7 @@ export const ClientPortal: React.FC<ClientPortalProps> = ({
                                   </span>
 
                                   {/* AI Expiry Status Pill */}
-                                  {expInfo && (
+                                  {expInfo ? (
                                     isExpired ? (
                                       <span
                                         style={{
@@ -3915,6 +3917,24 @@ export const ClientPortal: React.FC<ClientPortalProps> = ({
                                         {isDe ? 'Dauergültiges Dokument' : 'Permanent Legal Document'}
                                       </span>
                                     )
+                                  ) : (
+                                    <span
+                                      style={{
+                                        background: '#f1f5f9',
+                                        color: '#475569',
+                                        border: '1px solid #cbd5e1',
+                                        borderRadius: 999,
+                                        fontSize: '0.72rem',
+                                        fontWeight: 700,
+                                        padding: '3px 10px',
+                                        display: 'inline-flex',
+                                        alignItems: 'center',
+                                        gap: 5,
+                                      }}
+                                    >
+                                      <FileText size={13} color="#64748b" />
+                                      {isDe ? 'Kein Ablaufdatum erkannt (Dauergültig)' : 'No Expiry Date (Permanent)'}
+                                    </span>
                                   )}
                                 </div>
 
@@ -4107,7 +4127,8 @@ export const ClientPortal: React.FC<ClientPortalProps> = ({
                 )}
               </div>
             </div>
-          )}
+          </>
+        )}
 
       </div>
 
@@ -4138,7 +4159,7 @@ export const ClientPortal: React.FC<ClientPortalProps> = ({
             boxShadow: '0 24px 48px rgba(11,26,48,0.3)',
             animation: 'fadeIn 0.2s ease-out',
           }}>
-            
+
             {/* Modal Header */}
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 20 }}>
               <h2 style={{ margin: 0, fontSize: '1.32rem', fontWeight: 700, color: '#0b1a30', fontFamily: 'Georgia, "Playfair Display", serif' }}>
@@ -5062,6 +5083,7 @@ export const ClientPortal: React.FC<ClientPortalProps> = ({
         report={currentReviewReport}
         onRefresh={refreshCurrentReview}
         isDe={isDe}
+        onLanguageChange={_onLanguageChange}
         apiBase={API_BASE}
         clientId={user?.id || 'user_client_1'}
         documentId={reviewDocId}

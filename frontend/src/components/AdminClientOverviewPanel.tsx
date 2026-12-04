@@ -1,0 +1,1856 @@
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  AlertTriangle,
+  Archive,
+  ArrowLeft,
+  ArrowUpDown,
+  Camera,
+  Check,
+  ChevronDown,
+  ChevronRight,
+  ExternalLink,
+  FileText,
+  Lock,
+  Paperclip,
+  Plus,
+  RefreshCw,
+  RotateCcw,
+  Search,
+  X,
+} from 'lucide-react';
+import { useAuth } from '../context/AuthContext';
+import { useSnackbar } from '../context/SnackbarContext';
+import { openAuthenticatedFileInNewTab } from '../utils/authFile';
+import type { Language } from '../translations';
+
+const API_BASE =
+  typeof window !== 'undefined' &&
+  window.location.hostname !== 'localhost' &&
+  window.location.hostname !== '127.0.0.1'
+    ? '/api'
+    : 'http://localhost:5000/api';
+
+export type DocKey =
+  | 'id_copy'
+  | 'register_extract'
+  | 'trade_registration'
+  | 'tax_id'
+  | 'tax_number'
+  | 'sv_number'
+  | 'iban'
+  | 'health_insurer'
+  | 'bg'
+  | 'bg_pin'
+  | 'company_number';
+
+export type InternalTaskKey =
+  | 'agenda'
+  | 'elster'
+  | 'trade_reg_internal'
+  | 'tax_registration'
+  | 'obtain_tax_number'
+  | 'obtain_bg'
+  | 'obtain_bg_pin'
+  | 'obtain_company_number';
+
+interface DossierDocumentEntry {
+  key: DocKey;
+  present: boolean;
+  value: string;
+  filename: string | null;
+  document_id: string | null;
+  file_source: 'from_app' | 'scan' | 'by_office' | 'none';
+  origin: 'client' | 'internal' | 'manual' | null;
+}
+
+interface DossierTaskEntry {
+  key: InternalTaskKey;
+  done: boolean;
+  origin: 'client' | 'internal' | 'manual' | null;
+}
+
+export interface ClientOverviewRow {
+  client_id: string;
+  client_number: string;
+  name: string;
+  status: 'aktiv' | 'archiv';
+  legal_form: string;
+  industry: string;
+  street: string;
+  zip_city: string;
+  email: string;
+  phone: string;
+  tax_office: string;
+  tax_number: string;
+  founded_date: string;
+  team_member: string;
+  comment: string;
+  documents: Record<DocKey, DossierDocumentEntry>;
+  internal_tasks: Record<InternalTaskKey, DossierTaskEntry>;
+  overdue_invoices_count: number;
+  unpaid_invoices_count: number;
+  open_invoices_amount: number;
+  worst_invoice_stage: string;
+  todos_open_count: number;
+  todos_overdue_count: number;
+  crm_open_count: number;
+  app_counts: {
+    company_details: { count: number; urgent: boolean };
+    contracts: { count: number; urgent: boolean };
+    correspondence: { count: number; urgent: boolean };
+    bookkeeping: { count: number; urgent: boolean };
+    payroll: { count: number; urgent: boolean };
+    total_open: number;
+  };
+  progress: number;
+  progress_color: 'green' | 'amber' | 'red';
+  dunning_flagged: boolean;
+  overview_columns: {
+    documents: {
+      id_copy: boolean;
+      tax_id: boolean;
+      iban: boolean;
+      tax_number: boolean;
+      bg: boolean;
+      bg_pin: boolean;
+      company_number: boolean;
+    };
+    internal: {
+      agenda: boolean;
+      elster: boolean;
+      tax_registration: boolean;
+    };
+  };
+}
+
+interface KeyFigures {
+  active_clients: number;
+  complete_clients: number;
+  in_progress_clients: number;
+  open_clients: number;
+  todos_overdue_total: number;
+}
+
+const DOC_META: Array<{ key: DocKey; labelEn: string; labelDe: string; placeholder?: string }> = [
+  { key: 'id_copy', labelEn: 'ID copy', labelDe: 'Ausweiskopie' },
+  { key: 'register_extract', labelEn: 'Register extract', labelDe: 'Handelsregisterauszug', placeholder: 'HRB' },
+  { key: 'trade_registration', labelEn: 'Trade registration', labelDe: 'Gewerbeanmeldung' },
+  { key: 'tax_id', labelEn: 'Tax ID', labelDe: 'Steuer-ID', placeholder: 'IdNr.' },
+  { key: 'tax_number', labelEn: 'Tax number', labelDe: 'Steuernummer', placeholder: 'StNr.' },
+  { key: 'sv_number', labelEn: 'SV number', labelDe: 'SV-Nummer', placeholder: 'SVN' },
+  { key: 'iban', labelEn: 'IBAN / bank', labelDe: 'IBAN / Bank', placeholder: 'IBAN' },
+  { key: 'health_insurer', labelEn: 'Health insurer', labelDe: 'Krankenkasse' },
+  { key: 'bg', labelEn: 'BG', labelDe: 'BG', placeholder: 'BG-Nr.' },
+  { key: 'bg_pin', labelEn: 'BG PIN', labelDe: 'BG PIN', placeholder: 'PIN' },
+  { key: 'company_number', labelEn: 'Company number', labelDe: 'Betriebsnummer', placeholder: 'AfA-Nr.' },
+];
+
+const TASK_META: Array<{ key: InternalTaskKey; labelEn: string; labelDe: string }> = [
+  { key: 'agenda', labelEn: 'Master data in Agenda', labelDe: 'Stammdaten in Agenda' },
+  { key: 'elster', labelEn: 'Set up Elster', labelDe: 'Elster einrichten' },
+  { key: 'trade_reg_internal', labelEn: 'Trade registration (internal)', labelDe: 'Gewerbeanmeldung (intern)' },
+  { key: 'tax_registration', labelEn: 'Tax registration', labelDe: 'Steuerliche Registrierung' },
+  { key: 'obtain_tax_number', labelEn: 'Obtain tax number', labelDe: 'Steuernummer beantragen' },
+  { key: 'obtain_bg', labelEn: 'Obtain BG', labelDe: 'BG beantragen' },
+  { key: 'obtain_bg_pin', labelEn: 'Obtain BG PIN', labelDe: 'BG PIN beantragen' },
+  { key: 'obtain_company_number', labelEn: 'Obtain company number', labelDe: 'Betriebsnummer beantragen' },
+];
+
+export const AdminClientOverviewPanel: React.FC<{
+  lang: Language;
+  onOpenCompanyDetails?: () => void;
+  onOpenTodos?: (clientId: string) => void;
+  onOpenCrm?: (clientId: string) => void;
+  onOpenContracts?: (clientId: string) => void;
+  onOpenCorrespondence?: (clientId: string) => void;
+  onOpenBookkeeping?: (clientId: string) => void;
+  onOpenPayroll?: (clientId: string) => void;
+  onOpenClientFolders?: (clientName: string) => void;
+  onActiveCountChange?: (count: number) => void;
+}> = ({ lang, onOpenCompanyDetails, onOpenTodos, onOpenCrm, onOpenContracts, onOpenCorrespondence, onOpenBookkeeping, onOpenPayroll, onOpenClientFolders, onActiveCountChange }) => {
+  const isDe = lang === 'de';
+  const { token } = useAuth();
+  const { success, error, info } = useSnackbar();
+
+  const [loading, setLoading] = useState(true);
+  const [search, setSearch] = useState('');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'complete' | 'in_progress' | 'open'>('all');
+  const [sortBy, setSortBy] = useState<'client_number' | 'name' | 'progress'>('client_number');
+  const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc');
+
+  const [keyFigures, setKeyFigures] = useState<KeyFigures>({
+    active_clients: 0,
+    complete_clients: 0,
+    in_progress_clients: 0,
+    open_clients: 0,
+    todos_overdue_total: 0,
+  });
+  const [clients, setClients] = useState<ClientOverviewRow[]>([]);
+  const [archivedClients, setArchivedClients] = useState<ClientOverviewRow[]>([]);
+  const [archiveExpanded, setArchiveExpanded] = useState(false);
+
+  // Selected Single Client View ("Screen: client")
+  const [selectedClient, setSelectedClient] = useState<ClientOverviewRow | null>(null);
+  const [highlightedField, setHighlightedField] = useState<string | null>(null);
+  const [highlightActionBar, setHighlightActionBar] = useState(false);
+  const [commentDraft, setCommentDraft] = useState('');
+  const [localDocValues, setLocalDocValues] = useState<Record<string, string>>({});
+  const [updatingKey, setUpdatingKey] = useState<string | null>(null);
+  const staffUploadInputRef = useRef<HTMLInputElement | null>(null);
+  const [pendingUploadTarget, setPendingUploadTarget] = useState<{
+    docKey: DocKey;
+    fileSource: 'scan' | 'by_office';
+  } | null>(null);
+
+  // "+ New client" Modal
+  const [newModalOpen, setNewModalOpen] = useState(false);
+  const [newName, setNewName] = useState('');
+  const [newClientNo, setNewClientNo] = useState('');
+  const [newLegalForm, setNewLegalForm] = useState('GmbH');
+  const [newIndustry, setNewIndustry] = useState('');
+  const [newStreet, setNewStreet] = useState('');
+  const [newZipCity, setNewZipCity] = useState('');
+  const [newTaxOffice, setNewTaxOffice] = useState('');
+  const [newTeam, setNewTeam] = useState('M. Niazi');
+  const [creatingClient, setCreatingClient] = useState(false);
+
+  const loadOverview = async () => {
+    setLoading(true);
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5000);
+    try {
+      const params = new URLSearchParams({
+        filter: statusFilter,
+        sortBy,
+        sortDir,
+      });
+      if (search.trim()) params.set('search', search.trim());
+
+      const res = await fetch(`${API_BASE}/admin/client-overview?${params.toString()}`, {
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+        signal: controller.signal,
+      });
+      clearTimeout(timer);
+      const data = await res.json();
+      if (res.ok && data.ok) {
+        setKeyFigures(data.key_figures);
+        setClients(data.clients || []);
+        setArchivedClients(data.archived_clients || []);
+        if (onActiveCountChange) onActiveCountChange(data.key_figures?.active_clients || 0);
+
+        // Keep selected client synced if open
+        if (selectedClient) {
+          const all = [...(data.clients || []), ...(data.archived_clients || [])];
+          const updated = all.find((c: ClientOverviewRow) => c.client_id === selectedClient.client_id);
+          if (updated) {
+            setSelectedClient(updated);
+            syncDraftsFromClient(updated);
+          }
+        }
+      }
+    } catch (e: any) {
+      clearTimeout(timer);
+      error(e?.name === 'AbortError' ? 'Request timed out' : e?.message || 'Failed to load client overview');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const syncDraftsFromClient = (c: ClientOverviewRow) => {
+    setCommentDraft(c.comment || '');
+    const vals: Record<string, string> = {};
+    for (const k of DOC_META.map((d) => d.key)) {
+      vals[k] = c.documents?.[k]?.value || '';
+    }
+    setLocalDocValues(vals);
+  };
+
+  useEffect(() => {
+    loadOverview();
+  }, [statusFilter, sortBy, sortDir]);
+
+  const openClientPage = (
+    client: ClientOverviewRow,
+    opts?: { fieldKey?: string; highlightAreas?: boolean }
+  ) => {
+    setSelectedClient(client);
+    syncDraftsFromClient(client);
+    setHighlightedField(opts?.fieldKey || null);
+    setHighlightActionBar(Boolean(opts?.highlightAreas));
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleSortClick = (col: 'client_number' | 'name' | 'progress') => {
+    if (sortBy === col) {
+      setSortDir((d) => (d === 'asc' ? 'desc' : 'asc'));
+    } else {
+      setSortBy(col);
+      setSortDir('asc');
+    }
+  };
+
+  const patchClient = async (payload: Record<string, any>, busyKey: string, successToast?: string) => {
+    if (!selectedClient) return;
+    setUpdatingKey(busyKey);
+    try {
+      const res = await fetch(`${API_BASE}/admin/client-overview/${selectedClient.client_id}`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        error(data.error || 'Update failed');
+        return;
+      }
+      if (data.client) {
+        setSelectedClient(data.client);
+        syncDraftsFromClient(data.client);
+      }
+      if (successToast) success(successToast);
+      loadOverview();
+    } catch (e: any) {
+      error(e?.message || 'Update failed');
+    } finally {
+      setUpdatingKey(null);
+    }
+  };
+
+  const triggerStaffDocPicker = (docKey: DocKey, fileSource: 'scan' | 'by_office') => {
+    setPendingUploadTarget({ docKey, fileSource });
+    if (staffUploadInputRef.current) {
+      staffUploadInputRef.current.value = '';
+      staffUploadInputRef.current.click();
+    }
+  };
+
+  const handleStaffFileChosen = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file || !selectedClient || !pendingUploadTarget) return;
+
+    const { docKey, fileSource } = pendingUploadTarget;
+    setUpdatingKey(`upload_${docKey}_${fileSource}`);
+    try {
+      const fd = new FormData();
+      fd.append('file', file);
+      fd.append('doc_key', docKey);
+      fd.append('file_source', fileSource);
+
+      const res = await fetch(`${API_BASE}/admin/client-overview/${selectedClient.client_id}/upload-doc`, {
+        method: 'POST',
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+        body: fd,
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        error(data.error || 'Document upload failed');
+        return;
+      }
+      if (data.client) {
+        setSelectedClient(data.client);
+        syncDraftsFromClient(data.client);
+      }
+      success(
+        isDe
+          ? `${file.name} in 00_Stammdaten gespeichert (${fileSource === 'scan' ? 'Scan' : 'von Kanzlei'})`
+          : `${file.name} saved to 00_Stammdaten (${fileSource === 'scan' ? 'scan' : 'by office'})`
+      );
+      loadOverview();
+    } catch (err: any) {
+      error(err?.message || 'Document upload failed');
+    } finally {
+      setUpdatingKey(null);
+      setPendingUploadTarget(null);
+    }
+  };
+
+  const handleToggleArchive = async (client: ClientOverviewRow, archive: boolean) => {
+    try {
+      const res = await fetch(`${API_BASE}/admin/client-overview/${client.client_id}/archive`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        body: JSON.stringify({ archive }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        error(data.error || 'Archive change failed');
+        return;
+      }
+      success(
+        archive
+          ? isDe
+            ? `${client.name} ins Archiv verschoben`
+            : `${client.name} moved to archive`
+          : isDe
+            ? `${client.name} reaktiviert`
+            : `${client.name} reactivated`
+      );
+      if (selectedClient && selectedClient.client_id === client.client_id) {
+        setSelectedClient(data.client || null);
+      }
+      await loadOverview();
+    } catch (e: any) {
+      error(e?.message || 'Archive change failed');
+    }
+  };
+
+  const handleCreateClient = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newName.trim() || !newClientNo.trim()) {
+      error(isDe ? 'Name und Mandantennummer sind erforderlich.' : 'Name and client no. are required.');
+      return;
+    }
+    setCreatingClient(true);
+    try {
+      const res = await fetch(`${API_BASE}/admin/client-overview`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        body: JSON.stringify({
+          name: newName.trim(),
+          client_number: newClientNo.trim(),
+          legal_form: newLegalForm,
+          industry: newIndustry.trim() || 'General',
+          street: newStreet.trim(),
+          zip_city: newZipCity.trim(),
+          tax_office: newTaxOffice.trim(),
+          team_member: newTeam,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        error(data.error || 'Failed to create client');
+        return;
+      }
+      success(isDe ? 'Neuer Mandant & Ordnerstruktur angelegt!' : 'New client & Drive folder structure created!');
+      setNewModalOpen(false);
+      setNewName('');
+      setNewClientNo('');
+      setNewIndustry('');
+      setNewStreet('');
+      setNewZipCity('');
+      setNewTaxOffice('');
+      await loadOverview();
+      if (data.client) openClientPage(data.client);
+    } catch (err: any) {
+      error(err?.message || 'Failed to create client');
+    } finally {
+      setCreatingClient(false);
+    }
+  };
+
+  const initials = (name: string) => {
+    const parts = name.trim().split(/\s+/).filter(Boolean);
+    if (parts.length === 0) return 'FT';
+    if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+    return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
+  };
+
+  const formatSourceTag = (src: string) => {
+    if (src === 'from_app') return isDe ? 'aus App' : 'from app';
+    if (src === 'scan') return 'scan';
+    if (src === 'by_office') return isDe ? 'von Kanzlei' : 'by office';
+    return '';
+  };
+
+  // ============================================================================
+  // VIEW 2: SINGLE CLIENT PAGE ("Screen: client")
+  // ============================================================================
+  if (selectedClient) {
+    const c = selectedClient;
+    const pctColor =
+      c.progress === 100 ? '#059669' : c.progress === 0 ? '#dc2626' : '#d97706';
+
+    return (
+      <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
+        {/* Back Bar */}
+        <div>
+          <button
+            type="button"
+            onClick={() => {
+              setSelectedClient(null);
+              setHighlightedField(null);
+              setHighlightActionBar(false);
+            }}
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '0.45rem',
+              padding: '0.5rem 0.95rem',
+              borderRadius: '0.6rem',
+              border: '1px solid #cbd5e1',
+              background: '#ffffff',
+              color: '#0f172a',
+              fontSize: '0.84rem',
+              fontWeight: 700,
+              cursor: 'pointer',
+            }}
+          >
+            <ArrowLeft size={15} />
+            {isDe ? 'Mandantenübersicht' : 'Client overview'}
+          </button>
+        </div>
+
+        {/* 1. Header & Fixed-Order Action Bar Card */}
+        <div
+          style={{
+            background: '#ffffff',
+            borderRadius: '1rem',
+            border: c.dunning_flagged ? '1.5px solid #fca5a5' : '1px solid #e2e8f0',
+            padding: '1.35rem 1.5rem',
+            boxShadow: '0 4px 14px rgba(15, 23, 42, 0.03)',
+          }}
+        >
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '1rem', flexWrap: 'wrap' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.9rem', flexWrap: 'wrap' }}>
+              <div
+                style={{
+                  width: 48,
+                  height: 48,
+                  borderRadius: '0.8rem',
+                  background: c.dunning_flagged ? '#fef2f2' : '#ecfdf5',
+                  border: `1px solid ${c.dunning_flagged ? '#fecaca' : '#a7f3d0'}`,
+                  color: c.dunning_flagged ? '#dc2626' : '#059669',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  fontWeight: 900,
+                  fontSize: '1.05rem',
+                }}
+              >
+                {initials(c.name)}
+              </div>
+
+              <div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', flexWrap: 'wrap' }}>
+                  <h2
+                    style={{
+                      margin: 0,
+                      fontSize: '1.35rem',
+                      fontWeight: 900,
+                      color: c.dunning_flagged ? '#dc2626' : '#0f172a',
+                    }}
+                  >
+                    {c.name}
+                  </h2>
+
+                  {c.dunning_flagged && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        info(
+                          isDe
+                            ? `${c.overdue_invoices_count} überfällige Rechnung(en) · ${c.open_invoices_amount.toFixed(2)} € offen`
+                            : `${c.overdue_invoices_count} overdue invoice(s) · ${c.open_invoices_amount.toFixed(2)} € open`
+                        )
+                      }
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: '0.4rem',
+                        padding: '0.35rem 0.75rem',
+                        borderRadius: '0.5rem',
+                        border: '1px solid #f87171',
+                        background: '#fef2f2',
+                        color: '#b91c1c',
+                        fontSize: '0.78rem',
+                        fontWeight: 800,
+                        cursor: 'pointer',
+                      }}
+                    >
+                      <AlertTriangle size={14} />
+                      {isDe
+                        ? `Mahnung: bitte klären · ${c.overdue_invoices_count} überfällig · ${c.open_invoices_amount.toFixed(2)} € offen`
+                        : `Dunning: please clarify · ${c.overdue_invoices_count} overdue invoice(s) · ${c.open_invoices_amount.toFixed(2)} € open`}
+                    </button>
+                  )}
+                </div>
+
+                <div style={{ display: 'flex', gap: '0.45rem', marginTop: '0.4rem', flexWrap: 'wrap' }}>
+                  <span style={{ padding: '2px 8px', borderRadius: 6, background: '#f1f5f9', color: '#475569', fontSize: '0.75rem', fontWeight: 700 }}>
+                    KdNr {c.client_number}
+                  </span>
+                  <span
+                    style={{
+                      padding: '2px 8px',
+                      borderRadius: 6,
+                      background: c.status === 'aktiv' ? '#dcfce7' : '#e2e8f0',
+                      color: c.status === 'aktiv' ? '#15803d' : '#475569',
+                      fontSize: '0.75rem',
+                      fontWeight: 800,
+                    }}
+                  >
+                    {c.status === 'aktiv' ? (isDe ? 'Aktiv' : 'Active') : isDe ? 'Archiviert' : 'Archived'}
+                  </span>
+                  <span style={{ padding: '2px 8px', borderRadius: 6, background: '#f1f5f9', color: '#475569', fontSize: '0.75rem', fontWeight: 700 }}>
+                    {c.legal_form}
+                  </span>
+                  <span style={{ padding: '2px 8px', borderRadius: 6, background: '#f1f5f9', color: '#475569', fontSize: '0.75rem', fontWeight: 700 }}>
+                    {c.industry}
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            <div style={{ fontSize: '1.85rem', fontWeight: 900, color: pctColor }}>
+              {c.progress}%
+            </div>
+          </div>
+
+          {/* Fixed-Order Action Bar */}
+          <div
+            style={{
+              marginTop: '1.1rem',
+              paddingTop: '1rem',
+              borderTop: '1px solid #e2e8f0',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '0.65rem',
+              background: highlightActionBar ? '#eff6ff' : 'transparent',
+              borderRadius: highlightActionBar ? '0.6rem' : 0,
+              padding: highlightActionBar ? '0.75rem' : '1rem 0 0',
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+              <span style={{ fontSize: '0.76rem', fontWeight: 700, color: '#64748b', marginRight: '0.25rem' }}>
+                {isDe ? 'Eingänge aus der App:' : 'Items from the app:'}
+              </span>
+
+              {[
+                {
+                  label: isDe ? 'Stammdaten' : 'Company details',
+                  data: c.app_counts.company_details,
+                  onClick: () => onOpenCompanyDetails && onOpenCompanyDetails(),
+                },
+                {
+                  label: isDe ? 'Verträge' : 'Contracts',
+                  data: c.app_counts.contracts,
+                  onClick: () => (onOpenContracts ? onOpenContracts(c.client_id) : info(`${c.name} — Contracts (${c.app_counts.contracts.count})`)),
+                },
+                {
+                  label: isDe ? 'Korrespondenz' : 'Correspondence',
+                  data: c.app_counts.correspondence,
+                  onClick: () => (onOpenCorrespondence ? onOpenCorrespondence(c.client_id) : info(`${c.name} — Correspondence (${c.app_counts.correspondence.count})`)),
+                },
+                {
+                  label: isDe ? 'Buchhaltung' : 'Bookkeeping',
+                  data: c.app_counts.bookkeeping,
+                  onClick: () => (onOpenBookkeeping ? onOpenBookkeeping(c.client_id) : info(`${c.name} — Bookkeeping (${c.app_counts.bookkeeping.count})`)),
+                },
+                {
+                  label: isDe ? 'Lohn' : 'Payroll',
+                  data: c.app_counts.payroll,
+                  onClick: () => (onOpenPayroll ? onOpenPayroll(c.client_id) : info(`${c.name} — Payroll (${c.app_counts.payroll.count})`)),
+                },
+              ].map((area, i) => (
+                <button
+                  key={i}
+                  type="button"
+                  onClick={area.onClick}
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '0.4rem',
+                    padding: '0.42rem 0.75rem',
+                    borderRadius: '0.55rem',
+                    border: '1px solid #cbd5e1',
+                    background: '#f8fafc',
+                    color: '#0f172a',
+                    fontSize: '0.8rem',
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                  }}
+                >
+                  <span>{area.label}</span>
+                  <span
+                    style={{
+                      padding: '1px 6px',
+                      borderRadius: 999,
+                      fontSize: '0.7rem',
+                      fontWeight: 800,
+                      background: area.data.urgent
+                        ? '#dc2626'
+                        : area.data.count > 0
+                          ? '#2563eb'
+                          : '#e2e8f0',
+                      color: area.data.count > 0 ? '#ffffff' : '#64748b',
+                    }}
+                  >
+                    {area.data.count}
+                  </span>
+                </button>
+              ))}
+
+              <button
+                type="button"
+                onClick={() => (onOpenTodos ? onOpenTodos(c.client_id) : info(`${c.name} — To-dos (${c.todos_open_count} open, ${c.todos_overdue_count} overdue)`))}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '0.4rem',
+                  padding: '0.42rem 0.8rem',
+                  borderRadius: '0.55rem',
+                  border: '1px solid #c4b5fd',
+                  background: '#ede9fe',
+                  color: '#5b21b6',
+                  fontSize: '0.8rem',
+                  fontWeight: 800,
+                  cursor: 'pointer',
+                }}
+              >
+                <span>To-dos</span>
+                {c.todos_overdue_count > 0 && (
+                  <span style={{ padding: '1px 6px', borderRadius: 6, background: '#991b1b', color: '#fff', fontSize: '0.7rem' }}>
+                    {c.todos_overdue_count} {isDe ? 'überfällig' : 'overdue'}
+                  </span>
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => (onOpenClientFolders ? onOpenClientFolders(c.name) : info(`Vault / Google Drive: ${c.name}`))}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '0.35rem',
+                  padding: '0.42rem 0.8rem',
+                  borderRadius: '0.55rem',
+                  border: '1px solid #cbd5e1',
+                  background: '#ffffff',
+                  color: '#0f172a',
+                  fontSize: '0.8rem',
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                }}
+              >
+                <span>Google Drive</span>
+                <ExternalLink size={13} />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => info(`${c.name} — ${c.unpaid_invoices_count} unpaid (${c.worst_invoice_stage})`)}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '0.4rem',
+                  padding: '0.42rem 0.8rem',
+                  borderRadius: '0.55rem',
+                  border: '1px solid #cbd5e1',
+                  background: '#ffffff',
+                  color: '#0f172a',
+                  fontSize: '0.8rem',
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                }}
+              >
+                <span>{isDe ? 'Rechnungen' : 'Invoices'}</span>
+                {c.unpaid_invoices_count > 0 && (
+                  <span style={{ padding: '1px 7px', borderRadius: 6, background: '#fef2f2', color: '#b91c1c', border: '1px solid #fecaca', fontSize: '0.7rem', fontWeight: 800 }}>
+                    {c.unpaid_invoices_count} · {c.worst_invoice_stage}
+                  </span>
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => (onOpenCrm ? onOpenCrm(c.client_id) : info(`${c.name} — CRM (${c.crm_open_count} open follow-ups)`))}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '0.4rem',
+                  padding: '0.42rem 0.8rem',
+                  borderRadius: '0.55rem',
+                  border: '1px solid #cbd5e1',
+                  background: '#ffffff',
+                  color: '#0f172a',
+                  fontSize: '0.8rem',
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                }}
+              >
+                <span>CRM</span>
+                {c.crm_open_count > 0 && (
+                  <span style={{ padding: '1px 6px', borderRadius: 6, background: '#fef3c7', color: '#b45309', fontSize: '0.7rem', fontWeight: 800 }}>
+                    ⏰ {c.crm_open_count}
+                  </span>
+                )}
+              </button>
+
+              <div style={{ marginLeft: 'auto', display: 'inline-flex', alignItems: 'center', gap: '0.4rem' }}>
+                <span style={{ fontSize: '0.74rem', color: '#b45309', fontWeight: 700, display: 'inline-flex', alignItems: 'center', gap: 3 }}>
+                  <Lock size={12} /> Admin:
+                </span>
+                <button
+                  type="button"
+                  onClick={() => handleToggleArchive(c, c.status === 'aktiv')}
+                  style={{
+                    padding: '0.38rem 0.75rem',
+                    borderRadius: '0.5rem',
+                    border: '1px solid #cbd5e1',
+                    background: '#f8fafc',
+                    color: '#334155',
+                    fontSize: '0.78rem',
+                    fontWeight: 800,
+                    cursor: 'pointer',
+                  }}
+                >
+                  {c.status === 'aktiv' ? (isDe ? 'Archivieren' : 'Archive') : isDe ? 'Reaktivieren' : 'Reactivate'}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* 2. Documents (11) & Internal Tasks (8) Split Grid */}
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(360px, 1fr))', gap: '1rem', alignItems: 'start' }}>
+          {/* Left: 11 Documents */}
+          <div style={{ background: '#ffffff', borderRadius: '1rem', border: '1px solid #e2e8f0', padding: '1.25rem' }}>
+            <input
+              ref={staffUploadInputRef}
+              type="file"
+              accept=".pdf,.jpg,.jpeg,.png"
+              style={{ display: 'none' }}
+              onChange={handleStaffFileChosen}
+            />
+            <h3 style={{ margin: '0 0 0.85rem', fontSize: '1rem', fontWeight: 900, color: '#0f172a' }}>
+              {isDe ? 'Unterlagen (11)' : 'Documents'}
+            </h3>
+            <div style={{ display: 'flex', flexDirection: 'column' }}>
+              {DOC_META.map((meta, idx) => {
+                const doc = c.documents?.[meta.key] || {
+                  key: meta.key,
+                  present: false,
+                  value: '',
+                  filename: null,
+                  file_source: 'none',
+                  origin: null,
+                };
+                const isHighlighted = highlightedField === meta.key;
+
+                return (
+                  <div
+                    key={meta.key}
+                    style={{
+                      padding: '0.65rem 0.5rem',
+                      borderTop: idx > 0 ? '1px solid #f1f5f9' : 'none',
+                      background: isHighlighted ? '#fef9c3' : 'transparent',
+                      borderRadius: isHighlighted ? 8 : 0,
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: '0.45rem',
+                    }}
+                  >
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.5rem', flexWrap: 'wrap' }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', flexWrap: 'wrap' }}>
+                        <span style={{ fontSize: '0.86rem', fontWeight: 700, color: '#0f172a' }}>
+                          {isDe ? meta.labelDe : meta.labelEn}
+                        </span>
+
+                        {doc.origin === 'client' && ['tax_number', 'bg', 'bg_pin', 'company_number'].includes(meta.key) && (
+                          <span style={{ padding: '1px 7px', borderRadius: 6, background: '#dcfce7', color: '#15803d', fontSize: '0.68rem', fontWeight: 800 }}>
+                            {isDe ? 'vom Mandanten' : 'from client'}
+                          </span>
+                        )}
+                        {doc.origin === 'internal' && (
+                          <span style={{ padding: '1px 7px', borderRadius: 6, background: '#dbeafe', color: '#1d4ed8', fontSize: '0.68rem', fontWeight: 800 }}>
+                            {isDe ? 'intern besorgt' : 'obtained internally'}
+                          </span>
+                        )}
+
+                        {doc.present && doc.filename && (
+                          <span
+                            onClick={() => {
+                              if (doc.document_id) {
+                                openAuthenticatedFileInNewTab(`${API_BASE}/documents/${doc.document_id}/view`);
+                              } else if (onOpenClientFolders) {
+                                onOpenClientFolders(c.name);
+                              } else {
+                                info(`00_Stammdaten / ${doc.filename}`);
+                              }
+                            }}
+                            style={{
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: 4,
+                              padding: '2px 8px',
+                              borderRadius: 6,
+                              background: '#eff6ff',
+                              border: '1px solid #bfdbfe',
+                              color: '#1d4ed8',
+                              fontSize: '0.73rem',
+                              fontWeight: 700,
+                              cursor: 'pointer',
+                            }}
+                          >
+                            <FileText size={12} />
+                            {doc.filename}
+                          </span>
+                        )}
+
+                        {doc.present && doc.file_source !== 'none' && (
+                          <span style={{ padding: '1px 6px', borderRadius: 5, background: '#f1f5f9', color: '#64748b', fontSize: '0.68rem', fontWeight: 700 }}>
+                            {formatSourceTag(doc.file_source)}
+                          </span>
+                        )}
+                        {doc.present && !doc.filename && (
+                          <span style={{ padding: '1px 6px', borderRadius: 5, background: '#f8fafc', color: '#94a3b8', fontSize: '0.68rem', fontWeight: 600 }}>
+                            {isDe ? 'kein Dokument' : 'no file'}
+                          </span>
+                        )}
+                      </div>
+
+                      {/* Upload ("Scan" / "by office") + Value + Toggle */}
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', marginLeft: 'auto', flexWrap: 'wrap' }}>
+                        <button
+                          type="button"
+                          title={isDe ? 'Gescanntes Dokument hochladen (Scan)' : 'Upload scanned document (scan)'}
+                          disabled={updatingKey === `upload_${meta.key}_scan`}
+                          onClick={() => triggerStaffDocPicker(meta.key, 'scan')}
+                          style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: 3,
+                            padding: '3px 7px',
+                            borderRadius: 6,
+                            border: '1px solid #cbd5e1',
+                            background: '#f8fafc',
+                            color: '#475569',
+                            fontSize: '0.68rem',
+                            fontWeight: 700,
+                            cursor: 'pointer',
+                          }}
+                        >
+                          <Camera size={11} />
+                          <span>Scan</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          title={isDe ? 'Kanzlei-Dokument hochladen (von Kanzlei)' : 'Upload office document (by office)'}
+                          disabled={updatingKey === `upload_${meta.key}_by_office`}
+                          onClick={() => triggerStaffDocPicker(meta.key, 'by_office')}
+                          style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: 3,
+                            padding: '3px 7px',
+                            borderRadius: 6,
+                            border: '1px solid #bfdbfe',
+                            background: '#eff6ff',
+                            color: '#1d4ed8',
+                            fontSize: '0.68rem',
+                            fontWeight: 700,
+                            cursor: 'pointer',
+                          }}
+                        >
+                          <Paperclip size={11} />
+                          <span>{isDe ? 'Kanzlei' : 'Office'}</span>
+                        </button>
+
+                        {meta.placeholder && (
+                          <input
+                            value={localDocValues[meta.key] ?? ''}
+                            placeholder={meta.placeholder}
+                            onChange={(e) => setLocalDocValues((prev) => ({ ...prev, [meta.key]: e.target.value }))}
+                            onBlur={() => {
+                              const nextVal = (localDocValues[meta.key] ?? '').trim();
+                              if (nextVal !== (doc.value || '')) {
+                                patchClient(
+                                  { update_doc_value: { key: meta.key, value: nextVal } },
+                                  `val_${meta.key}`,
+                                  isDe ? 'Wert gespeichert' : 'Value saved'
+                                );
+                              }
+                            }}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
+                            }}
+                            style={{
+                              width: 135,
+                              padding: '4px 8px',
+                              borderRadius: 6,
+                              border: '1px solid #cbd5e1',
+                              background: '#f8fafc',
+                              fontSize: '0.76rem',
+                              fontWeight: 600,
+                              color: '#0f172a',
+                            }}
+                          />
+                        )}
+
+                        <span style={{ fontSize: '0.74rem', fontWeight: 700, color: doc.present ? '#059669' : '#94a3b8', minWidth: 46, textAlign: 'right' }}>
+                          {doc.present ? (isDe ? 'Vorhanden' : 'Present') : isDe ? 'Fehlt' : 'Missing'}
+                        </span>
+
+                        <button
+                          type="button"
+                          disabled={updatingKey === `doc_${meta.key}`}
+                          onClick={() =>
+                            patchClient(
+                              { toggle_doc: { key: meta.key, present: !doc.present, source: 'client' } },
+                              `doc_${meta.key}`
+                            )
+                          }
+                          style={{
+                            width: 40,
+                            height: 22,
+                            borderRadius: 999,
+                            border: 'none',
+                            padding: 2,
+                            background: doc.present ? '#10b981' : '#cbd5e1',
+                            cursor: 'pointer',
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: doc.present ? 'flex-end' : 'flex-start',
+                            transition: 'background 0.15s',
+                          }}
+                        >
+                          <span style={{ width: 18, height: 18, borderRadius: '50%', background: '#ffffff', boxShadow: '0 1px 2px rgba(0,0,0,0.2)' }} />
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Right: 8 Internal Tasks */}
+          <div style={{ background: '#ffffff', borderRadius: '1rem', border: '1px solid #e2e8f0', padding: '1.25rem' }}>
+            <h3 style={{ margin: '0 0 0.85rem', fontSize: '1rem', fontWeight: 900, color: '#0f172a' }}>
+              {isDe ? 'Interne Aufgaben (8)' : 'Internal tasks'}
+            </h3>
+            <div style={{ display: 'flex', flexDirection: 'column' }}>
+              {TASK_META.map((meta, idx) => {
+                const task = c.internal_tasks?.[meta.key] || { key: meta.key, done: false, origin: null };
+                const lockedByClient = task.done && task.origin === 'client';
+                const isHighlighted = highlightedField === meta.key;
+
+                return (
+                  <div
+                    key={meta.key}
+                    style={{
+                      padding: '0.72rem 0.5rem',
+                      borderTop: idx > 0 ? '1px solid #f1f5f9' : 'none',
+                      background: isHighlighted ? '#fef9c3' : 'transparent',
+                      borderRadius: isHighlighted ? 8 : 0,
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: '0.5rem',
+                    }}
+                  >
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+                      <span style={{ fontSize: '0.86rem', fontWeight: 700, color: '#0f172a' }}>
+                        {isDe ? meta.labelDe : meta.labelEn}
+                      </span>
+                      {lockedByClient && (
+                        <span style={{ padding: '1px 7px', borderRadius: 6, background: '#dcfce7', color: '#15803d', fontSize: '0.68rem', fontWeight: 800 }}>
+                          {isDe ? 'vom Mandanten' : 'from client'}
+                        </span>
+                      )}
+                    </div>
+
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                      <span style={{ fontSize: '0.74rem', fontWeight: 700, color: task.done ? '#059669' : '#94a3b8' }}>
+                        {task.done ? (isDe ? 'Erledigt' : 'Done') : isDe ? 'Offen' : 'Open'}
+                      </span>
+
+                      <button
+                        type="button"
+                        disabled={updatingKey === `task_${meta.key}`}
+                        onClick={() =>
+                          patchClient(
+                            { toggle_task: { key: meta.key, done: !task.done } },
+                            `task_${meta.key}`
+                          )
+                        }
+                        title={lockedByClient ? (isDe ? 'Vom Mandanten geliefert (gesperrt)' : 'Delivered by client (locked)') : ''}
+                        style={{
+                          width: 40,
+                          height: 22,
+                          borderRadius: 999,
+                          border: 'none',
+                          padding: 2,
+                          background: task.done ? '#10b981' : '#cbd5e1',
+                          opacity: lockedByClient ? 0.65 : 1,
+                          cursor: lockedByClient ? 'not-allowed' : 'pointer',
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: task.done ? 'flex-end' : 'flex-start',
+                          transition: 'background 0.15s',
+                        }}
+                      >
+                        <span style={{ width: 18, height: 18, borderRadius: '50%', background: '#ffffff', boxShadow: '0 1px 2px rgba(0,0,0,0.2)' }} />
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+
+        {/* 3. Contact / Tax office / Info Cards */}
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: '1rem' }}>
+          <div style={{ background: '#ffffff', borderRadius: '1rem', border: '1px solid #e2e8f0', padding: '1.15rem' }}>
+            <div style={{ fontSize: '0.84rem', fontWeight: 800, color: '#0f172a', paddingBottom: '0.5rem', marginBottom: '0.6rem', borderBottom: '1px solid #f1f5f9' }}>
+              {isDe ? 'Kontakt' : 'Contact'}
+            </div>
+            <div style={{ fontSize: '0.84rem', color: '#334155', lineHeight: 1.65 }}>
+              <div>{c.street || '—'}</div>
+              <div>{c.zip_city || '—'}</div>
+              <div>{c.email || '—'}</div>
+              <div>{c.phone || '—'}</div>
+            </div>
+          </div>
+
+          <div style={{ background: '#ffffff', borderRadius: '1rem', border: '1px solid #e2e8f0', padding: '1.15rem' }}>
+            <div style={{ fontSize: '0.84rem', fontWeight: 800, color: '#0f172a', paddingBottom: '0.5rem', marginBottom: '0.6rem', borderBottom: '1px solid #f1f5f9' }}>
+              {isDe ? 'Finanzamt' : 'Tax office'}
+            </div>
+            <div style={{ fontSize: '0.84rem', color: '#334155', lineHeight: 1.65 }}>
+              <div style={{ fontWeight: 700 }}>{c.tax_office || '—'}</div>
+              <div>StNr {c.tax_number || '—'}</div>
+            </div>
+          </div>
+
+          <div style={{ background: '#ffffff', borderRadius: '1rem', border: '1px solid #e2e8f0', padding: '1.15rem' }}>
+            <div style={{ fontSize: '0.84rem', fontWeight: 800, color: '#0f172a', paddingBottom: '0.5rem', marginBottom: '0.6rem', borderBottom: '1px solid #f1f5f9' }}>
+              Info
+            </div>
+            <div style={{ fontSize: '0.84rem', color: '#334155', lineHeight: 1.65 }}>
+              <div>{isDe ? 'Gegründet:' : 'Founded:'} {c.founded_date || '—'}</div>
+              <div>Team: <strong>{c.team_member || '—'}</strong></div>
+            </div>
+          </div>
+        </div>
+
+        {/* 4. Comment Card */}
+        <div style={{ background: '#ffffff', borderRadius: '1rem', border: '1px solid #e2e8f0', padding: '1.25rem' }}>
+          <div style={{ fontSize: '0.88rem', fontWeight: 800, color: '#0f172a', marginBottom: '0.6rem' }}>
+            {isDe ? 'Kommentar' : 'Comment'}
+          </div>
+          <textarea
+            rows={3}
+            value={commentDraft}
+            onChange={(e) => setCommentDraft(e.target.value)}
+            placeholder={isDe ? 'Interne Notiz zu diesem Mandanten...' : 'Free comment (saved with client record)...'}
+            style={{
+              width: '100%',
+              padding: '0.75rem',
+              borderRadius: '0.65rem',
+              border: '1px solid #cbd5e1',
+              background: '#f8fafc',
+              fontSize: '0.85rem',
+              marginBottom: '0.75rem',
+            }}
+          />
+          <button
+            type="button"
+            disabled={updatingKey === 'comment'}
+            onClick={() =>
+              patchClient(
+                { comment: commentDraft },
+                'comment',
+                isDe ? 'Kommentar gespeichert' : 'Comment saved'
+              )
+            }
+            style={{
+              padding: '0.55rem 1.3rem',
+              borderRadius: '0.6rem',
+              border: 'none',
+              background: '#10b981',
+              color: '#ffffff',
+              fontWeight: 800,
+              fontSize: '0.85rem',
+              cursor: 'pointer',
+            }}
+          >
+            {isDe ? 'Speichern' : 'Save'}
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  // ============================================================================
+  // VIEW 1: CLIENT OVERVIEW TABLE ("Screen: clients" / Mandantenübersicht)
+  // ============================================================================
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
+      {/* 1. 5 Key Figures Row */}
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: '0.85rem' }}>
+        {[
+          { val: keyFigures.active_clients, label: isDe ? 'Aktive Mandanten' : 'Active clients', color: '#0f172a' },
+          { val: keyFigures.complete_clients, label: isDe ? 'Vollständig' : 'Complete', color: '#059669' },
+          { val: keyFigures.in_progress_clients, label: isDe ? 'In Bearbeitung' : 'In progress', color: '#d97706' },
+          { val: keyFigures.open_clients, label: isDe ? 'Offen' : 'Open', color: '#dc2626' },
+          { val: keyFigures.todos_overdue_total, label: isDe ? 'To-Dos überfällig' : 'To-dos overdue', color: '#7c3aed' },
+        ].map((kpi, idx) => (
+          <div
+            key={idx}
+            style={{
+              background: '#ffffff',
+              borderRadius: '0.9rem',
+              border: '1px solid #e2e8f0',
+              padding: '1rem 1.15rem',
+              boxShadow: '0 2px 8px rgba(15, 23, 42, 0.02)',
+            }}
+          >
+            <div style={{ fontSize: '1.65rem', fontWeight: 900, color: kpi.color, lineHeight: 1.1 }}>
+              {kpi.val}
+            </div>
+            <div style={{ fontSize: '0.78rem', fontWeight: 700, color: '#64748b', marginTop: '0.3rem' }}>
+              {kpi.label}
+            </div>
+          </div>
+        ))}
+      </div>
+
+      {/* 2. Search, Filter Pills & "+ New client" Bar */}
+      <div
+        style={{
+          background: '#ffffff',
+          borderRadius: '0.9rem',
+          border: '1px solid #e2e8f0',
+          padding: '0.85rem 1rem',
+          display: 'flex',
+          alignItems: 'center',
+          gap: '0.65rem',
+          flexWrap: 'wrap',
+        }}
+      >
+        <div style={{ position: 'relative', flex: '1 1 240px' }}>
+          <Search size={15} style={{ position: 'absolute', left: 11, top: '50%', transform: 'translateY(-50%)', color: '#94a3b8' }} />
+          <input
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            onKeyDown={(e) => e.key === 'Enter' && loadOverview()}
+            placeholder={isDe ? 'Suche: Name, KdNr., StNr., Finanzamt ...' : 'Search: name, client no., tax no., tax office ...'}
+            style={{
+              width: '100%',
+              padding: '0.5rem 0.75rem 0.5rem 2.1rem',
+              borderRadius: '0.6rem',
+              border: '1px solid #cbd5e1',
+              background: '#f8fafc',
+              fontSize: '0.84rem',
+            }}
+          />
+        </div>
+
+        <div style={{ display: 'flex', gap: '0.35rem', flexWrap: 'wrap' }}>
+          {[
+            { key: 'all', label: isDe ? 'Alle' : 'All' },
+            { key: 'complete', label: isDe ? 'Vollständig' : 'Complete' },
+            { key: 'in_progress', label: isDe ? 'In Bearbeitung' : 'In progress' },
+            { key: 'open', label: isDe ? 'Offen' : 'Open' },
+          ].map((f) => {
+            const active = statusFilter === f.key;
+            return (
+              <button
+                key={f.key}
+                type="button"
+                onClick={() => setStatusFilter(f.key as any)}
+                style={{
+                  padding: '0.45rem 0.9rem',
+                  borderRadius: 999,
+                  border: active ? '1px solid #0f172a' : '1px solid #cbd5e1',
+                  background: active ? '#0f172a' : '#ffffff',
+                  color: active ? '#ffffff' : '#475569',
+                  fontSize: '0.8rem',
+                  fontWeight: 800,
+                  cursor: 'pointer',
+                }}
+              >
+                {f.label}
+              </button>
+            );
+          })}
+        </div>
+
+        <button
+          type="button"
+          onClick={loadOverview}
+          title="Refresh"
+          style={{
+            padding: '0.48rem 0.7rem',
+            borderRadius: '0.6rem',
+            border: '1px solid #cbd5e1',
+            background: '#ffffff',
+            cursor: 'pointer',
+            display: 'inline-flex',
+            alignItems: 'center',
+          }}
+        >
+          <RefreshCw size={15} color="#475569" />
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setNewModalOpen(true)}
+          style={{
+            padding: '0.5rem 1rem',
+            borderRadius: '0.6rem',
+            border: 'none',
+            background: '#10b981',
+            color: '#ffffff',
+            fontSize: '0.84rem',
+            fontWeight: 800,
+            cursor: 'pointer',
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: '0.35rem',
+          }}
+        >
+          <Plus size={16} />
+          {isDe ? 'Neuer Mandant' : 'New client'}
+        </button>
+      </div>
+
+      {/* 3. Main 10-Column Matrix Table */}
+      <div
+        style={{
+          background: '#ffffff',
+          borderRadius: '1rem',
+          border: '1px solid #e2e8f0',
+          overflowX: 'auto',
+          boxShadow: '0 4px 16px rgba(15, 23, 42, 0.03)',
+        }}
+      >
+        {loading ? (
+          <div style={{ padding: '2.5rem', textAlign: 'center', color: '#64748b', fontWeight: 600 }}>
+            {isDe ? 'Lade Mandantenübersicht...' : 'Loading client overview...'}
+          </div>
+        ) : (
+          <table style={{ width: '100%', borderCollapse: 'collapse', minWidth: 1080, fontSize: '0.8rem' }}>
+            <thead>
+              <tr style={{ background: '#f8fafc', borderBottom: '1px solid #e2e8f0' }}>
+                <th colSpan={4} />
+                <th
+                  colSpan={7}
+                  style={{
+                    textAlign: 'center',
+                    padding: '0.45rem',
+                    fontSize: '0.68rem',
+                    fontWeight: 800,
+                    letterSpacing: '0.06em',
+                    color: '#475569',
+                    borderLeft: '1px solid #e2e8f0',
+                    borderRight: '1px solid #e2e8f0',
+                  }}
+                >
+                  {isDe ? 'UNTERLAGEN' : 'DOCUMENTS'}
+                </th>
+                <th
+                  colSpan={3}
+                  style={{
+                    textAlign: 'center',
+                    padding: '0.45rem',
+                    fontSize: '0.68rem',
+                    fontWeight: 800,
+                    letterSpacing: '0.06em',
+                    color: '#475569',
+                    background: '#f1f5f9',
+                    borderRight: '1px solid #e2e8f0',
+                  }}
+                >
+                  {isDe ? 'INTERN' : 'INTERNAL'}
+                </th>
+                <th colSpan={3} />
+              </tr>
+              <tr style={{ background: '#f8fafc', borderBottom: '1px solid #cbd5e1', color: '#475569', fontSize: '0.73rem' }}>
+                <th
+                  onClick={() => handleSortClick('client_number')}
+                  style={{ padding: '0.6rem 0.75rem', textAlign: 'left', cursor: 'pointer', whiteSpace: 'nowrap' }}
+                >
+                  No. <ArrowUpDown size={11} style={{ verticalAlign: 'middle' }} />
+                </th>
+                <th
+                  onClick={() => handleSortClick('name')}
+                  style={{ padding: '0.6rem 0.75rem', textAlign: 'left', cursor: 'pointer' }}
+                >
+                  {isDe ? 'Mandant' : 'Client'} <ArrowUpDown size={11} style={{ verticalAlign: 'middle' }} />
+                </th>
+                <th style={{ padding: '0.6rem 0.75rem', textAlign: 'left' }}>{isDe ? 'Adresse' : 'Address'}</th>
+                <th style={{ padding: '0.6rem 0.75rem', textAlign: 'left' }}>{isDe ? 'Finanzamt' : 'Tax office'}</th>
+
+                {/* 7 Document Columns */}
+                {['ID', 'TaxID', 'IBAN', 'TaxNo', 'BG', 'PIN', 'CoNo'].map((h, idx) => (
+                  <th
+                    key={h}
+                    style={{
+                      padding: '0.55rem 0.35rem',
+                      textAlign: 'center',
+                      borderLeft: idx === 0 ? '1px solid #e2e8f0' : 'none',
+                    }}
+                  >
+                    {h}
+                  </th>
+                ))}
+
+                {/* 3 Internal Columns */}
+                {['Agenda', 'Elster', 'TO'].map((h, idx) => (
+                  <th
+                    key={h}
+                    style={{
+                      padding: '0.55rem 0.4rem',
+                      textAlign: 'center',
+                      background: '#f1f5f9',
+                      borderLeft: idx === 0 ? '1px solid #e2e8f0' : 'none',
+                      borderRight: idx === 2 ? '1px solid #e2e8f0' : 'none',
+                    }}
+                  >
+                    {h}
+                  </th>
+                ))}
+
+                <th
+                  onClick={() => handleSortClick('progress')}
+                  style={{ padding: '0.6rem 0.75rem', textAlign: 'left', cursor: 'pointer', whiteSpace: 'nowrap' }}
+                >
+                  Progress <ArrowUpDown size={11} style={{ verticalAlign: 'middle' }} />
+                </th>
+                <th style={{ padding: '0.6rem 0.5rem', textAlign: 'center', fontSize: '0.68rem', lineHeight: 1.2 }}>
+                  App items<br />
+                  <span style={{ fontWeight: 500, color: '#94a3b8' }}>from client</span>
+                </th>
+                <th style={{ padding: '0.6rem 0.75rem', textAlign: 'left' }}>To-dos</th>
+              </tr>
+            </thead>
+            <tbody>
+              {clients.map((c) => {
+                const isRed = c.dunning_flagged;
+                const rowBg = isRed ? '#fef2f2' : '#ffffff';
+                const barColor =
+                  c.progress_color === 'green'
+                    ? '#10b981'
+                    : c.progress_color === 'red'
+                      ? '#ef4444'
+                      : '#d97706';
+
+                const docCells: Array<{ key: DocKey; ok: boolean }> = [
+                  { key: 'id_copy', ok: c.overview_columns.documents.id_copy },
+                  { key: 'tax_id', ok: c.overview_columns.documents.tax_id },
+                  { key: 'iban', ok: c.overview_columns.documents.iban },
+                  { key: 'tax_number', ok: c.overview_columns.documents.tax_number },
+                  { key: 'bg', ok: c.overview_columns.documents.bg },
+                  { key: 'bg_pin', ok: c.overview_columns.documents.bg_pin },
+                  { key: 'company_number', ok: c.overview_columns.documents.company_number },
+                ];
+
+                const intCells: Array<{ key: InternalTaskKey; ok: boolean }> = [
+                  { key: 'agenda', ok: c.overview_columns.internal.agenda },
+                  { key: 'elster', ok: c.overview_columns.internal.elster },
+                  { key: 'tax_registration', ok: c.overview_columns.internal.tax_registration },
+                ];
+
+                return (
+                  <tr
+                    key={c.client_id}
+                    style={{
+                      background: rowBg,
+                      borderBottom: '1px solid #e2e8f0',
+                      borderLeft: isRed ? '4px solid #dc2626' : '4px solid transparent',
+                    }}
+                  >
+                    <td style={{ padding: '0.75rem', fontWeight: 800, color: '#475569' }}>
+                      {c.client_number}
+                    </td>
+                    <td
+                      onClick={() => openClientPage(c)}
+                      style={{ padding: '0.75rem', cursor: 'pointer' }}
+                    >
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', flexWrap: 'wrap' }}>
+                        <span style={{ fontWeight: 900, color: isRed ? '#dc2626' : '#0f172a', fontSize: '0.86rem' }}>
+                          {c.name}
+                        </span>
+                        {isRed && (
+                          <span
+                            style={{
+                              padding: '1px 6px',
+                              borderRadius: 5,
+                              background: '#dc2626',
+                              color: '#ffffff',
+                              fontSize: '0.68rem',
+                              fontWeight: 900,
+                            }}
+                          >
+                            ⚠ {c.overdue_invoices_count}
+                          </span>
+                        )}
+                      </div>
+                      <div style={{ fontSize: '0.72rem', color: '#64748b', marginTop: 2 }}>
+                        {isDe ? 'Mandant' : 'Client'} · {c.legal_form}
+                      </div>
+                    </td>
+                    <td style={{ padding: '0.75rem', color: '#475569', fontSize: '0.76rem', lineHeight: 1.35 }}>
+                      <div>{c.street}</div>
+                      <div>{c.zip_city}</div>
+                    </td>
+                    <td style={{ padding: '0.75rem', color: '#475569', fontSize: '0.76rem' }}>
+                      {c.tax_office.replace(/^Finanzamt\s+/i, '')}
+                    </td>
+
+                    {/* 7 Document Check/Cross Cells */}
+                    {docCells.map((cell, idx) => (
+                      <td
+                        key={cell.key}
+                        onClick={() => openClientPage(c, { fieldKey: cell.key })}
+                        title={isDe ? 'Klicken zum Öffnen & Hervorheben' : 'Click to open client at this field'}
+                        style={{
+                          textAlign: 'center',
+                          cursor: 'pointer',
+                          borderLeft: idx === 0 ? '1px solid #e2e8f0' : 'none',
+                        }}
+                      >
+                        {cell.ok ? (
+                          <Check size={15} strokeWidth={3} color="#059669" style={{ display: 'inline-block' }} />
+                        ) : (
+                          <X size={15} strokeWidth={2.6} color="#dc2626" style={{ display: 'inline-block' }} />
+                        )}
+                      </td>
+                    ))}
+
+                    {/* 3 Internal Check/Cross Cells */}
+                    {intCells.map((cell, idx) => (
+                      <td
+                        key={cell.key}
+                        onClick={() => openClientPage(c, { fieldKey: cell.key })}
+                        title={isDe ? 'Klicken zum Öffnen & Hervorheben' : 'Click to open client at this task'}
+                        style={{
+                          textAlign: 'center',
+                          cursor: 'pointer',
+                          background: isRed ? 'rgba(254, 226, 226, 0.45)' : '#f8fafc',
+                          borderLeft: idx === 0 ? '1px solid #e2e8f0' : 'none',
+                          borderRight: idx === 2 ? '1px solid #e2e8f0' : 'none',
+                        }}
+                      >
+                        {cell.ok ? (
+                          <Check size={15} strokeWidth={3} color="#059669" style={{ display: 'inline-block' }} />
+                        ) : (
+                          <X size={15} strokeWidth={2.6} color="#dc2626" style={{ display: 'inline-block' }} />
+                        )}
+                      </td>
+                    ))}
+
+                    {/* Progress Bar */}
+                    <td
+                      onClick={() => openClientPage(c)}
+                      style={{ padding: '0.75rem', cursor: 'pointer', minWidth: 115 }}
+                    >
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                        <div style={{ flex: 1, height: 6, background: '#e2e8f0', borderRadius: 999, overflow: 'hidden' }}>
+                          <div style={{ width: `${c.progress}%`, height: '100%', background: barColor, borderRadius: 999 }} />
+                        </div>
+                        <span style={{ fontSize: '0.75rem', fontWeight: 800, color: '#0f172a', minWidth: 32 }}>
+                          {c.progress}%
+                        </span>
+                      </div>
+                    </td>
+
+                    {/* App items badge */}
+                    <td style={{ textAlign: 'center', padding: '0.5rem' }}>
+                      <button
+                        type="button"
+                        onClick={() => openClientPage(c, { highlightAreas: true })}
+                        style={{
+                          padding: '3px 9px',
+                          borderRadius: 7,
+                          border: 'none',
+                          background: c.app_counts.total_open > 0 ? '#dbeafe' : '#f1f5f9',
+                          color: c.app_counts.total_open > 0 ? '#1d4ed8' : '#94a3b8',
+                          fontWeight: 800,
+                          fontSize: '0.74rem',
+                          cursor: 'pointer',
+                        }}
+                      >
+                        {c.app_counts.total_open}
+                      </button>
+                    </td>
+
+                    {/* To-dos badge */}
+                    <td style={{ padding: '0.65rem 0.75rem', whiteSpace: 'nowrap' }}>
+                      {c.todos_overdue_count > 0 ? (
+                        <span
+                          onClick={() => (onOpenTodos ? onOpenTodos(c.client_id) : openClientPage(c))}
+                          style={{
+                            padding: '3px 8px',
+                            borderRadius: 6,
+                            background: '#fee2e2',
+                            color: '#b91c1c',
+                            fontWeight: 800,
+                            fontSize: '0.72rem',
+                            cursor: 'pointer',
+                          }}
+                        >
+                          {c.todos_overdue_count} {isDe ? 'überfällig' : 'overdue'}
+                        </span>
+                      ) : c.todos_open_count > 0 ? (
+                        <span
+                          onClick={() => (onOpenTodos ? onOpenTodos(c.client_id) : openClientPage(c))}
+                          style={{
+                            padding: '3px 8px',
+                            borderRadius: 6,
+                            background: '#fef3c7',
+                            color: '#b45309',
+                            fontWeight: 800,
+                            fontSize: '0.72rem',
+                            cursor: 'pointer',
+                          }}
+                        >
+                          {c.todos_open_count} {isDe ? 'offen' : 'open'}
+                        </span>
+                      ) : (
+                        <span
+                          onClick={() => (onOpenTodos ? onOpenTodos(c.client_id) : openClientPage(c))}
+                          style={{ cursor: 'pointer', display: 'inline-flex' }}
+                        >
+                          <Check size={15} color="#059669" strokeWidth={3} />
+                        </span>
+                      )}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        )}
+      </div>
+
+      {/* 4. Collapsed Archive Section at Bottom */}
+      <div style={{ background: '#ffffff', borderRadius: '0.9rem', border: '1px solid #e2e8f0', overflow: 'hidden' }}>
+        <button
+          type="button"
+          onClick={() => setArchiveExpanded((v) => !v)}
+          style={{
+            width: '100%',
+            padding: '0.85rem 1.15rem',
+            background: '#f8fafc',
+            border: 'none',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            cursor: 'pointer',
+            fontWeight: 800,
+            fontSize: '0.84rem',
+            color: '#475569',
+          }}
+        >
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.5rem' }}>
+            <Archive size={15} />
+            {isDe ? `Archiv (${archivedClients.length})` : `Archive (${archivedClients.length})`}
+          </span>
+          {archiveExpanded ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
+        </button>
+
+        {archiveExpanded && (
+          <div style={{ padding: '0.85rem 1.15rem', display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
+            {archivedClients.length === 0 ? (
+              <div style={{ fontSize: '0.82rem', color: '#94a3b8' }}>
+                {isDe ? 'Keine archivierten Mandanten.' : 'No archived clients.'}
+              </div>
+            ) : (
+              archivedClients.map((ac) => (
+                <div
+                  key={ac.client_id}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    padding: '0.6rem 0.85rem',
+                    borderRadius: '0.6rem',
+                    background: '#f8fafc',
+                    border: '1px solid #e2e8f0',
+                  }}
+                >
+                  <div>
+                    <strong style={{ fontSize: '0.85rem', color: '#0f172a' }}>
+                      {ac.client_number} · {ac.name}
+                    </strong>
+                    <span style={{ marginLeft: 8, fontSize: '0.76rem', color: '#64748b' }}>
+                      ({ac.legal_form} · {ac.progress}%)
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleToggleArchive(ac, false)}
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 5,
+                      padding: '0.35rem 0.75rem',
+                      borderRadius: 7,
+                      border: '1px solid #10b981',
+                      background: '#ecfdf5',
+                      color: '#059669',
+                      fontSize: '0.76rem',
+                      fontWeight: 800,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    <RotateCcw size={13} />
+                    {isDe ? 'Reaktivieren' : 'Reactivate'}
+                  </button>
+                </div>
+              ))
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* 5. "+ New client" Modal */}
+      {newModalOpen && (
+        <div
+          style={{
+            position: 'fixed',
+            inset: 0,
+            background: 'rgba(15, 23, 42, 0.5)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            zIndex: 9999,
+          }}
+        >
+          <form
+            onSubmit={handleCreateClient}
+            style={{
+              background: '#ffffff',
+              borderRadius: '1rem',
+              padding: '1.5rem',
+              width: '92%',
+              maxWidth: 480,
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '0.85rem',
+            }}
+          >
+            <h3 style={{ margin: 0, fontSize: '1.1rem', fontWeight: 900, color: '#0f172a' }}>
+              + {isDe ? 'Neuer Mandant' : 'New client'}
+            </h3>
+            <p style={{ margin: 0, fontSize: '0.8rem', color: '#64748b' }}>
+              {isDe
+                ? 'Erstellt den Mandanteneintrag und den Google-Drive-/Vault-Ordner aus der Vorlage.'
+                : 'Creates the client record and provisions the Vault / Google Drive folder tree from template.'}
+            </p>
+
+            <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: '0.65rem' }}>
+              <div>
+                <label style={{ fontSize: '0.75rem', fontWeight: 700, color: '#475569' }}>
+                  {isDe ? 'Mandantenname *' : 'Client name *'}
+                </label>
+                <input
+                  required
+                  value={newName}
+                  onChange={(e) => setNewName(e.target.value)}
+                  placeholder="z.B. Müller Technik GmbH"
+                  style={{ width: '100%', padding: '0.5rem 0.7rem', borderRadius: 8, border: '1px solid #cbd5e1', fontSize: '0.85rem' }}
+                />
+              </div>
+              <div>
+                <label style={{ fontSize: '0.75rem', fontWeight: 700, color: '#475569' }}>
+                  {isDe ? 'Mandanten-Nr. *' : 'Client no. *'}
+                </label>
+                <input
+                  required
+                  value={newClientNo}
+                  onChange={(e) => setNewClientNo(e.target.value)}
+                  placeholder="757"
+                  style={{ width: '100%', padding: '0.5rem 0.7rem', borderRadius: 8, border: '1px solid #cbd5e1', fontSize: '0.85rem' }}
+                />
+              </div>
+            </div>
+
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.65rem' }}>
+              <div>
+                <label style={{ fontSize: '0.75rem', fontWeight: 700, color: '#475569' }}>
+                  {isDe ? 'Rechtsform' : 'Legal form'}
+                </label>
+                <select
+                  value={newLegalForm}
+                  onChange={(e) => setNewLegalForm(e.target.value)}
+                  style={{ width: '100%', padding: '0.5rem 0.7rem', borderRadius: 8, border: '1px solid #cbd5e1', fontSize: '0.85rem' }}
+                >
+                  <option value="GmbH">GmbH</option>
+                  <option value="UG">UG</option>
+                  <option value="EU">EU (Einzelunternehmen)</option>
+                  <option value="GbR">GbR / KG</option>
+                </select>
+              </div>
+              <div>
+                <label style={{ fontSize: '0.75rem', fontWeight: 700, color: '#475569' }}>
+                  {isDe ? 'Branche' : 'Industry'}
+                </label>
+                <input
+                  value={newIndustry}
+                  onChange={(e) => setNewIndustry(e.target.value)}
+                  placeholder="Trades / IT / Gastro"
+                  style={{ width: '100%', padding: '0.5rem 0.7rem', borderRadius: 8, border: '1px solid #cbd5e1', fontSize: '0.85rem' }}
+                />
+              </div>
+            </div>
+
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.65rem' }}>
+              <input
+                value={newStreet}
+                onChange={(e) => setNewStreet(e.target.value)}
+                placeholder={isDe ? 'Straße & Nr.' : 'Street & No.'}
+                style={{ padding: '0.5rem 0.7rem', borderRadius: 8, border: '1px solid #cbd5e1', fontSize: '0.84rem' }}
+              />
+              <input
+                value={newZipCity}
+                onChange={(e) => setNewZipCity(e.target.value)}
+                placeholder={isDe ? 'PLZ & Ort' : 'ZIP & City'}
+                style={{ padding: '0.5rem 0.7rem', borderRadius: 8, border: '1px solid #cbd5e1', fontSize: '0.84rem' }}
+              />
+            </div>
+
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.65rem' }}>
+              <input
+                value={newTaxOffice}
+                onChange={(e) => setNewTaxOffice(e.target.value)}
+                placeholder={isDe ? 'Finanzamt (z.B. Hanau)' : 'Tax office (e.g. Hanau)'}
+                style={{ padding: '0.5rem 0.7rem', borderRadius: 8, border: '1px solid #cbd5e1', fontSize: '0.84rem' }}
+              />
+              <select
+                value={newTeam}
+                onChange={(e) => setNewTeam(e.target.value)}
+                style={{ padding: '0.5rem 0.7rem', borderRadius: 8, border: '1px solid #cbd5e1', fontSize: '0.84rem' }}
+              >
+                <option value="M. Niazi">Team: M. Niazi</option>
+                <option value="Mustafa">Team: Mustafa</option>
+                <option value="Team Dubai">Team: Team Dubai</option>
+              </select>
+            </div>
+
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.5rem', marginTop: '0.5rem' }}>
+              <button
+                type="button"
+                onClick={() => setNewModalOpen(false)}
+                style={{ padding: '0.5rem 1rem', borderRadius: 8, border: '1px solid #cbd5e1', background: '#fff', cursor: 'pointer', fontWeight: 700 }}
+              >
+                {isDe ? 'Abbrechen' : 'Cancel'}
+              </button>
+              <button
+                type="submit"
+                disabled={creatingClient}
+                style={{ padding: '0.5rem 1.15rem', borderRadius: 8, border: 'none', background: '#10b981', color: '#fff', fontWeight: 800, cursor: 'pointer' }}
+              >
+                {creatingClient ? '...' : isDe ? 'Anlegen' : 'Create client'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+    </div>
+  );
+};

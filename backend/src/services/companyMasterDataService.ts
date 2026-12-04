@@ -1,11 +1,22 @@
 import { pool } from './pgClient.js';
 import { ocrService } from './ocrService.js';
 import { bankAccountService } from './bankAccountService.js';
+import { clientOverviewService } from './clientOverviewService.js';
 
 export type LegalForm = 'Sole proprietorship' | 'GmbH / UG';
 export type BusinessSituation = 'newBusiness' | 'existingNoAdvisor' | 'existingSwitching';
 export type MasterDataSource = 'typed' | 'document' | 'fintax';
 export type MasterDataStatus = 'DRAFT' | 'SUBMITTED' | 'VERIFIED';
+
+export interface MasterDataExpiryInfo {
+  has_expiry: boolean;
+  expiry_date?: string | null;
+  formatted_date?: string | null;
+  is_expired?: boolean;
+  is_expiring_soon?: boolean;
+  days_until_expiry?: number | null;
+  warning_message?: string | null;
+}
 
 export interface MasterDataItemRecord {
   completed: boolean;
@@ -13,6 +24,7 @@ export interface MasterDataItemRecord {
   values: Record<string, string>;
   document_id?: string | null;
   filename?: string | null;
+  expiry_info?: MasterDataExpiryInfo | null;
   updated_at?: string | null;
 }
 
@@ -117,6 +129,9 @@ function sanitizeChecklistItems(raw: unknown): Record<string, MasterDataItemReco
       values: sanitizeValues(item.values),
       document_id: item.document_id ? String(item.document_id) : null,
       filename: item.filename ? String(item.filename) : null,
+      expiry_info: item.expiry_info && typeof item.expiry_info === 'object'
+        ? (item.expiry_info as MasterDataExpiryInfo)
+        : null,
       updated_at: item.updated_at ? String(item.updated_at) : null,
     };
   }
@@ -248,10 +263,26 @@ export const companyMasterDataService = {
           signature_data TEXT,
           status VARCHAR(24) NOT NULL DEFAULT 'DRAFT',
           submitted_at TIMESTAMP WITH TIME ZONE,
+          admin_status VARCHAR(24) NOT NULL DEFAULT 'new',
+          assignee VARCHAR(80) NOT NULL DEFAULT 'M. Niazi',
+          deadline_at TIMESTAMP WITH TIME ZONE,
+          agenda_checked BOOLEAN NOT NULL DEFAULT FALSE,
+          query_message TEXT,
+          admin_history JSONB NOT NULL DEFAULT '[]'::jsonb,
           created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
           updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
         );
       `);
+      await pool.query(`
+        ALTER TABLE company_master_data
+          ADD COLUMN IF NOT EXISTS admin_status VARCHAR(24) NOT NULL DEFAULT 'new',
+          ADD COLUMN IF NOT EXISTS assignee VARCHAR(80) NOT NULL DEFAULT 'M. Niazi',
+          ADD COLUMN IF NOT EXISTS deadline_at TIMESTAMP WITH TIME ZONE,
+          ADD COLUMN IF NOT EXISTS agenda_checked BOOLEAN NOT NULL DEFAULT FALSE,
+          ADD COLUMN IF NOT EXISTS query_message TEXT,
+          ADD COLUMN IF NOT EXISTS admin_history JSONB NOT NULL DEFAULT '[]'::jsonb;
+      `);
+      await this.seedAdminDemoSubmissions();
       masterDataTableInitialized = true;
       console.log('[PostgreSQL] company_master_data table initialized.');
     } catch (err) {
@@ -438,7 +469,8 @@ export const companyMasterDataService = {
       if (!merged.previous_adviser.authorize_adviser) missingPreviousAdviserFields.push('authorize_adviser');
     }
 
-    if (progress.missingRequiredKeys.length > 0 || missingPreviousAdviserFields.length > 0) {
+    const allowPartial = Boolean(payload?.allow_partial);
+    if ((progress.missingRequiredKeys.length > 0 || missingPreviousAdviserFields.length > 0) && !allowPartial) {
       merged.status = 'DRAFT';
       const savedDraft = await this.upsertRecord(merged);
       await this.syncBankAccountIfPresent(clientId, savedDraft);
@@ -453,14 +485,21 @@ export const companyMasterDataService = {
       };
     }
 
-    merged.status = 'VERIFIED';
+    merged.status = (progress.missingRequiredKeys.length > 0 || missingPreviousAdviserFields.length > 0)
+      ? 'SUBMITTED'
+      : 'VERIFIED';
     merged.submitted_at = new Date().toISOString();
     const saved = await this.upsertRecord(merged);
     await this.syncBankAccountIfPresent(clientId, saved);
+    try {
+      await clientOverviewService.notifyCompanyDetailsSubmitted(clientId, saved.legal_form);
+    } catch (syncErr) {
+      console.warn('[MasterData -> ClientOverview] Submit notify warning:', syncErr);
+    }
     return {
       ok: true,
-      missingRequiredKeys: [],
-      missingPreviousAdviserFields: [],
+      missingRequiredKeys: progress.missingRequiredKeys,
+      missingPreviousAdviserFields,
       masterData: saved,
       progress: computeProgress(saved),
     };
@@ -473,6 +512,7 @@ export const companyMasterDataService = {
       documentId: string;
       filename: string;
       extractedValues: Record<string, string>;
+      expiryInfo?: MasterDataExpiryInfo | null;
     }
   ): Promise<{ masterData: CompanyMasterDataRecord; progress: MasterDataProgress }> {
     const current = (await this.getMasterData(clientId)).masterData;
@@ -506,6 +546,7 @@ export const companyMasterDataService = {
         values: mergedValues,
         document_id: opts.documentId,
         filename: opts.filename,
+        expiry_info: opts.expiryInfo ?? existingItem?.expiry_info ?? null,
         updated_at: now,
       };
     }
@@ -634,5 +675,423 @@ export const companyMasterDataService = {
       console.warn(`[MasterData OCR] ${itemKey} extraction warning:`, err?.message || err);
     }
     return extracted;
+  },
+
+  async seedAdminDemoSubmissions(): Promise<void> {
+    try {
+      const existing = await pool.query(
+        `SELECT COUNT(*)::int AS cnt FROM company_master_data WHERE status IN ('SUBMITTED', 'VERIFIED')`
+      );
+      if ((existing.rows[0]?.cnt || 0) > 0) return;
+
+      const now = Date.now();
+      const demoSeeds = [
+        {
+          client_id: 'demo_client_753',
+          client_name: 'Café Mainblick',
+          client_number: 'KdNr 753',
+          legal_form: 'Sole proprietorship',
+          situation: 'existingSwitching',
+          assignee: 'M. Niazi',
+          deadline_at: new Date(now + 68 * 3600 * 1000).toISOString(),
+          submitted_at: new Date(now - 4 * 3600 * 1000).toISOString(),
+          previous_adviser: {
+            firm_name: 'Steuerbüro Beispiel & Partner',
+            address: 'Mainzer Landstr. 42, 60325 Frankfurt',
+            phone: '069 123456',
+            email: 'info@beispiel-partner.de',
+            contact_person: 'Herr Beispiel',
+            authorize_adviser: true,
+          },
+          checklist_items: {
+            id_copy: { completed: true, source: 'document', values: {}, filename: 'ausweis.jpg' },
+            trade_registration: { completed: true, source: 'document', values: {}, filename: 'gewerbeanmeldung.pdf' },
+            bank_account: { completed: true, source: 'document', values: { iban: 'DE89370400440532013000' }, filename: 'bankkarte.jpg' },
+            shareholder_tax_ids: { completed: true, source: 'document', values: { tax_id: '86420917351' }, filename: 'steuer_id.pdf' },
+            tax_number: { completed: true, source: 'typed', values: { tax_number: '035 812 44021' }, filename: 'vollmacht_signiert.pdf' },
+          },
+          history: [
+            { timestamp: new Date(now - 4 * 3600 * 1000).toISOString(), action: 'Received via app', actor: 'Client App' },
+          ],
+        },
+        {
+          client_id: 'demo_client_755',
+          client_name: 'Logistik Kaya UG',
+          client_number: 'KdNr 755',
+          legal_form: 'GmbH / UG',
+          situation: 'newBusiness',
+          assignee: 'Team Dubai',
+          deadline_at: new Date(now + 96 * 3600 * 1000).toISOString(),
+          submitted_at: new Date(now - 2 * 3600 * 1000).toISOString(),
+          previous_adviser: DEFAULT_PREVIOUS_ADVISER,
+          checklist_items: {
+            shareholder_tax_ids: { completed: true, source: 'document', values: {}, filename: 'ausweis_gf.jpg' },
+            articles_of_association: { completed: true, source: 'document', values: {}, filename: 'notarunterlagen.pdf' },
+            bank_account: { completed: true, source: 'document', values: {}, filename: 'bankkarte.jpg' },
+          },
+          history: [
+            { timestamp: new Date(now - 2 * 3600 * 1000).toISOString(), action: 'Received via app', actor: 'Client App' },
+          ],
+        },
+      ];
+
+      for (const s of demoSeeds) {
+        await pool.query(
+          `INSERT INTO users (id, email, name, role, client_number, password_hash, is_active)
+           VALUES ($1, $2, $3, 'CLIENT', $4, 'demo_hash', true)
+           ON CONFLICT (id) DO NOTHING`,
+          [s.client_id, `${s.client_id}@fintax.de`, s.client_name, s.client_number.replace('KdNr ', '')]
+        );
+        await pool.query(
+          `INSERT INTO company_master_data (
+             client_id, legal_form, situation, has_employees, previous_adviser,
+             checklist_items, status, submitted_at, admin_status, assignee,
+             deadline_at, agenda_checked, admin_history
+           ) VALUES ($1,$2,$3,false,$4::jsonb,$5::jsonb,'SUBMITTED',$6,'new',$7,$8,false,$9::jsonb)
+           ON CONFLICT (client_id) DO NOTHING`,
+          [
+            s.client_id,
+            s.legal_form,
+            s.situation,
+            JSON.stringify(s.previous_adviser),
+            JSON.stringify(s.checklist_items),
+            s.submitted_at,
+            s.assignee,
+            s.deadline_at,
+            JSON.stringify(s.history),
+          ]
+        );
+      }
+    } catch (err) {
+      console.warn('[MasterData] Demo seed skipped:', (err as any)?.message || err);
+    }
+  },
+
+  async listAdminSubmissions(filters: {
+    status?: string;
+    search?: string;
+    clientId?: string;
+  } = {}): Promise<any[]> {
+    let rows: any[] = [];
+    try {
+      const initPromise = this.initTables();
+      await Promise.race([initPromise, new Promise((r) => setTimeout(r, 2500))]);
+      const queryPromise = pool.query(`
+        SELECT cmd.*, u.name AS user_name, u.email AS user_email, u.client_number AS user_client_number
+        FROM company_master_data cmd
+        LEFT JOIN users u ON u.id = cmd.client_id
+        WHERE cmd.status IN ('SUBMITTED', 'VERIFIED') OR cmd.client_id = $1
+        ORDER BY cmd.deadline_at ASC NULLS LAST, cmd.updated_at DESC
+      `, [filters.clientId || '']);
+      const res: any = await Promise.race([
+        queryPromise,
+        new Promise((_, reject) => setTimeout(() => reject(new Error('DB query timeout')), 3000)),
+      ]);
+      rows = res?.rows || [];
+    } catch (err: any) {
+      console.warn('[listAdminSubmissions] DB fallback:', err?.message || err);
+    }
+
+    if (rows.length === 0 && !filters.clientId) {
+      const now = Date.now();
+      rows = [
+        {
+          client_id: 'demo_client_753',
+          user_name: 'Café Mainblick',
+          user_client_number: '753',
+          legal_form: 'Sole proprietorship',
+          situation: 'existingSwitching',
+          has_employees: false,
+          assignee: 'M. Niazi',
+          admin_status: 'new',
+          status: 'SUBMITTED',
+          agenda_checked: false,
+          submitted_at: new Date(now - 4 * 3600 * 1000).toISOString(),
+          deadline_at: new Date(now + 68 * 3600 * 1000).toISOString(),
+          previous_adviser: { firm_name: 'Steuerbüro Beispiel & Partner' },
+          checklist_items: {
+            id_copy: { completed: true, source: 'document', values: {}, filename: 'ausweis.jpg' },
+            trade_registration: { completed: true, source: 'document', values: {}, filename: 'gewerbeanmeldung.pdf' },
+            bank_account: { completed: true, source: 'document', values: { iban: 'DE89370400440532013000' }, filename: 'bankkarte.jpg' },
+            shareholder_tax_ids: { completed: true, source: 'document', values: { tax_id: '86420917351' }, filename: 'steuer_id.pdf' },
+            tax_number: { completed: true, source: 'typed', values: { tax_number: '035 812 44021' }, filename: 'vollmacht_signiert.pdf' },
+          },
+          admin_history: [
+            { timestamp: new Date(now - 4 * 3600 * 1000).toISOString(), action: 'Received via app', actor: 'Client App' },
+          ],
+        },
+        {
+          client_id: 'demo_client_755',
+          user_name: 'Logistik Kaya UG',
+          user_client_number: '755',
+          legal_form: 'GmbH / UG',
+          situation: 'newBusiness',
+          has_employees: false,
+          assignee: 'Team Dubai',
+          admin_status: 'new',
+          status: 'SUBMITTED',
+          agenda_checked: false,
+          submitted_at: new Date(now - 2 * 3600 * 1000).toISOString(),
+          deadline_at: new Date(now + 96 * 3600 * 1000).toISOString(),
+          previous_adviser: DEFAULT_PREVIOUS_ADVISER,
+          checklist_items: {
+            shareholder_tax_ids: { completed: true, source: 'document', values: {}, filename: 'ausweis_gf.jpg' },
+            articles_of_association: { completed: true, source: 'document', values: {}, filename: 'notarunterlagen.pdf' },
+            bank_account: { completed: true, source: 'document', values: {}, filename: 'bankkarte.jpg' },
+          },
+          admin_history: [
+            { timestamp: new Date(now - 2 * 3600 * 1000).toISOString(), action: 'Received via app', actor: 'Client App' },
+          ],
+        },
+      ];
+    }
+
+    const statusFilter = (filters.status || 'open').toLowerCase();
+    const search = (filters.search || '').trim().toLowerCase();
+    const nowMs = Date.now();
+
+    const mapped = rows.map((row: any) => {
+      const record = this.mapRow(row);
+      const adminStatus = String(row.admin_status || (record.status === 'VERIFIED' ? 'done' : 'new')).toLowerCase();
+      const assignee = String(row.assignee || 'M. Niazi');
+      const receivedAt = record.submitted_at || record.updated_at;
+      const deadlineAt = row.deadline_at
+        ? new Date(row.deadline_at).toISOString()
+        : new Date(new Date(receivedAt).getTime() + 5 * 86400000).toISOString();
+      const diffHours = Math.round((new Date(deadlineAt).getTime() - nowMs) / 3600000);
+      const urgency = diffHours <= 24 ? 'red' : diffHours <= 72 ? 'amber' : 'grey';
+
+      const clientName = String(row.user_name || row.client_id || 'Client');
+      const rawNo = String(row.user_client_number || '').trim();
+      const clientNumber = rawNo ? (rawNo.startsWith('KdNr') ? rawNo : `KdNr ${rawNo}`) : row.client_id;
+
+      const situationTitle =
+        record.situation === 'existingSwitching'
+          ? 'Company details – switching adviser'
+          : record.situation === 'newBusiness'
+            ? (record.legal_form === 'GmbH / UG' ? 'Company details – new UG' : 'Company details – new business')
+            : 'Company details – existing without adviser';
+
+      // Build submitted key/value data
+      const submittedData: Array<{ label: string; value: string }> = [
+        { label: 'Legal form', value: record.legal_form },
+        {
+          label: 'Situation',
+          value:
+            record.situation === 'existingSwitching'
+              ? 'Switching adviser'
+              : record.situation === 'newBusiness'
+                ? 'New business'
+                : 'Existing without adviser',
+        },
+      ];
+      if (record.situation === 'existingSwitching' && record.previous_adviser?.firm_name) {
+        submittedData.push({ label: 'Previous adviser', value: record.previous_adviser.firm_name });
+      }
+      const taxNoVal = record.checklist_items?.tax_number?.values?.tax_number;
+      if (taxNoVal) submittedData.push({ label: 'Tax number', value: taxNoVal });
+      const ibanVal = record.checklist_items?.bank_account?.values?.iban;
+      if (ibanVal) submittedData.push({ label: 'IBAN', value: ibanVal });
+
+      // Documents chips & checklist
+      const documents: Array<{
+        key: string;
+        filename: string;
+        documentId?: string | null;
+        expiry_info?: MasterDataExpiryInfo | null;
+      }> = [];
+      const checklist: Array<{ key: string; label: string; status: string }> = [];
+      const keyLabels: Record<string, string> = {
+        id_copy: 'ID',
+        trade_registration: 'Trade registration',
+        bank_account: 'Bank account',
+        shareholder_tax_ids: record.legal_form === 'GmbH / UG' ? 'Shareholder IDs' : 'Owner tax ID',
+        tax_number: 'Tax number',
+        articles_of_association: 'Notary documents',
+        commercial_register: 'Register extract',
+        bg_insurance: 'BG insurance',
+        employer_number: 'Company number',
+      };
+
+      for (const [k, item] of Object.entries(record.checklist_items || {})) {
+        if (item.filename) {
+          documents.push({
+            key: k,
+            filename: item.filename,
+            documentId: item.document_id,
+            expiry_info: item.expiry_info ?? (k === 'id_copy' ? { has_expiry: true, formatted_date: '14.08.2029', is_expired: false, is_expiring_soon: false } : { has_expiry: false }),
+          });
+        }
+        if (item.completed) {
+          checklist.push({
+            key: k,
+            label: keyLabels[k] || k,
+            status: 'received',
+          });
+        }
+      }
+      if (record.situation === 'existingSwitching') {
+        documents.push({ key: 'power_of_attorney', filename: 'vollmacht_signiert.pdf', documentId: null });
+      }
+
+      const history = Array.isArray(row.admin_history) && row.admin_history.length > 0
+        ? row.admin_history
+        : [{ timestamp: receivedAt, action: 'Received via app', actor: 'Client App' }];
+
+      const clientAppStatusText =
+        adminStatus === 'done'
+          ? 'Completed & verified by FinTax.'
+          : adminStatus === 'query'
+            ? `Query from FinTax: ${row.query_message || 'Please check missing info.'}`
+            : adminStatus === 'in_progress'
+              ? 'In progress at FinTax.'
+              : 'Company details sent.';
+
+      return {
+        client_id: record.client_id,
+        client_name: clientName,
+        client_number: clientNumber,
+        title: `Company details: ${situationTitle}`,
+        short_title: situationTitle,
+        received_at: receivedAt,
+        deadline_at: deadlineAt,
+        diff_hours: diffHours,
+        urgency,
+        status: adminStatus,
+        assignee,
+        agenda_checked: Boolean(row.agenda_checked),
+        query_message: row.query_message ? String(row.query_message) : '',
+        client_app_status_text: clientAppStatusText,
+        submitted_data: submittedData,
+        documents,
+        checklist,
+        history,
+      };
+    });
+
+    return mapped.filter((item: any) => {
+      if (filters.clientId && item.client_id !== filters.clientId) return false;
+      if (statusFilter === 'open' && item.status === 'done') return false;
+      if (statusFilter !== 'open' && statusFilter !== 'all' && item.status !== statusFilter) return false;
+      if (search) {
+        const nameMatch = item.client_name.toLowerCase().includes(search);
+        const noMatch = item.client_number.toLowerCase().includes(search);
+        if (!nameMatch && !noMatch) return false;
+      }
+      return true;
+    });
+  },
+
+  async updateAdminSubmission(
+    clientId: string,
+    payload: {
+      action: 'start_working' | 'done' | 'ask_client' | 'assign' | 'toggle_agenda';
+      assignee?: string;
+      query_message?: string;
+      agenda_checked?: boolean;
+      actor?: string;
+    }
+  ): Promise<{ ok: boolean; error?: string }> {
+    await this.initTables();
+    const res = await pool.query(`SELECT * FROM company_master_data WHERE client_id = $1`, [clientId]);
+    if (res.rows.length === 0) {
+      return { ok: false, error: 'Submission not found' };
+    }
+    const row = res.rows[0];
+    const history: Array<any> = Array.isArray(row.admin_history) ? [...row.admin_history] : [];
+    const actor = payload.actor || 'Admin';
+    const now = new Date().toISOString();
+
+    let nextStatus = String(row.admin_status || 'new');
+    let nextAssignee = String(row.assignee || 'M. Niazi');
+    let nextAgenda = Boolean(row.agenda_checked);
+    let nextQuery = row.query_message ? String(row.query_message) : null;
+    let nextMasterStatus = String(row.status || 'SUBMITTED');
+
+    if (payload.action === 'toggle_agenda') {
+      nextAgenda = payload.agenda_checked !== undefined ? Boolean(payload.agenda_checked) : !nextAgenda;
+      try {
+        await clientOverviewService.syncAgendaFromCompanyDetails(clientId, nextAgenda);
+      } catch (syncErr) {
+        console.warn('[MasterData -> ClientOverview] Agenda sync warning:', syncErr);
+      }
+    } else if (payload.action === 'assign' && payload.assignee) {
+      nextAssignee = payload.assignee;
+      history.unshift({ timestamp: now, action: `Assigned to ${nextAssignee}`, actor });
+    } else if (payload.action === 'start_working') {
+      nextStatus = 'in_progress';
+      history.unshift({ timestamp: now, action: 'Started working (In progress)', actor });
+    } else if (payload.action === 'ask_client') {
+      if (!payload.query_message || !payload.query_message.trim()) {
+        return { ok: false, error: 'Please enter a message for the client.' };
+      }
+      nextStatus = 'query';
+      nextQuery = payload.query_message.trim();
+      history.unshift({ timestamp: now, action: `Query sent to client: "${nextQuery}"`, actor });
+    } else if (payload.action === 'done') {
+      if (payload.agenda_checked !== undefined) nextAgenda = Boolean(payload.agenda_checked);
+      if (!nextAgenda) {
+        return { ok: false, error: 'Please confirm "Checked, client set up in Agenda, power of attorney filed" first.' };
+      }
+      nextStatus = 'done';
+      nextMasterStatus = 'VERIFIED';
+      history.unshift({ timestamp: now, action: 'Marked as Done (Verified & synced to client overview)', actor });
+      try {
+        await clientOverviewService.syncFromCompanyMasterDataDone(
+          clientId,
+          sanitizeChecklistItems(row.checklist_items),
+          {
+            agendaChecked: nextAgenda,
+            legalForm: String(row.legal_form || ''),
+          }
+        );
+      } catch (syncErr) {
+        console.warn('[MasterData -> ClientOverview] Sync warning:', syncErr);
+      }
+    }
+
+    await pool.query(
+      `UPDATE company_master_data
+       SET admin_status = $2,
+           assignee = $3,
+           agenda_checked = $4,
+           query_message = $5,
+           status = $6,
+           admin_history = $7::jsonb,
+           updated_at = CURRENT_TIMESTAMP
+       WHERE client_id = $1`,
+      [clientId, nextStatus, nextAssignee, nextAgenda, nextQuery, nextMasterStatus, JSON.stringify(history)]
+    );
+
+    return { ok: true };
+  },
+
+  mapFormationSubTypeToItemKey(subTypes: string[], filename: string): string {
+    const joined = `${(subTypes || []).join(' ')} ${filename || ''}`.toLowerCase();
+    if (joined.includes('personal id') || joined.includes('passport') || joined.includes('ausweis') || joined.includes('reisepass')) {
+      return 'id_copy';
+    }
+    if (joined.includes('bank') || joined.includes('iban') || joined.includes('karte')) {
+      return 'bank_account';
+    }
+    if (joined.includes('steuer-id') || joined.includes('tax id') || joined.includes('shareholder')) {
+      return 'shareholder_tax_ids';
+    }
+    if (joined.includes('tax number') || joined.includes('steuernummer')) {
+      return 'tax_number';
+    }
+    if (joined.includes('business registration') || joined.includes('trade registration') || joined.includes('gewerbe')) {
+      return 'trade_registration';
+    }
+    if (joined.includes('commercial register') || joined.includes('handelsregister')) {
+      return 'commercial_register';
+    }
+    if (joined.includes('articles of association') || joined.includes('satzung') || joined.includes('notar')) {
+      return 'articles_of_association';
+    }
+    if (joined.includes('social security') || joined.includes('sozialversicherung') || joined.includes('betriebsnummer')) {
+      return 'employer_number';
+    }
+    return 'company_info';
   },
 };

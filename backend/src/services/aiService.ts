@@ -1119,6 +1119,19 @@ Return strictly JSON, no markdown:
       } catch { }
     }
 
+    // Fallback to local CPU OCR (Tesseract) for photo IDs / driving licenses / scanned PDFs
+    if (!extractedText || extractedText.trim().length < 40) {
+      try {
+        const ocrPages = await ocrService.extractPages(filePath, mimeType);
+        const ocrText = ocrPages.map((p) => p.text).filter(Boolean).join('\n');
+        if (ocrText.trim().length > extractedText.trim().length) {
+          extractedText = ocrText;
+        }
+      } catch (err: any) {
+        console.warn('[AI Expiry Check] CPU OCR fallback warning:', err?.message);
+      }
+    }
+
     let base64Data = '';
     try {
       const fileBytes = fs.readFileSync(filePath);
@@ -1279,9 +1292,9 @@ Return strictly JSON, no markdown:
       }
     }
 
-    // 2. Ollama / Gemini Vision Check for Scanned PDFs / Photo Uploads (only if text is not already digitally extracted)
-    const hasEnoughText = extractedText && extractedText.trim().length >= 40;
-    if (!hasEnoughText) {
+    // 2. Ollama / Gemini Vision Check for Photo IDs / Scanned PDFs (always run for images if regex didn't match)
+    const hasEnoughDigitalPdfText = isPdf && extractedText && extractedText.trim().length >= 40;
+    if (!hasEnoughDigitalPdfText) {
       const expiryPrompt = `
 You are an expert AI document auditor for legal and company formation documents (Passports, National ID Cards, Residence Permits, Visas, Trade Register, Commercial Register, Articles of Association, Contracts).
 Analyze this uploaded document to determine if it contains an EXPIRY DATE (Ablaufdatum / Gültig bis / Date of Expiry / Valid until / Geltungsdauer / تاريخ الانتهاء) and ISSUE DATE (Ausstellungsdatum / Date of Issue / Issued on / 4a. / تاريخ الإصدار).
