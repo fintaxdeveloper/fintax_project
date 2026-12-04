@@ -5,8 +5,9 @@ import '../../models/bank_model.dart';
 class BankMonthAccordionWidget extends StatefulWidget {
   final BankMonthModel month;
   final bool isDe;
-  final VoidCallback onUploadForMonth;
+  final Future<String?> Function() onUploadForMonth;
   final void Function(BankEntryModel entry) onAnswerItem;
+  final Future<bool> Function(BankEntryModel entry, String text, {String? documentId})? onSendQuestionAnswer;
 
   const BankMonthAccordionWidget({
     super.key,
@@ -14,6 +15,7 @@ class BankMonthAccordionWidget extends StatefulWidget {
     required this.isDe,
     required this.onUploadForMonth,
     required this.onAnswerItem,
+    this.onSendQuestionAnswer,
   });
 
   @override
@@ -23,6 +25,20 @@ class BankMonthAccordionWidget extends StatefulWidget {
 class _BankMonthAccordionWidgetState extends State<BankMonthAccordionWidget> {
   bool _expanded = false;
   int _tab = 0; // 0 = Statement, 1 = Receipts
+  final Map<String, TextEditingController> _answerControllers = {};
+  final Set<String> _sendingIds = {};
+  final Set<String> _sentIds = {};
+
+  @override
+  void dispose() {
+    for (final c in _answerControllers.values) {
+      c.dispose();
+    }
+    super.dispose();
+  }
+
+  TextEditingController _controllerFor(String id) =>
+      _answerControllers.putIfAbsent(id, () => TextEditingController());
 
   @override
   Widget build(BuildContext context) {
@@ -57,7 +73,9 @@ class _BankMonthAccordionWidgetState extends State<BankMonthAccordionWidget> {
       chipFg = const Color(0xFF15803D);
     }
 
-    final missingEntries = m.entries.where((e) => e.status == 'missing' || e.status == 'requested').toList();
+    final missingEntries = m.entries
+        .where((e) => e.status == 'missing' || e.status == 'requested' || e.status == 'answered')
+        .toList();
     final problemEntries = m.entries.where((e) => e.status == 'problem').toList();
 
     return Container(
@@ -231,14 +249,22 @@ class _BankMonthAccordionWidgetState extends State<BankMonthAccordionWidget> {
 
   Widget _buildActionRow(BankEntryModel e, {required bool isProblem}) {
     final de = widget.isDe;
-    final isRequested = e.status == 'requested' || (e.requestedAt != null && e.requestedAt!.isNotEmpty);
+    final isAnswered = e.status == 'answered' || _sentIds.contains(e.id);
+    final isRequested = !isAnswered && (e.status == 'requested' || (e.requestedAt != null && e.requestedAt!.isNotEmpty));
+    final isSending = _sendingIds.contains(e.id);
     return Container(
       margin: const EdgeInsets.only(bottom: 8),
       padding: const EdgeInsets.all(10),
       decoration: BoxDecoration(
-        color: isProblem ? const Color(0xFFFFFBEB) : const Color(0xFFFEF2F2),
+        color: isAnswered
+            ? const Color(0xFFF0FDF4)
+            : (isProblem ? const Color(0xFFFFFBEB) : const Color(0xFFFEF2F2)),
         borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: isProblem ? const Color(0xFFFDE68A) : const Color(0xFFFECACA)),
+        border: Border.all(
+          color: isAnswered
+              ? const Color(0xFFBBF7D0)
+              : (isProblem ? const Color(0xFFFDE68A) : const Color(0xFFFECACA)),
+        ),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -257,14 +283,26 @@ class _BankMonthAccordionWidgetState extends State<BankMonthAccordionWidget> {
               ),
             ],
           ),
-          if (isRequested)
+          if (isRequested || (isAnswered && e.fintaxQuery != null && e.fintaxQuery!.trim().isNotEmpty))
             Padding(
               padding: const EdgeInsets.only(top: 4),
               child: Text(
                 (e.fintaxQuery != null && e.fintaxQuery!.trim().isNotEmpty)
                     ? '${de ? 'Von FinTax angefragt' : 'Requested by FinTax'}: ${e.fintaxQuery}'
                     : (de ? 'Von FinTax angefragt' : 'Requested by FinTax'),
-                style: const TextStyle(fontSize: 11, color: Color(0xFFB45309), fontWeight: FontWeight.w700),
+                style: TextStyle(
+                  fontSize: 11,
+                  color: isAnswered ? const Color(0xFF166534) : const Color(0xFFB45309),
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ),
+          if (isAnswered)
+            Padding(
+              padding: const EdgeInsets.only(top: 4),
+              child: Text(
+                de ? 'Antwort gesendet' : 'Answer sent',
+                style: const TextStyle(fontSize: 11.5, color: Color(0xFF166534), fontWeight: FontWeight.w800),
               ),
             ),
           if (e.clientAnswer != null && e.clientAnswer!.isNotEmpty)
@@ -275,22 +313,73 @@ class _BankMonthAccordionWidgetState extends State<BankMonthAccordionWidget> {
                 style: const TextStyle(fontSize: 11, color: AppColors.primary, fontWeight: FontWeight.w700),
               ),
             ),
-          if (!widget.month.csvGenerated) ...[
+          if (!widget.month.csvGenerated && !isAnswered) ...[
+            if (isRequested && widget.onSendQuestionAnswer != null) ...[
+              const SizedBox(height: 8),
+              TextField(
+                controller: _controllerFor(e.id),
+                minLines: 1,
+                maxLines: 2,
+                style: const TextStyle(fontSize: 12),
+                decoration: InputDecoration(
+                  isDense: true,
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                  hintText: de ? 'Kurze Antwort eingeben...' : 'Enter short answer...',
+                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
+                ),
+              ),
+            ],
             const SizedBox(height: 6),
             Row(
               children: [
                 OutlinedButton(
-                  onPressed: widget.onUploadForMonth,
+                  onPressed: isSending
+                      ? null
+                      : () async {
+                          final docId = await widget.onUploadForMonth();
+                          if (isRequested && docId != null && docId.isNotEmpty && widget.onSendQuestionAnswer != null) {
+                            final txt = _controllerFor(e.id).text.trim();
+                            if (!mounted) return;
+                            setState(() => _sendingIds.add(e.id));
+                            final ok = await widget.onSendQuestionAnswer!(e, txt, documentId: docId);
+                            if (!mounted) return;
+                            setState(() {
+                              _sendingIds.remove(e.id);
+                              if (ok) _sentIds.add(e.id);
+                            });
+                          }
+                        },
                   child: Text(
                     isProblem ? (de ? 'Erneut hochladen' : 'Upload again') : (de ? 'Beleg hochladen' : 'Upload receipt'),
                     style: const TextStyle(fontSize: 11),
                   ),
                 ),
                 const SizedBox(width: 8),
-                TextButton(
-                  onPressed: () => widget.onAnswerItem(e),
-                  child: Text(de ? 'Antworten' : 'Answer', style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w700)),
-                ),
+                if (isRequested && widget.onSendQuestionAnswer != null)
+                  ElevatedButton(
+                    onPressed: isSending
+                        ? null
+                        : () async {
+                            final txt = _controllerFor(e.id).text.trim();
+                            if (txt.isEmpty) return;
+                            setState(() => _sendingIds.add(e.id));
+                            final ok = await widget.onSendQuestionAnswer!(e, txt);
+                            if (!mounted) return;
+                            setState(() {
+                              _sendingIds.remove(e.id);
+                              if (ok) _sentIds.add(e.id);
+                            });
+                          },
+                    child: Text(
+                      isSending ? (de ? 'Sende...' : 'Sending...') : (de ? 'Antwort senden' : 'Send answer'),
+                      style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w700),
+                    ),
+                  )
+                else
+                  TextButton(
+                    onPressed: () => widget.onAnswerItem(e),
+                    child: Text(de ? 'Antworten' : 'Answer', style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w700)),
+                  ),
               ],
             ),
           ],

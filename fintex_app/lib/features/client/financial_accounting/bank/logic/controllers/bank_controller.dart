@@ -64,6 +64,8 @@ class BankController extends GetxController {
     return _repository.classifyUpload(bytes, filename);
   }
 
+  String? get lastUploadedDocumentId => _repository.lastUploadedDocumentId;
+
   Future<bool> uploadClassified({
     required List<int> bytes,
     required String filename,

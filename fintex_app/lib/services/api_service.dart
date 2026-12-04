@@ -3062,6 +3062,37 @@ class ApiService {
     }
   }
 
+  static Future<Map<String, dynamic>> answerBankPaperworkQuestion({
+    required String clientId,
+    required String monthKey,
+    required String lineKey,
+    String? text,
+    String? documentId,
+  }) async {
+    try {
+      final mk = Uri.encodeComponent(monthKey);
+      final lk = Uri.encodeComponent(lineKey);
+      final uri = Uri.parse('$baseUrl/bank/questions/$mk/$lk/answer');
+      final res = await _post(
+        uri,
+        headers: _authHeaders(),
+        body: jsonEncode({
+          'client_id': clientId,
+          if (text != null && text.trim().isNotEmpty) 'text': text.trim(),
+          if (documentId != null && documentId.trim().isNotEmpty) 'documentId': documentId.trim(),
+        }),
+        timeout: const Duration(seconds: 8),
+      );
+      final data = jsonDecode(res.body);
+      if (res.statusCode == 200 && data is Map && data['ok'] == true) {
+        return Map<String, dynamic>.from(data);
+      }
+      return {'ok': false, 'error': data is Map ? (data['error'] ?? 'Failed') : 'Failed'};
+    } catch (e) {
+      return {'ok': false, 'error': e.toString()};
+    }
+  }
+
   static Future<String> classifyBankUpload({
     required List<int> bytes,
     required String filename,

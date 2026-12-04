@@ -3,6 +3,7 @@ import 'package:get/get.dart';
 import '../../../../../../core/l10n/translations.dart';
 import '../../../../../../core/theme/app_colors.dart';
 import '../../../../../../core/widgets/app_snackbar.dart';
+import '../../../../../../services/api_service.dart';
 import '../../../../authentication/models/user_model.dart';
 import '../../logic/controllers/bank_controller.dart';
 import '../../models/bank_model.dart';
@@ -166,7 +167,7 @@ class _BankAccountMonthsScreenState extends State<BankAccountMonthsScreen> {
                           final parts = m.monthKey.split('-');
                           final yr = int.tryParse(parts.first) ?? DateTime.now().year;
                           final mo = parts.length > 1 ? (int.tryParse(parts[1]) ?? DateTime.now().month) : DateTime.now().month;
-                          showBankUploadFlowSheet(
+                          return showBankUploadFlowSheet(
                             context: context,
                             controller: widget.controller,
                             account: widget.account,
@@ -176,6 +177,20 @@ class _BankAccountMonthsScreenState extends State<BankAccountMonthsScreen> {
                           );
                         },
                         onAnswerItem: (entry) => _showAnswerDialog(m, entry, isDe),
+                        onSendQuestionAnswer: (entry, text, {String? documentId}) async {
+                          final res = await ApiService.answerBankPaperworkQuestion(
+                            clientId: widget.controller.clientId,
+                            monthKey: m.monthKey,
+                            lineKey: (entry.lineKey != null && entry.lineKey!.isNotEmpty) ? entry.lineKey! : entry.id,
+                            text: text,
+                            documentId: documentId,
+                          );
+                          if (res['ok'] == true) {
+                            await widget.controller.loadAccountMonths(widget.account);
+                            return true;
+                          }
+                          return false;
+                        },
                       ),
                   const SizedBox(height: 12),
                   Text(

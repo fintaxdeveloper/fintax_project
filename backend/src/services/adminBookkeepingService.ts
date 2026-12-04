@@ -31,6 +31,21 @@ export interface WorkflowEntry {
   query_text?: string;
 }
 
+export interface PaperworkQuestionRecord {
+  lineKey: string;
+  monthKey: string;
+  date: string;
+  amount: number;
+  text: string;
+  type: 'missing_receipt' | 'unreadable';
+  fintax_query: string;
+  requested_at: string;
+  status: 'requested' | 'answered';
+  client_answer: string | null;
+  client_document_id?: string | null;
+  answered_at: string | null;
+}
+
 export interface BookkeepingClientSummaryRow {
   client_id: string;
   client_number: string;
@@ -63,6 +78,9 @@ export interface RealBookkeepingMonthBlock {
   submission: { note?: string; submitted_at: string } | null;
   entries: RealBookkeepingEntryRow[];
   receipts: any[];
+  paperwork_questions: PaperworkQuestionRecord[];
+  review_calculating: boolean;
+  open_paperwork_count: number;
 }
 
 export interface RealBookkeepingBankAccount {
@@ -104,6 +122,62 @@ function saveWorkflowStore(store: Record<string, WorkflowEntry>): void {
 
 function workflowKey(clientId: string, monthKey: string, entryId: string): string {
   return `${clientId}|${monthKey}|${entryId}`;
+}
+
+function paperworkKey(clientId: string, monthKey: string, lineKey: string): string {
+  return `pw|${clientId}|${monthKey}|${lineKey}`;
+}
+
+function classifyReviewIssue(issue: any): 'unreadable' | 'missing_receipt' | 'decision' {
+  const isUnreadable = Boolean(issue?.requiresDateInput || /unleserlich/i.test(String(issue?.title || '')));
+  if (isUnreadable) return 'unreadable';
+  if (issue?.categoryTab === 'MISSING_BELEG') return 'missing_receipt';
+  return 'decision';
+}
+
+export function getPaperworkQuestionsForMonth(
+  clientId: string,
+  monthKey: string
+): PaperworkQuestionRecord[] {
+  const wfStore = loadWorkflowStore() as Record<string, any>;
+  const prefix = `pw|${clientId}|${monthKey}|`;
+  const out: PaperworkQuestionRecord[] = [];
+  for (const [k, val] of Object.entries(wfStore)) {
+    if (k.startsWith(prefix) && val && typeof val === 'object') {
+      out.push(val as PaperworkQuestionRecord);
+    }
+  }
+  return out;
+}
+
+export function answerPaperworkQuestion(
+  clientId: string,
+  monthKey: string,
+  lineKey: string,
+  payload: { text?: string; documentId?: string }
+): { ok: boolean; error?: string; question?: PaperworkQuestionRecord } {
+  const wfStore = loadWorkflowStore() as Record<string, any>;
+  const key = paperworkKey(clientId, monthKey, lineKey);
+  const existing = wfStore[key] as PaperworkQuestionRecord | undefined;
+  if (!existing) {
+    return { ok: false, error: 'Paperwork question not found.' };
+  }
+  const cleanText = payload.text ? String(payload.text).trim().slice(0, 1000) : '';
+  const cleanDocId = payload.documentId ? String(payload.documentId).trim() : '';
+  if (!cleanText && !cleanDocId) {
+    return { ok: false, error: 'text or documentId is required.' };
+  }
+  const answerSummary = cleanText || (cleanDocId ? `Receipt uploaded (${cleanDocId})` : '');
+  const updated: PaperworkQuestionRecord = {
+    ...existing,
+    status: 'answered',
+    client_answer: answerSummary,
+    client_document_id: cleanDocId || existing.client_document_id || null,
+    answered_at: new Date().toISOString(),
+  };
+  wfStore[key] = updated;
+  saveWorkflowStore(wfStore);
+  return { ok: true, question: updated };
 }
 
 export function getWorkflowForMonth(
@@ -197,6 +271,19 @@ export const adminBookkeepingService = {
       const months: RealBookkeepingMonthBlock[] = rawMonths.map((m) => {
         const answers = bankMonthService.getAnswers(clientId, m.month_key);
         const submission = bankMonthService.getSubmission(clientId, m.month_key);
+        const yNum = Number(m.month_key.slice(0, 4)) || new Date().getFullYear();
+        const mNum = Number(m.month_key.slice(5, 7)) || 1;
+        const cachedScope: any = helpers.loadBankMonthScopeCachedOnly
+          ? helpers.loadBankMonthScopeCachedOnly(clientId, yNum, mNum)
+          : null;
+        const reviewCalculating = cachedScope == null;
+        const cachedIssues: any[] = Array.isArray(cachedScope?.reviewReport?.issues)
+          ? cachedScope.reviewReport.issues
+          : [];
+        const openPaperworkCount = cachedIssues.filter(
+          (iss: any) => !iss?.resolved && classifyReviewIssue(iss) !== 'decision'
+        ).length;
+        const paperworkQuestions = getPaperworkQuestionsForMonth(clientId, m.month_key);
 
         const entries: RealBookkeepingEntryRow[] = m.entries.map((e) => {
           const wf = wfStore[workflowKey(clientId, m.month_key, e.id)] || null;
@@ -225,15 +312,14 @@ export const adminBookkeepingService = {
           label_en: m.label_en,
           label_de: m.label_de,
           statement_pdf: m.statement_pdf,
-          csv_generated: monthLockService.isLocked(
-            clientId,
-            Number(m.month_key.slice(0, 4)) || new Date().getFullYear(),
-            Number(m.month_key.slice(5, 7)) || 1
-          ),
+          csv_generated: monthLockService.isLocked(clientId, yNum, mNum),
           client_answers: answers,
           submission,
           entries,
           receipts: m.receipts,
+          paperwork_questions: paperworkQuestions,
+          review_calculating: reviewCalculating,
+          open_paperwork_count: openPaperworkCount,
         };
       });
 
@@ -388,5 +474,112 @@ export const adminBookkeepingService = {
 
     const updated = await this.getClientBookkeeping(clientId, helpers);
     return { ok: true, record: updated.record };
+  },
+
+  async sendPaperworkQuestions(
+    clientId: string,
+    monthKey: string,
+    helpers: BookkeepingHelpers
+  ): Promise<{
+    ok: boolean;
+    error?: string;
+    calculating?: boolean;
+    created: number;
+    already_existed: number;
+    skipped_decisions: number;
+    questions: PaperworkQuestionRecord[];
+  }> {
+    const mk = String(monthKey || '').trim();
+    const mkMatch = mk.match(/^(\d{4})-(\d{2})$/);
+    if (!mkMatch) {
+      return {
+        ok: false,
+        error: 'monthKey (YYYY-MM) is required.',
+        created: 0,
+        already_existed: 0,
+        skipped_decisions: 0,
+        questions: [],
+      };
+    }
+    const year = Number(mkMatch[1]);
+    const month = Number(mkMatch[2]);
+    const cachedScope: any = helpers.loadBankMonthScopeCachedOnly
+      ? helpers.loadBankMonthScopeCachedOnly(clientId, year, month)
+      : null;
+    if (!cachedScope) {
+      return {
+        ok: true,
+        calculating: true,
+        created: 0,
+        already_existed: 0,
+        skipped_decisions: 0,
+        questions: getPaperworkQuestionsForMonth(clientId, mk),
+      };
+    }
+
+    const issues: any[] = Array.isArray(cachedScope?.reviewReport?.issues)
+      ? cachedScope.reviewReport.issues
+      : [];
+    const wfStore = loadWorkflowStore() as Record<string, any>;
+    const now = new Date().toISOString();
+    let created = 0;
+    let alreadyExisted = 0;
+    let skippedDecisions = 0;
+
+    for (const issue of issues) {
+      if (issue?.resolved) continue;
+      const kind = classifyReviewIssue(issue);
+      if (kind === 'decision') {
+        skippedDecisions++;
+        continue;
+      }
+
+      const lineKey = String(issue?.lineKey || issue?.id || '').trim();
+      if (!lineKey) continue;
+      const key = paperworkKey(clientId, mk, lineKey);
+      if (wfStore[key]) {
+        alreadyExisted++;
+        continue;
+      }
+
+      const b = issue?.booking || {};
+      const dateStr = String(b.date || b.belegdatum || '');
+      const amtNum = Number(b.amount) || 0;
+      const textStr = String(b.text || b.buchungstext || issue?.title || '');
+      const amtLabel = amtNum.toFixed(2);
+      const fintaxQuery =
+        kind === 'unreadable'
+          ? `Beleg unleserlich (${dateStr}, ${amtLabel} €) – bitte klareres Foto/PDF hochladen. / Receipt unreadable – please upload a clearer copy.`
+          : `Beleg fehlt (${dateStr}, ${amtLabel} €) – bitte Beleg hochladen oder kurz erklären. / Receipt missing – please upload or explain briefly.`;
+
+      wfStore[key] = {
+        lineKey,
+        monthKey: mk,
+        date: dateStr,
+        amount: amtNum,
+        text: textStr,
+        type: kind,
+        fintax_query: fintaxQuery,
+        requested_at: now,
+        status: 'requested',
+        client_answer: null,
+        client_document_id: null,
+        answered_at: null,
+      } satisfies PaperworkQuestionRecord;
+      created++;
+    }
+
+    if (created > 0) {
+      saveWorkflowStore(wfStore);
+    }
+
+    return {
+      ok: true,
+      calculating: false,
+      created,
+      already_existed: alreadyExisted,
+      skipped_decisions: skippedDecisions,
+      questions: getPaperworkQuestionsForMonth(clientId, mk),
+    };
   },
 };

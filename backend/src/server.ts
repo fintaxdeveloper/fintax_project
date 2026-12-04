@@ -29,7 +29,12 @@ import { clientCrmService } from './services/clientCrmService.js';
 import { clientCalendarService } from './services/clientCalendarService.js';
 import { adminContractsQueueService } from './services/adminContractsQueueService.js';
 import { adminCorrespondenceQueueService } from './services/adminCorrespondenceQueueService.js';
-import { adminBookkeepingService, getWorkflowForMonth } from './services/adminBookkeepingService.js';
+import {
+  adminBookkeepingService,
+  getWorkflowForMonth,
+  getPaperworkQuestionsForMonth,
+  answerPaperworkQuestion,
+} from './services/adminBookkeepingService.js';
 import { bankMonthService, BankAccountLite } from './services/bankMonthService.js';
 import { adminPayrollService } from './services/adminPayrollService.js';
 import { correspondenceService } from './services/correspondenceService.js';
@@ -772,22 +777,53 @@ app.get('/api/bank/account-months', async (req: AuthenticatedRequest, res) => {
       textByDocId,
       loadScope: loadBankMonthScope,
     });
+    const normDdMm = (d: string) => String(d || '').replace(/[^0-9]/g, '').slice(0, 4);
     const months = rawMonths.map((m) => {
       const wfMap = getWorkflowForMonth(clientId, m.month_key);
+      const pwList = getPaperworkQuestionsForMonth(clientId, m.month_key);
       let openQueries = 0;
       const entries = m.entries.map((e) => {
-        if (e.status !== 'missing' && e.status !== 'problem') {
-          return e;
-        }
-        const wf = wfMap[e.id];
-        if (wf && (wf.what === 'request' || wf.what === 'ask_client' || wf.what === 'ask_all_open')) {
-          openQueries++;
-          return {
-            ...e,
-            status: e.status === 'missing' ? ('requested' as const) : e.status,
-            fintax_query: wf.query_text || null,
-            requested_at: wf.when,
-          };
+        if (e.status !== 'matched' && e.status !== 'no_receipt_needed') {
+          const pwMatch =
+            pwList.find((pw) => pw.lineKey === e.id) ||
+            pwList.find(
+              (pw) =>
+                normDdMm(pw.date) !== '' &&
+                normDdMm(pw.date) === normDdMm(e.date) &&
+                Math.abs(Math.abs(Number(pw.amount) || 0) - Math.abs(Number(e.amount) || 0)) <= 0.05
+            );
+          if (pwMatch) {
+            if (pwMatch.status === 'answered') {
+              return {
+                ...e,
+                status: 'answered' as const,
+                line_key: pwMatch.lineKey,
+                fintax_query: pwMatch.fintax_query,
+                requested_at: pwMatch.requested_at,
+                client_answer: pwMatch.client_answer,
+                answered_at: pwMatch.answered_at,
+                client_document_id: pwMatch.client_document_id || null,
+              };
+            }
+            openQueries++;
+            return {
+              ...e,
+              status: e.status === 'missing' ? ('requested' as const) : e.status,
+              line_key: pwMatch.lineKey,
+              fintax_query: pwMatch.fintax_query,
+              requested_at: pwMatch.requested_at,
+            };
+          }
+          const wf = wfMap[e.id];
+          if (wf && (wf.what === 'request' || wf.what === 'ask_client' || wf.what === 'ask_all_open')) {
+            openQueries++;
+            return {
+              ...e,
+              status: e.status === 'missing' ? ('requested' as const) : e.status,
+              fintax_query: wf.query_text || null,
+              requested_at: wf.when,
+            };
+          }
         }
         return e;
       });
@@ -801,6 +837,33 @@ app.get('/api/bank/account-months', async (req: AuthenticatedRequest, res) => {
   } catch (err: any) {
     console.error('[GET /api/bank/account-months] Error:', err);
     return res.status(500).json({ ok: false, error: err?.message || 'Failed to load account months' });
+  }
+});
+
+// POST /api/bank/questions/:monthKey/:lineKey/answer - Client answers a Review-Gate paperwork question
+app.post('/api/bank/questions/:monthKey/:lineKey/answer', async (req: AuthenticatedRequest, res) => {
+  try {
+    const clientId = bankClientIdOf(req, req.body?.client_id);
+    if (!clientId) return res.status(400).json({ ok: false, error: 'client_id is required.' });
+    if (!canAccessClient(req, clientId)) return res.status(403).json({ ok: false, error: 'Zugriff verweigert.' });
+    const monthKey = decodeURIComponent(String(req.params.monthKey || '')).trim();
+    const lineKey = decodeURIComponent(String(req.params.lineKey || '')).trim();
+    const docId = req.body?.documentId ? String(req.body.documentId).trim() : '';
+    if (docId) {
+      const doc = dbService.getById(docId);
+      if (!doc || String(doc.client_id || '').trim() !== clientId) {
+        return res.status(403).json({ ok: false, error: 'Zugriff verweigert.' });
+      }
+    }
+    const result = answerPaperworkQuestion(clientId, monthKey, lineKey, {
+      text: req.body?.text,
+      documentId: docId || undefined,
+    });
+    if (!result.ok) return res.status(400).json(result);
+    return res.json(result);
+  } catch (err: any) {
+    console.error('[POST /api/bank/questions/:monthKey/:lineKey/answer] Error:', err);
+    return res.status(500).json({ ok: false, error: err?.message || 'Failed to save paperwork answer' });
   }
 });
 
@@ -6207,6 +6270,26 @@ app.get('/api/admin/bookkeeping/:clientId', async (req: AuthenticatedRequest, re
   } catch (err: any) {
     console.error('[GET /api/admin/bookkeeping/:clientId] Error:', err);
     return res.status(500).json({ ok: false, error: err?.message || 'Failed to load client bookkeeping' });
+  }
+});
+
+app.post('/api/admin/bookkeeping/:clientId/:monthKey/send-paperwork-questions', async (req: AuthenticatedRequest, res) => {
+  try {
+    const clientId = String(req.params.clientId || '').trim();
+    const monthKey = String(req.params.monthKey || '').trim();
+    if (!canAccessClient(req, clientId)) {
+      return res.status(403).json({ ok: false, error: 'Zugriff verweigert.' });
+    }
+    const result = await adminBookkeepingService.sendPaperworkQuestions(
+      clientId,
+      monthKey,
+      adminBookkeepingHelpers
+    );
+    if (!result.ok) return res.status(400).json(result);
+    return res.json(result);
+  } catch (err: any) {
+    console.error('[POST /api/admin/bookkeeping/:clientId/:monthKey/send-paperwork-questions] Error:', err);
+    return res.status(500).json({ ok: false, error: err?.message || 'Failed to send paperwork questions' });
   }
 });
 

@@ -31,6 +31,8 @@ class BankRepository {
     return ApiService.classifyBankUpload(bytes: bytes, filename: filename);
   }
 
+  String? lastUploadedDocumentId;
+
   Future<bool> uploadClassifiedFile({
     required String clientId,
     required List<int> bytes,
@@ -41,6 +43,7 @@ class BankRepository {
     required int year,
     String? notes,
   }) async {
+    lastUploadedDocumentId = null;
     final mm = month.toString().padLeft(2, '0');
     final subType = type == 'statement' ? 'Kontoauszug' : 'Bankbelege';
     final cleanName = type == 'statement'
@@ -61,7 +64,13 @@ class BankRepository {
       year: year,
       month: month,
     );
-    return res['success'] == true;
+    if (res['success'] == true) {
+      final doc = res['document'];
+      final rawId = (doc is Map ? doc['id'] : null) ?? res['document_id'] ?? res['id'];
+      lastUploadedDocumentId = rawId?.toString();
+      return true;
+    }
+    return false;
   }
 
   Future<Map<String, dynamic>> answerOpenItem({

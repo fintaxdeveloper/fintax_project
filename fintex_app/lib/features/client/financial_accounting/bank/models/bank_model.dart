@@ -73,6 +73,7 @@ class BankEntryModel {
   final String? clientAnswer;
   final String? fintaxQuery;
   final String? requestedAt;
+  final String? lineKey;
 
   const BankEntryModel({
     required this.id,
@@ -85,6 +86,7 @@ class BankEntryModel {
     this.clientAnswer,
     this.fintaxQuery,
     this.requestedAt,
+    this.lineKey,
   });
 
   factory BankEntryModel.fromMap(Map<String, dynamic> m) => BankEntryModel(
@@ -98,6 +100,7 @@ class BankEntryModel {
         clientAnswer: m['client_answer']?.toString(),
         fintaxQuery: m['fintax_query']?.toString(),
         requestedAt: m['requested_at']?.toString(),
+        lineKey: m['line_key']?.toString(),
       );
 }
 

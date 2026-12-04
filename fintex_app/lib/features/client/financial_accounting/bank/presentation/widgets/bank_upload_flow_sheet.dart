@@ -14,7 +14,7 @@ class _UploadCandidate {
   _UploadCandidate({required this.filename, required this.bytes, required this.type});
 }
 
-Future<void> showBankUploadFlowSheet({
+Future<String?> showBankUploadFlowSheet({
   required BuildContext context,
   required BankController controller,
   required BankAccountSlotModel account,
@@ -62,7 +62,7 @@ Future<void> showBankUploadFlowSheet({
     ),
   );
 
-  if (source == null || !context.mounted) return;
+  if (source == null || !context.mounted) return null;
 
   final List<_UploadCandidate> candidates = [];
 
@@ -72,7 +72,7 @@ Future<void> showBankUploadFlowSheet({
       final photo = await picker.pickImage(source: ImageSource.camera, imageQuality: 88);
       if (photo == null) break;
       pages.add(photo);
-      if (!context.mounted) return;
+      if (!context.mounted) return null;
       final action = await showDialog<String>(
         context: context,
         builder: (dCtx) => StatefulBuilder(
@@ -119,7 +119,7 @@ Future<void> showBankUploadFlowSheet({
       );
       if (action != 'more') break;
     }
-    if (pages.isEmpty || !context.mounted) return;
+    if (pages.isEmpty || !context.mounted) return null;
     // Ask format: 1 searchable OCR PDF vs separate images
     final format = await showDialog<String>(
       context: context,
@@ -145,7 +145,7 @@ Future<void> showBankUploadFlowSheet({
         ],
       ),
     );
-    if (format == null) return;
+    if (format == null) return null;
     for (int i = 0; i < pages.length; i++) {
       final bytes = await pages[i].readAsBytes();
       final fname = format == 'pdf' && i == 0
@@ -157,7 +157,7 @@ Future<void> showBankUploadFlowSheet({
     }
   } else if (source == 'gallery') {
     final picked = await picker.pickMultiImage(imageQuality: 88);
-    if (picked.isEmpty) return;
+    if (picked.isEmpty) return null;
     for (final p in picked) {
       final bytes = await p.readAsBytes();
       final detected = await controller.classifyFile(bytes, p.name);
@@ -170,7 +170,7 @@ Future<void> showBankUploadFlowSheet({
       allowMultiple: true,
       withData: true,
     );
-    if (picked == null || picked.files.isEmpty) return;
+    if (picked == null || picked.files.isEmpty) return null;
     for (final pf in picked.files) {
       var bytes = pf.bytes;
       if (bytes == null && pf.path != null && pf.path!.isNotEmpty) {
@@ -182,7 +182,7 @@ Future<void> showBankUploadFlowSheet({
     }
   }
 
-  if (candidates.isEmpty || !context.mounted) return;
+  if (candidates.isEmpty || !context.mounted) return null;
 
   // Step 2: "What did you upload?" — confirm or switch type per file
   final confirmed = await showModalBottomSheet<bool>(
@@ -265,9 +265,10 @@ Future<void> showBankUploadFlowSheet({
     ),
   );
 
-  if (confirmed != true || !context.mounted) return;
+  if (confirmed != true || !context.mounted) return null;
 
   int okCount = 0;
+  String? uploadedDocId;
   for (final cand in candidates) {
     final ok = await controller.uploadClassified(
       bytes: cand.bytes,
@@ -277,10 +278,13 @@ Future<void> showBankUploadFlowSheet({
       month: month,
       year: year,
     );
-    if (ok) okCount++;
+    if (ok) {
+      okCount++;
+      uploadedDocId = controller.lastUploadedDocumentId ?? uploadedDocId;
+    }
   }
 
-  if (!context.mounted) return;
+  if (!context.mounted) return uploadedDocId;
   if (okCount > 0) {
     AppSnackbar.success(
       context,
@@ -289,6 +293,7 @@ Future<void> showBankUploadFlowSheet({
   } else {
     AppSnackbar.error(context, isDe ? 'Upload fehlgeschlagen' : 'Upload failed');
   }
+  return uploadedDocId;
 }
 
 Widget _sourceTile(BuildContext ctx, IconData icon, String label, String value) {

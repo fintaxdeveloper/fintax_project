@@ -50,6 +50,21 @@ interface FibuReceiptRow {
   matched_entry_id?: string;
 }
 
+export interface PaperworkQuestionItem {
+  lineKey: string;
+  monthKey: string;
+  date: string;
+  amount: number;
+  text: string;
+  type: 'missing_receipt' | 'unreadable';
+  fintax_query: string;
+  requested_at: string;
+  status: 'requested' | 'answered';
+  client_answer: string | null;
+  client_document_id?: string | null;
+  answered_at: string | null;
+}
+
 interface FibuMonthBlock {
   month_key: string;
   label_en: string;
@@ -60,6 +75,9 @@ interface FibuMonthBlock {
   csv_path?: string | null;
   entries: FibuEntryRow[];
   receipts: FibuReceiptRow[];
+  paperwork_questions?: PaperworkQuestionItem[];
+  review_calculating?: boolean;
+  open_paperwork_count?: number;
 }
 
 interface FibuBankAccount {
@@ -245,6 +263,49 @@ export const AdminBookkeepingPanel: React.FC<{
       loadClients();
     } catch (err: any) {
       error(err?.message || 'Action failed');
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleSendPaperworkQuestions = async (monthKey: string) => {
+    if (!selectedRecord) return;
+    setBusyKey(`pw_${monthKey}`);
+    try {
+      const res = await fetch(
+        `${API_BASE}/admin/bookkeeping/${encodeURIComponent(selectedRecord.client_id)}/${encodeURIComponent(monthKey)}/send-paperwork-questions`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          },
+        }
+      );
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        error(data.error || 'Failed to send paperwork questions');
+        return;
+      }
+      if (data.calculating) {
+        info(isDe ? 'Review Gate berechnet noch – bitte kurz warten.' : 'Review Gate still calculating.');
+        return;
+      }
+      const reloadRes = await fetch(
+        `${API_BASE}/admin/bookkeeping/${encodeURIComponent(selectedRecord.client_id)}`,
+        { headers: token ? { Authorization: `Bearer ${token}` } : {} }
+      );
+      const reloadData = await reloadRes.json();
+      if (reloadRes.ok && reloadData.ok && reloadData.record) {
+        setSelectedRecord(reloadData.record);
+      }
+      success(
+        isDe
+          ? `Belegfragen gesendet: ${data.created} neu, ${data.already_existed} bereits vorhanden (${data.skipped_decisions} Entscheidungen übersprungen)`
+          : `Paperwork questions sent: ${data.created} created, ${data.already_existed} already existed (${data.skipped_decisions} decisions skipped)`
+      );
+    } catch (err: any) {
+      error(err?.message || 'Failed to send paperwork questions');
     } finally {
       setBusyKey(null);
     }
@@ -694,6 +755,33 @@ export const AdminBookkeepingPanel: React.FC<{
 
                     <button
                       type="button"
+                      disabled={Boolean(month.review_calculating) || busyKey === `pw_${month.month_key}` || (month.open_paperwork_count ?? 0) === 0}
+                      onClick={() => handleSendPaperworkQuestions(month.month_key)}
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: 6,
+                        padding: '0.52rem 1rem',
+                        borderRadius: 8,
+                        border: month.review_calculating || (month.open_paperwork_count ?? 0) === 0 ? '1px solid #cbd5e1' : 'none',
+                        background: month.review_calculating || (month.open_paperwork_count ?? 0) === 0 ? '#f1f5f9' : '#2563eb',
+                        color: month.review_calculating || (month.open_paperwork_count ?? 0) === 0 ? '#94a3b8' : '#ffffff',
+                        fontWeight: 800,
+                        fontSize: '0.8rem',
+                        cursor: month.review_calculating || (month.open_paperwork_count ?? 0) === 0 ? 'not-allowed' : 'pointer',
+                      }}
+                    >
+                      <span>
+                        {month.review_calculating
+                          ? (isDe ? 'Review Gate berechnet noch…' : 'Review Gate still calculating')
+                          : (isDe
+                              ? `Belegfragen an Mandant senden (${month.open_paperwork_count ?? 0})`
+                              : `Send paperwork questions to client (${month.open_paperwork_count ?? 0})`)}
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
                       disabled={openCount > 0 || busyKey === `csv_${month.month_key}`}
                       onClick={() => handleGenerateCsv(targetArea, month.month_key, accountId)}
                       style={{
@@ -720,6 +808,40 @@ export const AdminBookkeepingPanel: React.FC<{
                       </span>
                     )}
                   </div>
+
+                  {(month.paperwork_questions?.length ?? 0) > 0 && (
+                    <div style={{ marginTop: '0.75rem', padding: '0.65rem 0.8rem', borderRadius: 8, background: '#f8fafc', border: '1px solid #e2e8f0' }}>
+                      <div style={{ fontSize: '0.76rem', fontWeight: 800, color: '#334155', marginBottom: '0.4rem' }}>
+                        {isDe ? 'Gesendete Belegfragen (Review Gate)' : 'Sent paperwork questions (Review Gate)'}
+                      </div>
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '0.4rem' }}>
+                        {month.paperwork_questions!.map((pq) => (
+                          <div key={pq.lineKey} style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: '0.5rem', fontSize: '0.76rem', padding: '0.4rem 0.55rem', borderRadius: 6, background: '#ffffff', border: '1px solid #e2e8f0' }}>
+                            <div>
+                              <span style={{ fontWeight: 700, color: '#0f172a' }}>{pq.date} · {pq.amount.toFixed(2)} €</span>{' '}
+                              <span style={{ color: '#475569' }}>— {pq.text}</span>
+                              {pq.client_answer && (
+                                <div style={{ color: '#0369a1', fontWeight: 700, marginTop: 2 }}>
+                                  {isDe ? 'Antwort' : 'Answer'}: {pq.client_answer}
+                                  {pq.client_document_id ? ` (Doc: ${pq.client_document_id})` : ''}
+                                </div>
+                              )}
+                            </div>
+                            <span style={{
+                              padding: '0.18rem 0.5rem',
+                              borderRadius: 999,
+                              fontWeight: 700,
+                              fontSize: '0.7rem',
+                              background: pq.status === 'answered' ? '#dcfce7' : '#fef3c7',
+                              color: pq.status === 'answered' ? '#166534' : '#92400e',
+                            }}>
+                              {pq.status === 'answered' ? (isDe ? 'beantwortet' : 'answered') : (isDe ? 'angefragt' : 'requested')}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
                 </div>
               )}
             </div>
