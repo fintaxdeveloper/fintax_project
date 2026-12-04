@@ -37,74 +37,38 @@ function getCacheFilePath(): string {
   return path.join(dir, 'admin_contracts_queue.json');
 }
 
-function buildSeedQueue(now = new Date()): AdminContractQueueItem[] {
-  const hrsFromNow = (h: number) => new Date(now.getTime() + h * 3600000).toISOString();
-  return [
-    {
-      id: 'cq_750_1',
-      client_id: '750',
-      client_number: '750',
-      client_name: 'Muster Gastro GmbH',
-      title: 'Auto Leasing Rhein-Main – €429.00 monthly',
-      received_at: hrsFromNow(-24),
-      deadline_at: hrsFromNow(5 * 24),
-      diff_hours: 5 * 24,
-      urgency: 'grey',
-      status: 'in_progress',
-      assignee: 'Mustafa',
-      submitted_data: [
-        { label: 'Type', value: 'Leasing' },
-        { label: 'Start', value: '05.12.2026' },
-        { label: 'Amount', value: '€429.00 monthly' },
-      ],
-      documents: [{ filename: 'leasingvertrag.pdf', document_id: null }],
-      skr03_account: '',
-      recurring_from: '',
-      query_message: '',
-      client_app_status_text: 'Contract: "Being set up by FinTax".',
-      history: [
-        { timestamp: hrsFromNow(-24), action: 'Received via app', actor: 'Client App' },
-        { timestamp: hrsFromNow(-20), action: 'Started working (In progress)', actor: 'Mustafa' },
-      ],
-    },
-    {
-      id: 'cq_754_1',
-      client_id: '754',
-      client_number: '754',
-      client_name: 'Studio Luna Friseure',
-      title: 'Rent increase from 1 Jan – €1,150.00',
-      received_at: hrsFromNow(-4),
-      deadline_at: hrsFromNow(7 * 24),
-      diff_hours: 7 * 24,
-      urgency: 'grey',
-      status: 'new',
-      assignee: 'M. Niazi',
-      submitted_data: [
-        { label: 'Type', value: 'Rent' },
-        { label: 'Start', value: '01.01.2027' },
-        { label: 'Amount', value: '€1,150.00 monthly' },
-      ],
-      documents: [{ filename: 'mietnachtrag_2027.pdf', document_id: null }],
-      skr03_account: '',
-      recurring_from: '',
-      query_message: '',
-      client_app_status_text: 'Contract change submitted.',
-      history: [{ timestamp: hrsFromNow(-4), action: 'Received via app', actor: 'Client App' }],
-    },
-  ];
+const SEED_IDS_TO_PURGE = new Set(['cq_750_1', 'cq_754_1']);
+let seedCleanupDone = false;
+
+function cleanupSeedRecords(): void {
+  if (seedCleanupDone) return;
+  seedCleanupDone = true;
+  const p = getCacheFilePath();
+  if (!fs.existsSync(p)) return;
+  try {
+    const parsed = JSON.parse(fs.readFileSync(p, 'utf-8'));
+    if (!Array.isArray(parsed)) return;
+    const kept = parsed.filter((item: any) => !item || !SEED_IDS_TO_PURGE.has(String(item.id || '')));
+    const removed = parsed.length - kept.length;
+    if (removed > 0) {
+      const backupPath = p.replace(/\.json$/i, `.seed-backup-${Date.now()}.json`);
+      fs.copyFileSync(p, backupPath);
+      fs.writeFileSync(p, JSON.stringify(kept, null, 2), 'utf-8');
+      console.log(`[Seed Cleanup] admin_contracts_queue.json: removed ${removed} seed records, kept ${kept.length}`);
+    }
+  } catch {}
 }
 
 function loadLocalQueue(): AdminContractQueueItem[] {
+  cleanupSeedRecords();
   const p = getCacheFilePath();
   if (fs.existsSync(p)) {
     try {
       const parsed = JSON.parse(fs.readFileSync(p, 'utf-8'));
-      if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+      if (Array.isArray(parsed)) return parsed;
     } catch {}
   }
-  const seeded = buildSeedQueue(new Date());
-  fs.writeFileSync(p, JSON.stringify(seeded, null, 2), 'utf-8');
-  return seeded;
+  return [];
 }
 
 function saveLocalQueue(list: AdminContractQueueItem[]): void {
@@ -173,6 +137,7 @@ export const adminContractsQueueService = {
 
   async loadAllItems(): Promise<AdminContractQueueItem[]> {
     let list = loadLocalQueue();
+    // Step a: Read admin_contract_items from Postgres
     try {
       await this.initTables();
       const res: any = await Promise.race([
@@ -180,10 +145,16 @@ export const adminContractsQueueService = {
         new Promise((_, reject) => setTimeout(() => reject(new Error('DB read timeout')), 2000)),
       ]);
       if (res?.rows?.length > 0) {
-        list = res.rows.map((r: any) => r.payload as AdminContractQueueItem).filter((x: any) => x?.id);
+        list = res.rows
+          .map((r: any) => r.payload as AdminContractQueueItem)
+          .filter((x: any) => x?.id && !SEED_IDS_TO_PURGE.has(String(x.id)));
       }
+    } catch (err: any) {
+      console.warn('[AdminContractsQueue] items read failed:', err?.message || err);
+    }
 
-      // Sync any new client_contracts from client app where bookkeeping_status = 'being_set_up'
+    // Step b: Sync any new client_contracts from client app where bookkeeping_status = 'being_set_up'
+    try {
       const ccRes: any = await Promise.race([
         pool.query(`
           SELECT c.*, u.name AS user_name, u.client_number
@@ -233,7 +204,9 @@ export const adminContractsQueueService = {
         }
         if (changed) saveLocalQueue(list);
       }
-    } catch {}
+    } catch (err: any) {
+      console.warn('[AdminContractsQueue] client_contracts sync failed:', err?.message || err);
+    }
     return list;
   },
 

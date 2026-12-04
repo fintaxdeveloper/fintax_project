@@ -71,6 +71,8 @@ class BankEntryModel {
   final String status; // 'matched' | 'missing' | 'problem' | 'requested' | 'no_receipt_needed'
   final String? problemReason;
   final String? clientAnswer;
+  final String? fintaxQuery;
+  final String? requestedAt;
 
   const BankEntryModel({
     required this.id,
@@ -81,6 +83,8 @@ class BankEntryModel {
     required this.status,
     this.problemReason,
     this.clientAnswer,
+    this.fintaxQuery,
+    this.requestedAt,
   });
 
   factory BankEntryModel.fromMap(Map<String, dynamic> m) => BankEntryModel(
@@ -92,6 +96,8 @@ class BankEntryModel {
         status: (m['status'] ?? 'matched').toString(),
         problemReason: m['problem_reason']?.toString(),
         clientAnswer: m['client_answer']?.toString(),
+        fintaxQuery: m['fintax_query']?.toString(),
+        requestedAt: m['requested_at']?.toString(),
       );
 }
 

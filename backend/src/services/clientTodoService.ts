@@ -282,202 +282,50 @@ export function makeCellKey(sectionKey: string, periodKey: string, taskKey: stri
   return `${sectionKey}__${periodKey}__${taskKey}`;
 }
 
-function buildSeedTodoRecords(now: Date): Record<string, StoredClientTodoRecord> {
-  const curY = now.getFullYear();
-  const curM = now.getMonth() + 1;
+const SEED_IDS_TO_PURGE = new Set(['750', '751', '752', '753', '754', '755', '756']);
+let todoSeedCleanupDone = false;
 
-  const offsetMonth = (delta: number): { y: number; m: number; key: string } => {
-    const total = curY * 12 + (curM - 1) + delta;
-    const y = Math.floor(total / 12);
-    const m = (total % 12) + 1;
-    return { y, m, key: `${y}-${pad2(m)}` };
-  };
-
-  const mMinus3 = offsetMonth(-3); // e.g. Sep 2026 when Dec 2026
-  const mMinus2 = offsetMonth(-2); // e.g. Oct 2026 when Dec 2026
-  const mMinus1 = offsetMonth(-1); // e.g. Nov 2026 when Dec 2026
-  const mCur = offsetMonth(0);     // e.g. Dec 2026
-
-  const markMonthPayrollDone = (
-    cells: Record<string, TodoCellStatus>,
-    periodKey: string,
-    exceptTaskKeys: string[] = []
-  ) => {
-    for (const col of PAYROLL_MONTHLY_COLS) {
-      cells[makeCellKey('payroll_monthly', periodKey, col.key)] = exceptTaskKeys.includes(col.key)
-        ? 'open'
-        : 'done';
+function cleanupSeedRecords(): void {
+  if (todoSeedCleanupDone) return;
+  todoSeedCleanupDone = true;
+  const filePath = getTodoCacheFilePath();
+  if (!fs.existsSync(filePath)) return;
+  try {
+    const parsed = JSON.parse(fs.readFileSync(filePath, 'utf-8'));
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return;
+    const keys = Object.keys(parsed);
+    const seedKeys = keys.filter((k) => SEED_IDS_TO_PURGE.has(k));
+    if (seedKeys.length > 0) {
+      const backupPath = filePath.replace(/\.json$/i, `.seed-backup-${Date.now()}.json`);
+      fs.copyFileSync(filePath, backupPath);
+      const kept: Record<string, StoredClientTodoRecord> = {};
+      for (const k of keys) {
+        if (!SEED_IDS_TO_PURGE.has(k)) {
+          kept[k] = parsed[k];
+        }
+      }
+      fs.writeFileSync(filePath, JSON.stringify(kept, null, 2), 'utf-8');
+      console.log(
+        `[Seed Cleanup] client_todos_store.json: removed ${seedKeys.length} seed records, kept ${Object.keys(kept).length}`
+      );
     }
-  };
-
-  const markBookkeepingDone = (cells: Record<string, TodoCellStatus>, periodKey: string) => {
-    for (const col of BOOKKEEPING_COLS) {
-      cells[makeCellKey('bookkeeping', periodKey, col.key)] = 'done';
-    }
-  };
-
-  const prevQuarter = (y: number, m: number): string => {
-    const q = Math.ceil(m / 3);
-    if (q > 1) return `Q${q - 1}/${y}`;
-    return `Q4/${y - 1}`;
-  };
-  const qPrev = prevQuarter(curY, curM);
-
-  const isoNow = now.toISOString();
-  const store: Record<string, StoredClientTodoRecord> = {};
-
-  // 751 - Taxi Rhein-Main UG: 2 overdue ("Create payroll" open in Sep & Oct, Nov done, Dec open)
-  const cells751: Record<string, TodoCellStatus> = {};
-  markMonthPayrollDone(cells751, mMinus3.key, ['create_payroll']);
-  markMonthPayrollDone(cells751, mMinus2.key, ['create_payroll']);
-  markMonthPayrollDone(cells751, mMinus1.key, []);
-  cells751[makeCellKey('payroll_tax', qPrev, 'payroll_tax_return')] = 'done';
-  markBookkeepingDone(cells751, mMinus3.key);
-  markBookkeepingDone(cells751, mMinus2.key);
-  markBookkeepingDone(cells751, mMinus1.key);
-  store['751'] = {
-    client_id: '751',
-    config: {
-      payroll_active: true,
-      payroll_tax_rhythm: 'quarterly',
-      bookkeeping_rhythm: 'monthly',
-      legal_form_type: 'corporation',
-      start_month: mMinus3.key,
-    },
-    cells: cells751,
-    updated_at: isoNow,
-  };
-
-  // 750 - Muster Gastro GmbH: 1 overdue ("Send DEÜV" open in Oct, Sep & Nov done, Dec open)
-  const cells750: Record<string, TodoCellStatus> = {};
-  markMonthPayrollDone(cells750, mMinus3.key, []);
-  markMonthPayrollDone(cells750, mMinus2.key, ['send_deuev']);
-  markMonthPayrollDone(cells750, mMinus1.key, []);
-  cells750[makeCellKey('payroll_tax', mMinus3.key, 'payroll_tax_return')] = 'done';
-  cells750[makeCellKey('payroll_tax', mMinus2.key, 'payroll_tax_return')] = 'done';
-  cells750[makeCellKey('payroll_tax', mMinus1.key, 'payroll_tax_return')] = 'done';
-  markBookkeepingDone(cells750, mMinus3.key);
-  markBookkeepingDone(cells750, mMinus2.key);
-  markBookkeepingDone(cells750, mMinus1.key);
-  store['750'] = {
-    client_id: '750',
-    config: {
-      payroll_active: true,
-      payroll_tax_rhythm: 'monthly',
-      bookkeeping_rhythm: 'monthly',
-      legal_form_type: 'corporation',
-      start_month: mMinus3.key,
-    },
-    cells: cells750,
-    updated_at: isoNow,
-  };
-
-  // 752 - Bau & Fassade Weber GmbH: 0 overdue (current month Dec open -> 13 open cells!)
-  const cells752: Record<string, TodoCellStatus> = {};
-  markMonthPayrollDone(cells752, mMinus2.key, []);
-  markMonthPayrollDone(cells752, mMinus1.key, []);
-  cells752[makeCellKey('payroll_tax', mMinus2.key, 'payroll_tax_return')] = 'done';
-  cells752[makeCellKey('payroll_tax', mMinus1.key, 'payroll_tax_return')] = 'done';
-  markBookkeepingDone(cells752, mMinus2.key);
-  markBookkeepingDone(cells752, mMinus1.key);
-  store['752'] = {
-    client_id: '752',
-    config: {
-      payroll_active: true,
-      payroll_tax_rhythm: 'monthly',
-      bookkeeping_rhythm: 'monthly',
-      legal_form_type: 'corporation',
-      start_month: mMinus2.key,
-    },
-    cells: cells752,
-    updated_at: isoNow,
-  };
-
-  // 753 - Café Mainblick (Sole proprietorship): 0 overdue, 12 open in current period
-  const cells753: Record<string, TodoCellStatus> = {};
-  markMonthPayrollDone(cells753, mMinus1.key, []);
-  cells753[makeCellKey('payroll_tax', mMinus1.key, 'payroll_tax_return')] = 'done';
-  markBookkeepingDone(cells753, mMinus1.key);
-  store['753'] = {
-    client_id: '753',
-    config: {
-      payroll_active: true,
-      payroll_tax_rhythm: 'monthly',
-      bookkeeping_rhythm: 'monthly',
-      legal_form_type: 'sole_proprietorship',
-      start_month: mMinus1.key,
-    },
-    cells: cells753,
-    updated_at: isoNow,
-  };
-
-  // 754 - Studio Luna Friseure: Payroll inactive, quarterly bookkeeping, Sole proprietorship -> 5 open (Q4 bookkeeping 2 + annual 3)
-  const cells754: Record<string, TodoCellStatus> = {};
-  cells754[makeCellKey('bookkeeping', qPrev, 'post_bookkeeping')] = 'done';
-  cells754[makeCellKey('bookkeeping', qPrev, 'send_vat_return')] = 'done';
-  store['754'] = {
-    client_id: '754',
-    config: {
-      payroll_active: false,
-      payroll_tax_rhythm: 'quarterly',
-      bookkeeping_rhythm: 'quarterly',
-      legal_form_type: 'sole_proprietorship',
-      start_month: mMinus3.key,
-    },
-    cells: cells754,
-    updated_at: isoNow,
-  };
-
-  // 755 - Logistik Kaya UG: Payroll inactive, monthly bookkeeping, Corporation, started current month -> 6 open (Dec bookkeeping 2 + annual 4)
-  store['755'] = {
-    client_id: '755',
-    config: {
-      payroll_active: false,
-      payroll_tax_rhythm: 'quarterly',
-      bookkeeping_rhythm: 'monthly',
-      legal_form_type: 'corporation',
-      start_month: mCur.key,
-    },
-    cells: {},
-    updated_at: isoNow,
-  };
-
-  // 756 - Elektro Brandt: 0 overdue (current month payroll + bookkeeping open)
-  const cells756: Record<string, TodoCellStatus> = {};
-  markMonthPayrollDone(cells756, mMinus1.key, []);
-  cells756[makeCellKey('payroll_tax', qPrev, 'payroll_tax_return')] = 'done';
-  markBookkeepingDone(cells756, mMinus1.key);
-  store['756'] = {
-    client_id: '756',
-    config: {
-      payroll_active: true,
-      payroll_tax_rhythm: 'quarterly',
-      bookkeeping_rhythm: 'monthly',
-      legal_form_type: 'sole_proprietorship',
-      start_month: mMinus1.key,
-    },
-    cells: cells756,
-    updated_at: isoNow,
-  };
-
-  return store;
+  } catch {}
 }
 
 function loadLocalTodoStore(): Record<string, StoredClientTodoRecord> {
+  cleanupSeedRecords();
   const filePath = getTodoCacheFilePath();
   if (fs.existsSync(filePath)) {
     try {
       const parsed = JSON.parse(fs.readFileSync(filePath, 'utf-8'));
-      if (parsed && typeof parsed === 'object' && Object.keys(parsed).length > 0) {
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
         return parsed;
       }
     } catch {
-      // regenerate below
+      // ignore invalid cache
     }
   }
-  const seeded = buildSeedTodoRecords(new Date());
-  fs.writeFileSync(filePath, JSON.stringify(seeded, null, 2), 'utf-8');
-  return seeded;
+  return {};
 }
 
 function saveLocalTodoStore(store: Record<string, StoredClientTodoRecord>): void {
@@ -708,7 +556,7 @@ export const clientTodoService = {
       ]);
       if (res?.rows?.length > 0) {
         for (const row of res.rows) {
-          if (row.config && typeof row.config === 'object') {
+          if (row.config && typeof row.config === 'object' && !SEED_IDS_TO_PURGE.has(String(row.client_id))) {
             store[row.client_id] = {
               client_id: String(row.client_id),
               config: row.config as ClientTodoConfig,
@@ -718,8 +566,8 @@ export const clientTodoService = {
           }
         }
       }
-    } catch {
-      // fallback to local store
+    } catch (err: any) {
+      console.warn('[ClientTodo] DB read failed:', err?.message || err);
     }
     return store;
   },
@@ -771,12 +619,10 @@ export const clientTodoService = {
     store: Record<string, StoredClientTodoRecord>,
     client: { client_id: string; client_number: string; legal_form?: string }
   ): { open_count: number; overdue_count: number; within_14_days_count: number } {
-    const rec = this.getOrCreateForClientSync(
-      store,
-      client.client_id,
-      client.client_number,
-      client.legal_form
-    );
+    const rec = store[client.client_id] || store[client.client_number];
+    if (!rec) {
+      return { open_count: 0, overdue_count: 0, within_14_days_count: 0 };
+    }
     const built = buildGeneratedSections(rec, new Date());
     return {
       open_count: built.openCount,
@@ -799,7 +645,8 @@ export const clientTodoService = {
     const byDeadlineAll: DeadlineItemFlat[] = [];
 
     for (const c of activeClients) {
-      const rec = this.getOrCreateForClientSync(store, c.client_id, c.client_number, c.legal_form);
+      const rec = store[c.client_id] || store[c.client_number];
+      if (!rec) continue;
       const built = buildGeneratedSections(rec, now);
 
       const clientItems: DeadlineItemFlat[] = built.flatOpenItems

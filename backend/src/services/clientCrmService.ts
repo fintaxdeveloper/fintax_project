@@ -150,282 +150,50 @@ function isFollowUpDueOrOverdue(dueDateIso: string, now = new Date()): boolean {
   return dueUtc <= todayUtc + 7 * 24 * 60 * 60 * 1000;
 }
 
-function buildSeedCrmRecords(now = new Date()): Record<string, StoredClientCrmRecord> {
-  const isoNow = now.toISOString();
-  const dayOffsetIso = (days: number, hh = 12, mm = 28) => {
-    const d = new Date(now.getTime() + days * 24 * 60 * 60 * 1000);
-    d.setHours(hh, mm, 0, 0);
-    return d.toISOString();
-  };
-  const dateOnlyOffset = (days: number) => dayOffsetIso(days).slice(0, 10);
+const SEED_IDS_TO_PURGE = new Set(['750', '751', '753']);
+let crmSeedCleanupDone = false;
 
-  const store: Record<string, StoredClientCrmRecord> = {};
-
-  // 750 - Muster Gastro GmbH (Matches prototype screenshots!)
-  store['750'] = {
-    client_id: '750',
-    contacts: [
-      {
-        id: 'c_750_1',
-        name: 'Ahmet Yıldız',
-        role: 'Managing director',
-        phone: '+49 151 1111111',
-        email: 'a.yildiz@muster-gastro.de',
-        whatsapp_consent: true,
-      },
-      {
-        id: 'c_750_2',
-        name: 'Sabine Roth',
-        role: 'Accounting',
-        phone: '+49 6181 22334',
-        email: 'accounting@muster-gastro.de',
-        whatsapp_consent: false,
-      },
-    ],
-    follow_ups: [
-      {
-        id: 'fu_750_1',
-        text: 'Chase leasing contract',
-        due_date: dateOnlyOffset(2),
-        due_display: formatDisplayDate(dateOnlyOffset(2)),
-        assignee: 'Mustafa',
-        done: false,
-      },
-    ],
-    appointments: [
-      {
-        id: 'ap_750_1',
-        title: 'Discuss tax assessment',
-        date_iso: dayOffsetIso(5, 16, 0).slice(0, 16),
-        display_time: formatApptDisplay(dayOffsetIso(5, 16, 0)),
-        channel: 'Phone',
-        assignee: 'M. Niazi',
-      },
-      {
-        id: 'ap_750_2',
-        title: 'Payroll: questions on new employees',
-        date_iso: dayOffsetIso(7, 11, 0).slice(0, 16),
-        display_time: formatApptDisplay(dayOffsetIso(7, 11, 0)),
-        channel: 'Video',
-        assignee: 'Mustafa',
-      },
-      {
-        id: 'ap_750_3',
-        title: 'Annual review sample restaurant',
-        date_iso: dayOffsetIso(-2, 10, 0).slice(0, 16),
-        display_time: formatApptDisplay(dayOffsetIso(-2, 10, 0)),
-        channel: 'At the office',
-        assignee: 'M. Niazi',
-      },
-      {
-        id: 'ap_750_4',
-        title: 'Payroll briefing for new staff',
-        date_iso: dayOffsetIso(-9, 10, 0).slice(0, 16),
-        display_time: formatApptDisplay(dayOffsetIso(-9, 10, 0)),
-        channel: 'At the office',
-        assignee: 'Mustafa',
-      },
-    ],
-    timeline: [
-      {
-        id: 'tl_750_1',
-        channel: 'note',
-        timestamp_iso: dayOffsetIso(0, 15, 31),
-        timestamp_display: formatShortDateTime(new Date(dayOffsetIso(0, 15, 31))),
-        actor: 'M. Niazi',
-        title: 'Follow-up done: Call back Mr Yıldız: status Aylin Demir',
-      },
-      {
-        id: 'tl_750_2',
-        channel: 'app_item',
-        timestamp_iso: dayOffsetIso(0, 9, 28),
-        timestamp_display: formatShortDateTime(new Date(dayOffsetIso(0, 9, 28))),
-        direction: 'automatic',
-        actor: 'automatic',
-        title: 'Leon Wagner – starts Monday 08:00',
-        tag: 'Immediate notification',
-        read_only: true,
-        open_target: 'payroll',
-      },
-      {
-        id: 'tl_750_3',
-        channel: 'app_item',
-        timestamp_iso: dayOffsetIso(0, 7, 28),
-        timestamp_display: formatShortDateTime(new Date(dayOffsetIso(0, 7, 28))),
-        direction: 'automatic',
-        actor: 'automatic',
-        title: 'Emre Yılmaz – sick 24–26 Nov',
-        tag: 'Sick note',
-        read_only: true,
-        open_target: 'payroll',
-      },
-      {
-        id: 'tl_750_4',
-        channel: 'app_item',
-        timestamp_iso: dayOffsetIso(0, 6, 28),
-        timestamp_display: formatShortDateTime(new Date(dayOffsetIso(0, 6, 28))),
-        direction: 'automatic',
-        actor: 'automatic',
-        title: 'Bank receipts November – 31 files',
-        tag: 'Receipts',
-        read_only: true,
-        open_target: 'bookkeeping',
-      },
-      {
-        id: 'tl_750_5',
-        channel: 'call',
-        timestamp_iso: dayOffsetIso(-1, 10, 28),
-        timestamp_display: formatShortDateTime(new Date(dayOffsetIso(-1, 10, 28))),
-        direction: 'incoming',
-        contact_name: 'Ahmet Yıldız',
-        actor: 'M. Niazi',
-        duration_label: '6 min.',
-        title: "Asked about Aylin's registration. Promised by Friday.",
-      },
-      {
-        id: 'tl_750_6',
-        channel: 'app_item',
-        timestamp_iso: dayOffsetIso(-1, 10, 28),
-        timestamp_display: formatShortDateTime(new Date(dayOffsetIso(-1, 10, 28))),
-        direction: 'automatic',
-        actor: 'automatic',
-        title: 'Car leasing Rhine-Main – €429.00 monthly',
-        tag: 'Contract',
-        read_only: true,
-        open_target: 'contracts',
-      },
-      {
-        id: 'tl_750_7',
-        channel: 'email',
-        timestamp_iso: dayOffsetIso(-2, 10, 28),
-        timestamp_display: formatShortDateTime(new Date(dayOffsetIso(-2, 10, 28))),
-        direction: 'incoming',
-        contact_name: 'Sabine Roth',
-        actor: 'Mustafa',
-        title: 'Cash book November',
-        body: 'Attached the missing receipts for K-0011 to K-0014.',
-        attachment_name: 'belege_k11-14.pdf',
-      },
-      {
-        id: 'tl_750_8',
-        channel: 'whatsapp',
-        timestamp_iso: dayOffsetIso(-3, 12, 28),
-        timestamp_display: formatShortDateTime(new Date(dayOffsetIso(-3, 12, 28))),
-        direction: 'outgoing',
-        contact_name: 'Ahmet Yıldız',
-        actor: 'Mustafa',
-        title: 'Hello Mr Yıldız, please send us the leasing contract. Thanks!',
-      },
-      {
-        id: 'tl_750_9',
-        channel: 'note',
-        timestamp_iso: dayOffsetIso(-5, 12, 28),
-        timestamp_display: formatShortDateTime(new Date(dayOffsetIso(-5, 12, 28))),
-        actor: 'M. Niazi',
-        title: 'Client plans second location in Offenbach from 2027 – more payroll/bookkeeping work.',
-      },
-    ],
-    updated_at: isoNow,
-  };
-
-  // 751 - Taxi Rhein-Main UG
-  store['751'] = {
-    client_id: '751',
-    contacts: [
-      {
-        id: 'c_751_1',
-        name: 'Kemal Demir',
-        role: 'Managing director',
-        phone: '+49 172 2223344',
-        email: 'kontakt@taxi-rheinmain.de',
-        whatsapp_consent: true,
-      },
-    ],
-    follow_ups: [
-      {
-        id: 'fu_751_1',
-        text: 'Clarify missing September payroll list',
-        due_date: dateOnlyOffset(-1),
-        due_display: formatDisplayDate(dateOnlyOffset(-1)),
-        assignee: 'M. Niazi',
-        done: false,
-      },
-    ],
-    appointments: [],
-    timeline: [
-      {
-        id: 'tl_751_1',
-        channel: 'call',
-        timestamp_iso: dayOffsetIso(-1, 6, 28),
-        timestamp_display: formatShortDateTime(new Date(dayOffsetIso(-1, 6, 28))),
-        direction: 'outgoing',
-        contact_name: 'Kemal Demir',
-        actor: 'M. Niazi',
-        duration_label: '4 min.',
-        title: 'Discussed driver hours and missing September payroll confirmation.',
-      },
-    ],
-    updated_at: isoNow,
-  };
-
-  // 753 - Café Mainblick
-  store['753'] = {
-    client_id: '753',
-    contacts: [
-      {
-        id: 'c_753_1',
-        name: 'Lukas Weber',
-        role: 'Owner',
-        phone: '+49 152 9988776',
-        email: 'hallo@cafe-mainblick.de',
-        whatsapp_consent: true,
-      },
-    ],
-    follow_ups: [
-      {
-        id: 'fu_753_1',
-        text: 'Request missing BG membership letter',
-        due_date: dateOnlyOffset(3),
-        due_display: formatDisplayDate(dateOnlyOffset(3)),
-        assignee: 'Mustafa',
-        done: false,
-      },
-    ],
-    appointments: [],
-    timeline: [
-      {
-        id: 'tl_753_1',
-        channel: 'email',
-        timestamp_iso: dayOffsetIso(-2, 0, 28),
-        timestamp_display: formatShortDateTime(new Date(dayOffsetIso(-2, 0, 28))),
-        direction: 'incoming',
-        contact_name: 'Lukas Weber',
-        actor: 'M. Niazi',
-        title: 'Question regarding cash register export',
-        body: 'Sent instructions for monthly Z-reports.',
-      },
-    ],
-    updated_at: isoNow,
-  };
-
-  return store;
+function cleanupSeedRecords(): void {
+  if (crmSeedCleanupDone) return;
+  crmSeedCleanupDone = true;
+  const filePath = getCrmCacheFilePath();
+  if (!fs.existsSync(filePath)) return;
+  try {
+    const parsed = JSON.parse(fs.readFileSync(filePath, 'utf-8'));
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return;
+    const keys = Object.keys(parsed);
+    const seedKeys = keys.filter((k) => SEED_IDS_TO_PURGE.has(k));
+    if (seedKeys.length > 0) {
+      const backupPath = filePath.replace(/\.json$/i, `.seed-backup-${Date.now()}.json`);
+      fs.copyFileSync(filePath, backupPath);
+      const kept: Record<string, StoredClientCrmRecord> = {};
+      for (const k of keys) {
+        if (!SEED_IDS_TO_PURGE.has(k)) {
+          kept[k] = parsed[k];
+        }
+      }
+      fs.writeFileSync(filePath, JSON.stringify(kept, null, 2), 'utf-8');
+      console.log(
+        `[Seed Cleanup] client_crm_store.json: removed ${seedKeys.length} seed records, kept ${Object.keys(kept).length}`
+      );
+    }
+  } catch {}
 }
 
 function loadLocalCrmStore(): Record<string, StoredClientCrmRecord> {
+  cleanupSeedRecords();
   const filePath = getCrmCacheFilePath();
   if (fs.existsSync(filePath)) {
     try {
       const parsed = JSON.parse(fs.readFileSync(filePath, 'utf-8'));
-      if (parsed && typeof parsed === 'object' && Object.keys(parsed).length > 0) {
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
         return parsed;
       }
     } catch {
-      // regenerate below
+      // ignore invalid cache
     }
   }
-  const seeded = buildSeedCrmRecords(new Date());
-  fs.writeFileSync(filePath, JSON.stringify(seeded, null, 2), 'utf-8');
-  return seeded;
+  return {};
 }
 
 function saveLocalCrmStore(store: Record<string, StoredClientCrmRecord>): void {
@@ -480,13 +248,13 @@ export const clientCrmService = {
       ]);
       if (res?.rows?.length > 0) {
         for (const row of res.rows) {
-          if (row.payload && typeof row.payload === 'object') {
+          if (row.payload && typeof row.payload === 'object' && !SEED_IDS_TO_PURGE.has(String(row.client_id))) {
             store[row.client_id] = row.payload as StoredClientCrmRecord;
           }
         }
       }
-    } catch {
-      // fallback to local store
+    } catch (err: any) {
+      console.warn('[ClientCrm] DB read failed:', err?.message || err);
     }
     return store;
   },

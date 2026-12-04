@@ -52,178 +52,42 @@ function personColor(person: CalendarPersonId): string {
   return '#2563eb';
 }
 
-/**
- * Builds realistic seed appointments around the current week (Mon..Sun) so the Week/Month/List views
- * immediately look populated and match the prototype screenshots.
- */
-function buildSeedCalendarEvents(now = new Date()): CalendarEventRecord[] {
-  const day = now.getDay(); // 0=Sun, 1=Mon
-  const diffToMon = day === 0 ? -6 : 1 - day;
-  const monday = new Date(now.getFullYear(), now.getMonth(), now.getDate() + diffToMon);
+const SEED_IDS_TO_PURGE = new Set(['cal_1', 'cal_2', 'cal_3', 'cal_4', 'cal_5', 'cal_6', 'cal_req_1']);
+let calendarSeedCleanupDone = false;
 
-  const utcAtBerlin = (dayOffset: number, hourBerlin: number, minute = 0): string => {
-    // CET = UTC+1 in winter; construct local-like UTC shifted by -1h
-    const d = new Date(
-      Date.UTC(
-        monday.getFullYear(),
-        monday.getMonth(),
-        monday.getDate() + dayOffset,
-        hourBerlin - 1,
-        minute,
-        0
-      )
-    );
-    return d.toISOString();
-  };
-
-  const isoNow = now.toISOString();
-
-  return [
-    {
-      id: 'cal_1',
-      title: 'Team meeting',
-      start_utc: utcAtBerlin(0, 9, 0),
-      end_utc: utcAtBerlin(0, 10, 0),
-      type: 'Internal',
-      people: ['M. Niazi', 'Mustafa'],
-      location_or_link: 'Büro Hanau · Konferenzraum',
-      client_id: null,
-      client_number: null,
-      client_name: null,
-      note: 'Weekly mandate & deadline alignment.',
-      is_private: false,
-      status: 'confirmed',
-      created_by: 'M. Niazi',
-      created_at: isoNow,
-      updated_at: isoNow,
-    },
-    {
-      id: 'cal_2',
-      title: '750 · Annual review sample restaurant',
-      start_utc: utcAtBerlin(1, 10, 0),
-      end_utc: utcAtBerlin(1, 11, 0),
-      type: 'At the office',
-      people: ['M. Niazi'],
-      location_or_link: 'Büro Hanau',
-      client_id: '750',
-      client_number: '750',
-      client_name: 'Muster Gastro GmbH',
-      note: 'Second location Offenbach, payroll from 2027.',
-      is_private: false,
-      status: 'confirmed',
-      created_by: 'M. Niazi',
-      created_at: isoNow,
-      updated_at: isoNow,
-    },
-    {
-      id: 'cal_3',
-      title: '751 · Taxi Rhein-Main Check-in',
-      start_utc: utcAtBerlin(1, 10, 0),
-      end_utc: utcAtBerlin(1, 10, 45),
-      type: 'Phone',
-      people: ['Team Dubai'],
-      location_or_link: '+49 172 2223344',
-      client_id: '751',
-      client_number: '751',
-      client_name: 'Taxi Rhein-Main UG',
-      note: 'Clarify September driver payroll.',
-      is_private: false,
-      status: 'confirmed',
-      created_by: 'Team Dubai',
-      created_at: isoNow,
-      updated_at: isoNow,
-    },
-    {
-      id: 'cal_4',
-      title: "Doctor's appointment",
-      start_utc: utcAtBerlin(2, 11, 0),
-      end_utc: utcAtBerlin(2, 12, 0),
-      type: 'Private',
-      people: ['M. Niazi'],
-      location_or_link: 'Hanau',
-      client_id: null,
-      client_number: null,
-      client_name: null,
-      note: 'Private medical appointment',
-      is_private: true,
-      status: 'confirmed',
-      created_by: 'M. Niazi',
-      created_at: isoNow,
-      updated_at: isoNow,
-    },
-    {
-      id: 'cal_5',
-      title: 'GmbH formation – first meeting (UAE)',
-      start_utc: utcAtBerlin(3, 14, 0),
-      end_utc: utcAtBerlin(3, 15, 0),
-      type: 'Video',
-      people: ['M. Niazi', 'Team Dubai'],
-      location_or_link: 'Google Meet',
-      client_id: null,
-      client_number: null,
-      client_name: 'Prospect',
-      is_prospect: true,
-      note: 'Prospect from Dubai, GmbH formation in Frankfurt',
-      is_private: false,
-      status: 'confirmed',
-      created_by: 'M. Niazi',
-      created_at: isoNow,
-      updated_at: isoNow,
-    },
-    {
-      id: 'cal_6',
-      title: '752 · Receipt handover Bau & Fassade',
-      start_utc: utcAtBerlin(4, 9, 30),
-      end_utc: utcAtBerlin(4, 10, 30),
-      type: 'At the office',
-      people: ['Mustafa'],
-      location_or_link: 'Büro Hanau',
-      client_id: '752',
-      client_number: '752',
-      client_name: 'Bau & Fassade Weber GmbH',
-      note: '',
-      is_private: false,
-      status: 'confirmed',
-      created_by: 'Mustafa',
-      created_at: isoNow,
-      updated_at: isoNow,
-    },
-    {
-      id: 'cal_req_1',
-      title: 'Discuss tax assessment',
-      start_utc: utcAtBerlin(4, 15, 0),
-      end_utc: utcAtBerlin(4, 15, 45),
-      type: 'Phone',
-      people: ['M. Niazi'],
-      location_or_link: '+49 151 1111111',
-      client_id: '750',
-      client_number: '750',
-      client_name: 'Muster Gastro GmbH',
-      note: 'Requested via Client App: questions on Q4 tax prepayments.',
-      is_private: false,
-      status: 'requested',
-      created_by: 'M. Niazi',
-      created_at: isoNow,
-      updated_at: isoNow,
-    },
-  ];
+function cleanupSeedRecords(): void {
+  if (calendarSeedCleanupDone) return;
+  calendarSeedCleanupDone = true;
+  const filePath = getCalendarCacheFilePath();
+  if (!fs.existsSync(filePath)) return;
+  try {
+    const parsed = JSON.parse(fs.readFileSync(filePath, 'utf-8'));
+    if (!Array.isArray(parsed)) return;
+    const kept = parsed.filter((ev: any) => !ev || !SEED_IDS_TO_PURGE.has(String(ev.id || '')));
+    const removed = parsed.length - kept.length;
+    if (removed > 0) {
+      const backupPath = filePath.replace(/\.json$/i, `.seed-backup-${Date.now()}.json`);
+      fs.copyFileSync(filePath, backupPath);
+      fs.writeFileSync(filePath, JSON.stringify(kept, null, 2), 'utf-8');
+      console.log(`[Seed Cleanup] calendar_events_store.json: removed ${removed} seed records, kept ${kept.length}`);
+    }
+  } catch {}
 }
 
 function loadLocalCalendarStore(): CalendarEventRecord[] {
+  cleanupSeedRecords();
   const filePath = getCalendarCacheFilePath();
   if (fs.existsSync(filePath)) {
     try {
       const parsed = JSON.parse(fs.readFileSync(filePath, 'utf-8'));
-      if (Array.isArray(parsed) && parsed.length > 0) {
+      if (Array.isArray(parsed)) {
         return parsed;
       }
     } catch {
-      // regenerate below
+      // ignore invalid cache
     }
   }
-  const seeded = buildSeedCalendarEvents(new Date());
-  fs.writeFileSync(filePath, JSON.stringify(seeded, null, 2), 'utf-8');
-  return seeded;
+  return [];
 }
 
 function saveLocalCalendarStore(list: CalendarEventRecord[]): void {
@@ -279,10 +143,10 @@ export const clientCalendarService = {
       if (res?.rows?.length > 0) {
         return res.rows
           .map((r: any) => r.payload as CalendarEventRecord)
-          .filter((x: any) => x && x.id);
+          .filter((x: any) => x && x.id && !SEED_IDS_TO_PURGE.has(String(x.id)));
       }
-    } catch {
-      // fallback to local
+    } catch (err: any) {
+      console.warn('[ClientCalendar] DB read failed:', err?.message || err);
     }
     return local;
   },

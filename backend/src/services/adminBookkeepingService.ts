@@ -106,6 +106,21 @@ function workflowKey(clientId: string, monthKey: string, entryId: string): strin
   return `${clientId}|${monthKey}|${entryId}`;
 }
 
+export function getWorkflowForMonth(
+  clientId: string,
+  monthKey: string
+): Record<string, WorkflowEntry> {
+  const wfStore = loadWorkflowStore();
+  const prefix = `${clientId}|${monthKey}|`;
+  const out: Record<string, WorkflowEntry> = {};
+  for (const [k, val] of Object.entries(wfStore)) {
+    if (k.startsWith(prefix)) {
+      out[k.slice(prefix.length)] = val;
+    }
+  }
+  return out;
+}
+
 async function loadRealClientMetadata(): Promise<Map<string, { name: string; client_number: string }>> {
   const map = new Map<string, { name: string; client_number: string }>();
   try {
@@ -328,6 +343,7 @@ export const adminBookkeepingService = {
     const month = Number(mkMatch[2]);
     const now = new Date().toISOString();
     const wfStore = loadWorkflowStore();
+    const cleanQuery = payload.query_text ? String(payload.query_text).trim().slice(0, 500) : '';
 
     if (payload.action === 'ask_all_open') {
       const current = await this.buildClientRecord(clientId, helpers);
@@ -340,6 +356,7 @@ export const adminBookkeepingService = {
               who: actorEmail,
               when: now,
               what: 'ask_all_open',
+              ...(cleanQuery ? { query_text: cleanQuery } : {}),
             };
           }
         }
@@ -364,7 +381,7 @@ export const adminBookkeepingService = {
         who: actorEmail,
         when: now,
         what: payload.action,
-        ...(payload.query_text ? { query_text: String(payload.query_text).trim() } : {}),
+        ...(cleanQuery ? { query_text: cleanQuery } : {}),
       };
       saveWorkflowStore(wfStore);
     }

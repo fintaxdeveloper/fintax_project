@@ -117,7 +117,7 @@ export const AdminCrmPanel: React.FC<{
 
   const [clients, setClients] = useState<CrmClientListItem[]>([]);
   const [search, setSearch] = useState('');
-  const [selectedClientId, setSelectedClientId] = useState<string>('750');
+  const [selectedClientId, setSelectedClientId] = useState<string>('');
   const [detail, setDetail] = useState<CrmClientDetailResponse | null>(null);
   const [loadingList, setLoadingList] = useState(true);
   const [loadingDetail, setLoadingDetail] = useState(false);

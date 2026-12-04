@@ -33,6 +33,8 @@ interface FibuEntryRow {
   status: FibuRowStatus;
   problem_reason?: string;
   skr03_suggestion?: string;
+  client_answer?: string | null;
+  workflow?: { who: string; when: string; what: string; query_text?: string } | null;
 }
 
 interface FibuReceiptRow {
@@ -110,6 +112,14 @@ export const AdminBookkeepingPanel: React.FC<{
   const [expandedMonths, setExpandedMonths] = useState<Record<string, boolean>>({});
   const [highlightedReceiptId, setHighlightedReceiptId] = useState<string | null>(null);
   const [busyKey, setBusyKey] = useState<string | null>(null);
+  const [pendingPrompt, setPendingPrompt] = useState<{
+    targetArea: 'bank' | 'cash';
+    monthKey: string;
+    action: 'request' | 'ask_client' | 'ask_all_open';
+    accountId?: string;
+    entryId?: string;
+  } | null>(null);
+  const [promptText, setPromptText] = useState('');
 
   const loadClients = async () => {
     setLoading(true);
@@ -177,7 +187,7 @@ export const AdminBookkeepingPanel: React.FC<{
     targetArea: 'bank' | 'cash',
     monthKey: string,
     action: 'request' | 'no_receipt_needed' | 'ask_client' | 'accept_difference' | 'ask_all_open',
-    opts: { accountId?: string; entryId?: string; receiptId?: string } = {}
+    opts: { accountId?: string; entryId?: string; receiptId?: string; queryText?: string } = {}
   ) => {
     if (!selectedRecord) return;
     setBusyKey(`${monthKey}_${opts.entryId || opts.receiptId || action}`);
@@ -197,6 +207,7 @@ export const AdminBookkeepingPanel: React.FC<{
             entry_id: opts.entryId,
             receipt_id: opts.receiptId,
             action,
+            ...(opts.queryText ? { query_text: opts.queryText } : {}),
           }),
         }
       );
@@ -457,16 +468,25 @@ export const AdminBookkeepingPanel: React.FC<{
                                     ) : ent.status === 'requested' ? (
                                       <span style={{ padding: '2px 8px', borderRadius: 6, background: '#fef3c7', color: '#b45309', fontSize: '0.72rem', fontWeight: 800 }}>
                                         {isDe ? 'angefordert' : 'requested'}
+                                        {ent.workflow?.when ? ` ${ent.workflow.when.slice(8, 10)}/${ent.workflow.when.slice(5, 7)}` : ''}
                                       </span>
                                     ) : ent.status === 'problem' ? (
                                       <>
                                         <span style={{ color: '#dc2626', fontSize: '0.72rem', fontWeight: 800 }}>
                                           {isDe ? 'Problem' : 'Problem'}
                                         </span>
+                                        {ent.workflow?.when && !ent.client_answer && (
+                                          <span style={{ padding: '2px 6px', borderRadius: 6, background: '#fef3c7', color: '#b45309', fontSize: '0.7rem', fontWeight: 800 }}>
+                                            {isDe ? 'angefordert' : 'requested'} {ent.workflow.when.slice(8, 10)}/{ent.workflow.when.slice(5, 7)}
+                                          </span>
+                                        )}
                                         <button
                                           type="button"
                                           disabled={busyKey !== null}
-                                          onClick={() => runRowAction(targetArea, month.month_key, 'ask_client', { accountId, entryId: ent.id })}
+                                          onClick={() => {
+                                            setPromptText('');
+                                            setPendingPrompt({ targetArea, monthKey: month.month_key, action: 'ask_client', accountId, entryId: ent.id });
+                                          }}
                                           style={{ padding: '3px 8px', borderRadius: 6, border: '1px solid #fca5a5', background: '#ffffff', color: '#b91c1c', fontSize: '0.72rem', fontWeight: 800, cursor: 'pointer' }}
                                         >
                                           {isDe ? 'Mandant fragen' : 'Ask client'}
@@ -480,7 +500,10 @@ export const AdminBookkeepingPanel: React.FC<{
                                         <button
                                           type="button"
                                           disabled={busyKey !== null}
-                                          onClick={() => runRowAction(targetArea, month.month_key, 'request', { accountId, entryId: ent.id })}
+                                          onClick={() => {
+                                            setPromptText('');
+                                            setPendingPrompt({ targetArea, monthKey: month.month_key, action: 'request', accountId, entryId: ent.id });
+                                          }}
                                           style={{ padding: '3px 8px', borderRadius: 6, border: '1px solid #cbd5e1', background: '#ffffff', color: '#0f172a', fontSize: '0.72rem', fontWeight: 800, cursor: 'pointer' }}
                                         >
                                           {isDe ? 'Anfordern' : 'Request'}
@@ -496,6 +519,40 @@ export const AdminBookkeepingPanel: React.FC<{
                                       </>
                                     )}
                                   </div>
+                                  {ent.client_answer && (
+                                    <div style={{ marginTop: '0.3rem', fontSize: '0.72rem', fontWeight: 700, color: '#2563eb' }}>
+                                      {isDe ? 'Antwort' : 'Answer'}: {ent.client_answer}
+                                    </div>
+                                  )}
+                                  {pendingPrompt && pendingPrompt.monthKey === month.month_key && pendingPrompt.entryId === ent.id && (
+                                    <div style={{ marginTop: '0.4rem', display: 'flex', gap: '0.4rem', alignItems: 'center', flexWrap: 'wrap' }}>
+                                      <input
+                                        value={promptText}
+                                        onChange={(e) => setPromptText(e.target.value)}
+                                        maxLength={500}
+                                        placeholder={isDe ? 'Optionale Nachricht an Mandant...' : 'Optional message to client...'}
+                                        style={{ flex: 1, minWidth: 160, padding: '0.3rem 0.55rem', borderRadius: 6, border: '1px solid #cbd5e1', fontSize: '0.75rem' }}
+                                      />
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          const p = pendingPrompt;
+                                          setPendingPrompt(null);
+                                          runRowAction(p.targetArea, p.monthKey, p.action, { accountId: p.accountId, entryId: p.entryId, queryText: promptText.trim() });
+                                        }}
+                                        style={{ padding: '0.3rem 0.65rem', borderRadius: 6, border: 'none', background: '#2563eb', color: '#fff', fontSize: '0.72rem', fontWeight: 700, cursor: 'pointer' }}
+                                      >
+                                        {isDe ? 'Senden' : 'Send'}
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => setPendingPrompt(null)}
+                                        style={{ padding: '0.3rem 0.55rem', borderRadius: 6, border: '1px solid #cbd5e1', background: '#fff', color: '#475569', fontSize: '0.72rem', cursor: 'pointer' }}
+                                      >
+                                        {isDe ? 'Abbrechen' : 'Cancel'}
+                                      </button>
+                                    </div>
+                                  )}
                                 </td>
                               </tr>
                             );
@@ -583,22 +640,56 @@ export const AdminBookkeepingPanel: React.FC<{
                   {/* Bottom Month Actions: Ask client about all open items + Generate CSV (Agenda) */}
                   <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '0.75rem', paddingTop: '0.4rem', borderTop: '1px solid #f1f5f9' }}>
                     {openCount > 0 && (
-                      <button
-                        type="button"
-                        onClick={() => runRowAction(targetArea, month.month_key, 'ask_all_open', { accountId })}
-                        style={{
-                          padding: '0.52rem 1rem',
-                          borderRadius: 8,
-                          border: 'none',
-                          background: '#f59e0b',
-                          color: '#ffffff',
-                          fontWeight: 800,
-                          fontSize: '0.8rem',
-                          cursor: 'pointer',
-                        }}
-                      >
-                        {isDe ? 'Mandant zu allen offenen Punkten fragen' : 'Ask client about all open items'}
-                      </button>
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setPromptText('');
+                            setPendingPrompt({ targetArea, monthKey: month.month_key, action: 'ask_all_open', accountId });
+                          }}
+                          style={{
+                            padding: '0.52rem 1rem',
+                            borderRadius: 8,
+                            border: 'none',
+                            background: '#f59e0b',
+                            color: '#ffffff',
+                            fontWeight: 800,
+                            fontSize: '0.8rem',
+                            cursor: 'pointer',
+                          }}
+                        >
+                          {isDe ? 'Mandant zu allen offenen Punkten fragen' : 'Ask client about all open items'}
+                        </button>
+                        {pendingPrompt && pendingPrompt.action === 'ask_all_open' && pendingPrompt.monthKey === month.month_key && (
+                          <div style={{ display: 'flex', gap: '0.4rem', alignItems: 'center', flexWrap: 'wrap', flex: '1 1 260px' }}>
+                            <input
+                              value={promptText}
+                              onChange={(e) => setPromptText(e.target.value)}
+                              maxLength={500}
+                              placeholder={isDe ? 'Nachricht zu allen offenen Punkten...' : 'Optional message for all open items...'}
+                              style={{ flex: 1, minWidth: 160, padding: '0.42rem 0.65rem', borderRadius: 6, border: '1px solid #cbd5e1', fontSize: '0.8rem' }}
+                            />
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const p = pendingPrompt;
+                                setPendingPrompt(null);
+                                runRowAction(p.targetArea, p.monthKey, 'ask_all_open', { accountId: p.accountId, queryText: promptText.trim() });
+                              }}
+                              style={{ padding: '0.42rem 0.85rem', borderRadius: 6, border: 'none', background: '#2563eb', color: '#fff', fontSize: '0.78rem', fontWeight: 700, cursor: 'pointer' }}
+                            >
+                              {isDe ? 'Senden' : 'Send'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setPendingPrompt(null)}
+                              style={{ padding: '0.42rem 0.7rem', borderRadius: 6, border: '1px solid #cbd5e1', background: '#fff', color: '#475569', fontSize: '0.78rem', cursor: 'pointer' }}
+                            >
+                              {isDe ? 'Abbrechen' : 'Cancel'}
+                            </button>
+                          </div>
+                        )}
+                      </>
                     )}
 
                     <button

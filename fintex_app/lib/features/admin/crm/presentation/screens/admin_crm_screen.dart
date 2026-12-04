@@ -32,7 +32,7 @@ class _AdminCrmScreenState extends State<AdminCrmScreen> {
   @override
   void initState() {
     super.initState();
-    _selectedClientId = widget.initialClientId ?? '750';
+    _selectedClientId = widget.initialClientId;
     _loadList();
   }
 

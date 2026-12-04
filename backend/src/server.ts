@@ -29,7 +29,7 @@ import { clientCrmService } from './services/clientCrmService.js';
 import { clientCalendarService } from './services/clientCalendarService.js';
 import { adminContractsQueueService } from './services/adminContractsQueueService.js';
 import { adminCorrespondenceQueueService } from './services/adminCorrespondenceQueueService.js';
-import { adminBookkeepingService } from './services/adminBookkeepingService.js';
+import { adminBookkeepingService, getWorkflowForMonth } from './services/adminBookkeepingService.js';
 import { bankMonthService, BankAccountLite } from './services/bankMonthService.js';
 import { adminPayrollService } from './services/adminPayrollService.js';
 import { correspondenceService } from './services/correspondenceService.js';
@@ -764,13 +764,38 @@ app.get('/api/bank/account-months', async (req: AuthenticatedRequest, res) => {
     if (accounts.length > 0 && !acc) return res.status(404).json({ ok: false, error: 'Bank account not found.' });
     const docs = bankClientDocs(clientId);
     const textByDocId = await bankStatementTexts(docs, accounts);
-    const months = bankMonthService.accountMonths({
+    const rawMonths = bankMonthService.accountMonths({
       clientId,
       accountId: acc ? acc.id : '',
       accounts,
       clientDocs: docs,
       textByDocId,
       loadScope: loadBankMonthScope,
+    });
+    const months = rawMonths.map((m) => {
+      const wfMap = getWorkflowForMonth(clientId, m.month_key);
+      let openQueries = 0;
+      const entries = m.entries.map((e) => {
+        if (e.status !== 'missing' && e.status !== 'problem') {
+          return e;
+        }
+        const wf = wfMap[e.id];
+        if (wf && (wf.what === 'request' || wf.what === 'ask_client' || wf.what === 'ask_all_open')) {
+          openQueries++;
+          return {
+            ...e,
+            status: e.status === 'missing' ? ('requested' as const) : e.status,
+            fintax_query: wf.query_text || null,
+            requested_at: wf.when,
+          };
+        }
+        return e;
+      });
+      return {
+        ...m,
+        entries,
+        open_queries: openQueries,
+      };
     });
     return res.json({ ok: true, months });
   } catch (err: any) {

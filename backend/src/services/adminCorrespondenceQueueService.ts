@@ -37,71 +37,38 @@ function getCacheFilePath(): string {
   return path.join(dir, 'admin_correspondence_queue.json');
 }
 
-function buildSeedQueue(now = new Date()): AdminCorrespondenceQueueItem[] {
-  const hrsFromNow = (h: number) => new Date(now.getTime() + h * 3600000).toISOString();
-  return [
-    {
-      id: 'corr_750_1',
-      client_id: '750',
-      client_number: '750',
-      client_name: 'Muster Gastro GmbH',
-      title: 'AOK: query about October contribution statement',
-      received_at: hrsFromNow(-24),
-      deadline_at: hrsFromNow(6 * 24),
-      diff_hours: 6 * 24,
-      urgency: 'grey',
-      status: 'new',
-      assignee: 'Mustafa',
-      submitted_data: [
-        { label: 'Sender', value: 'AOK Hessen' },
-        { label: 'Reference', value: 'BN-2026-10-4471' },
-        { label: 'Client request', value: 'Please reply' },
-      ],
-      documents: [{ filename: 'aok_rueckfrage.jpg', document_id: null }],
-      reply_to_client: '',
-      amount_to_pay: '',
-      query_message: '',
-      client_app_status_text: 'Letter "New".',
-      history: [{ timestamp: hrsFromNow(-24), action: 'Received via app', actor: 'Client App' }],
-    },
-    {
-      id: 'corr_752_1',
-      client_id: '752',
-      client_number: '752',
-      client_name: 'Bau & Fassade Weber GmbH',
-      title: 'Tax office: late surcharge VAT €48.00',
-      received_at: hrsFromNow(-4),
-      deadline_at: hrsFromNow(27 * 24),
-      diff_hours: 27 * 24,
-      urgency: 'grey',
-      status: 'new',
-      assignee: 'Mustafa',
-      submitted_data: [
-        { label: 'Sender', value: 'Finanzamt Hanau' },
-        { label: 'Reference', value: '035 240 88991' },
-        { label: 'Client request', value: 'Please check' },
-      ],
-      documents: [{ filename: 'fa_saumniszuschlag_ust.pdf', document_id: null }],
-      reply_to_client: '',
-      amount_to_pay: '48.00',
-      query_message: '',
-      client_app_status_text: 'Letter "New".',
-      history: [{ timestamp: hrsFromNow(-4), action: 'Received via app', actor: 'Client App' }],
-    },
-  ];
+const SEED_IDS_TO_PURGE = new Set(['corr_750_1', 'corr_752_1']);
+let seedCleanupDone = false;
+
+function cleanupSeedRecords(): void {
+  if (seedCleanupDone) return;
+  seedCleanupDone = true;
+  const p = getCacheFilePath();
+  if (!fs.existsSync(p)) return;
+  try {
+    const parsed = JSON.parse(fs.readFileSync(p, 'utf-8'));
+    if (!Array.isArray(parsed)) return;
+    const kept = parsed.filter((item: any) => !item || !SEED_IDS_TO_PURGE.has(String(item.id || '')));
+    const removed = parsed.length - kept.length;
+    if (removed > 0) {
+      const backupPath = p.replace(/\.json$/i, `.seed-backup-${Date.now()}.json`);
+      fs.copyFileSync(p, backupPath);
+      fs.writeFileSync(p, JSON.stringify(kept, null, 2), 'utf-8');
+      console.log(`[Seed Cleanup] admin_correspondence_queue.json: removed ${removed} seed records, kept ${kept.length}`);
+    }
+  } catch {}
 }
 
 function loadLocalQueue(): AdminCorrespondenceQueueItem[] {
+  cleanupSeedRecords();
   const p = getCacheFilePath();
   if (fs.existsSync(p)) {
     try {
       const parsed = JSON.parse(fs.readFileSync(p, 'utf-8'));
-      if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+      if (Array.isArray(parsed)) return parsed;
     } catch {}
   }
-  const seeded = buildSeedQueue(new Date());
-  fs.writeFileSync(p, JSON.stringify(seeded, null, 2), 'utf-8');
-  return seeded;
+  return [];
 }
 
 function saveLocalQueue(list: AdminCorrespondenceQueueItem[]): void {
@@ -174,6 +141,7 @@ export const adminCorrespondenceQueueService = {
 
   async loadAllItems(): Promise<AdminCorrespondenceQueueItem[]> {
     let list = loadLocalQueue();
+    // Step a: Read admin_correspondence_items from Postgres
     try {
       await this.initTables();
       const res: any = await Promise.race([
@@ -183,10 +151,14 @@ export const adminCorrespondenceQueueService = {
       if (res?.rows?.length > 0) {
         list = res.rows
           .map((r: any) => r.payload as AdminCorrespondenceQueueItem)
-          .filter((x: any) => x?.id);
+          .filter((x: any) => x?.id && !SEED_IDS_TO_PURGE.has(String(x.id)));
       }
+    } catch (err: any) {
+      console.warn('[AdminCorrespondenceQueue] items read failed:', err?.message || err);
+    }
 
-      // Sync any correspondence items uploaded via /api/correspondence
+    // Step b: Always sync any correspondence items uploaded via /api/correspondence
+    try {
       const realLetters = await correspondenceService.getAll();
       if (realLetters.length > 0) {
         let changed = false;
@@ -201,8 +173,8 @@ export const adminCorrespondenceQueueService = {
             : new Date(recAt.getTime() + 7 * 24 * 3600000);
           const item: AdminCorrespondenceQueueItem = {
             id: qId,
-            client_id: String(letter.client_id || '750'),
-            client_number: String(letter.client_id || '750').slice(0, 12),
+            client_id: String(letter.client_id || ''),
+            client_number: String(letter.client_id || '').slice(0, 12),
             client_name: 'Client',
             title: `${letter.sender}: ${letter.letter_type}`,
             received_at: isNaN(recAt.getTime()) ? new Date().toISOString() : recAt.toISOString(),
@@ -233,7 +205,9 @@ export const adminCorrespondenceQueueService = {
         }
         if (changed) saveLocalQueue(list);
       }
-    } catch {}
+    } catch (err: any) {
+      console.warn('[AdminCorrespondenceQueue] correspondenceService sync failed:', err?.message || err);
+    }
     return list;
   },
 

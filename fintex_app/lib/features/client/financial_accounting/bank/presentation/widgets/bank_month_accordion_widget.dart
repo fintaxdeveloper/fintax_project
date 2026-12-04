@@ -231,7 +231,7 @@ class _BankMonthAccordionWidgetState extends State<BankMonthAccordionWidget> {
 
   Widget _buildActionRow(BankEntryModel e, {required bool isProblem}) {
     final de = widget.isDe;
-    final isRequested = e.status == 'requested';
+    final isRequested = e.status == 'requested' || (e.requestedAt != null && e.requestedAt!.isNotEmpty);
     return Container(
       margin: const EdgeInsets.only(bottom: 8),
       padding: const EdgeInsets.all(10),
@@ -261,7 +261,9 @@ class _BankMonthAccordionWidgetState extends State<BankMonthAccordionWidget> {
             Padding(
               padding: const EdgeInsets.only(top: 4),
               child: Text(
-                de ? 'Von FinTax angefragt' : 'requested by FinTax',
+                (e.fintaxQuery != null && e.fintaxQuery!.trim().isNotEmpty)
+                    ? '${de ? 'Von FinTax angefragt' : 'Requested by FinTax'}: ${e.fintaxQuery}'
+                    : (de ? 'Von FinTax angefragt' : 'Requested by FinTax'),
                 style: const TextStyle(fontSize: 11, color: Color(0xFFB45309), fontWeight: FontWeight.w700),
               ),
             ),

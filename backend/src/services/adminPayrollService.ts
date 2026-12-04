@@ -97,268 +97,48 @@ function nowStamp(): string {
   return `${dd}/${mm}, ${hh}:${mi}`;
 }
 
-function buildSeedPayroll(): Record<string, StoredClientPayrollRecord> {
-  const isoNow = new Date().toISOString();
+const SEED_IDS_TO_PURGE = new Set(['750', '751', '752', '753', '756']);
+let seedCleanupDone = false;
 
-  const r750: StoredClientPayrollRecord = {
-    client_id: '750',
-    client_number: '750',
-    client_name: 'Muster Gastro GmbH',
-    employees: [
-      { id: 'emp_750_1', pers_no: '1001', name: 'Emre Yılmaz', job: 'Cook', employment: 'Full-time', since: '01.03.2024', status: 'Active' },
-      { id: 'emp_750_2', pers_no: '1002', name: 'Murat Kaya', job: 'Kitchen help', employment: 'Mini-job → part-time from 1 Dec', since: '01.06.2025', status: 'Active' },
-      { id: 'emp_750_3', pers_no: '1003', name: 'Sabine Klein', job: 'Waitress', employment: 'Part-time', since: '15.01.2023', status: 'Active' },
-      { id: 'emp_750_4', pers_no: '–', name: 'Aylin Demir', job: 'Waitress', employment: 'Part-time (Midijob)', since: '01.12.2026', status: 'In review' },
-      { id: 'emp_750_5', pers_no: '–', name: 'Leon Wagner', job: 'Helper', employment: 'Mini-job', since: '07.12.2026', status: 'Data missing' },
-      { id: 'emp_750_6', pers_no: '0998', name: 'Tom Berger', job: 'Cook', employment: 'Full-time', since: '01.02.2022', status: 'Left' },
-    ],
-    items: [
-      {
-        id: 'pay_750_imm_1',
-        emp_id: 'emp_750_5',
-        emp_name: 'Leon Wagner',
-        type: 'immediate_notification',
-        title: 'Leon Wagner – starts Monday 08:00',
-        received_at: '03/12, 16:32',
-        deadline_at: '04/12, 15:32',
-        urgent: true,
-        deadline_label: '20 h left',
-        status: 'new',
-        assignee: 'M. Niazi',
-        submitted_data: [
-          { label: 'Name', value: 'Leon Wagner' },
-          { label: 'Start', value: 'Monday, 08:00' },
-          { label: 'SV no.', value: 'none – birth data given' },
-          { label: 'Company no.', value: '12345678' },
-        ],
-        documents: [],
-        checklist: { sent_via_agenda: false },
-        app_status_text: 'Immediate notification received.',
-        history: [{ at: '03/12, 16:32', text: 'Received via app' }],
-      },
-      {
-        id: 'pay_750_new_1',
-        emp_id: 'emp_750_4',
-        emp_name: 'Aylin Demir',
-        type: 'new_employee',
-        title: 'Aylin Demir – Waitress, part-time',
-        received_at: '02/12, 23:32',
-        deadline_at: '07/12, 19:32',
-        urgent: false,
-        deadline_label: '4 days left',
-        status: 'new',
-        assignee: 'M. Niazi',
-        submitted_data: [
-          { label: 'Name', value: 'Aylin Demir' },
-          { label: 'Job', value: 'Waitress' },
-          { label: 'Employment', value: 'Part-time (Midijob)' },
-          { label: 'Start', value: '01.12.2026' },
-        ],
-        documents: [{ filename: 'personalfragebogen_demir.pdf' }],
-        calculated_by_app: [
-          { label: 'Personengruppe', value: '101' },
-          { label: 'Beitragsgruppe', value: '1111' },
-          { label: 'Activity code (digits 6–9)', value: '3212' },
-          { label: 'Transition range', value: 'yes (Midijob)' },
-        ],
-        checklist: { activity_code_1_5: '', personnel_no: '', setup_registered: false },
-        app_status_text: 'Employee "In review".',
-        history: [{ at: '02/12, 23:32', text: 'Received via app' }],
-      },
-      {
-        id: 'pay_750_ts_1',
-        emp_id: null,
-        emp_name: null,
-        type: 'timesheets',
-        title: 'Timesheets November – 4 employees',
-        received_at: '02/12, 23:32',
-        deadline_at: '07/12, 19:32',
-        urgent: false,
-        deadline_label: '4 days left',
-        status: 'new',
-        assignee: 'M. Niazi',
-        submitted_data: [
-          { label: 'Month', value: 'November 2026' },
-          { label: 'Employees', value: '4' },
-        ],
-        documents: [{ filename: 'stundenzettel_11_2026.pdf' }],
-        checklist: { hours_entered: false },
-        app_status_text: 'Timesheets sent.',
-        history: [{ at: '02/12, 23:32', text: 'Received via app' }],
-      },
-      {
-        id: 'pay_750_sick_1',
-        emp_id: 'emp_750_1',
-        emp_name: 'Emre Yılmaz',
-        type: 'sick_note',
-        title: 'Emre Yılmaz – sick 24–26 Nov',
-        received_at: '03/12, 14:32',
-        deadline_at: '05/12, 19:32',
-        urgent: false,
-        deadline_label: '48 h left',
-        status: 'new',
-        assignee: 'M. Niazi',
-        submitted_data: [
-          { label: 'Period', value: '24.11.–26.11.2026' },
-          { label: 'Sick-note photo', value: 'no – retrieve eAU' },
-        ],
-        documents: [],
-        checklist: { eau_retrieved: false },
-        app_status_text: 'Sick note received.',
-        history: [{ at: '03/12, 14:32', text: 'Received via app' }],
-      },
-      {
-        id: 'pay_750_pay_1',
-        emp_id: 'emp_750_2',
-        emp_name: 'Murat Kaya',
-        type: 'pay_change',
-        title: 'Murat Kaya – mini-job → part-time from 1 Dec',
-        received_at: '03/12, 10:15',
-        deadline_at: '06/12, 18:00',
-        urgent: false,
-        deadline_label: '3 days left',
-        status: 'new',
-        assignee: 'Mustafa',
-        submitted_data: [
-          { label: 'Employee', value: 'Murat Kaya (1002)' },
-          { label: 'Change', value: 'Mini-job → Part-time (20h/wk)' },
-          { label: 'Effective from', value: '01.12.2026' },
-        ],
-        documents: [],
-        checklist: { processed: false },
-        app_status_text: 'Pay/hours change submitted.',
-        history: [{ at: '03/12, 10:15', text: 'Received via app' }],
-      },
-    ],
-    updated_at: isoNow,
-  };
-
-  const r751: StoredClientPayrollRecord = {
-    client_id: '751',
-    client_number: '751',
-    client_name: 'Taxi Rhein-Main UG',
-    employees: [
-      { id: 'emp_751_1', pers_no: '–', name: 'Kemal Arslan', job: 'Driver', employment: 'Full-time', since: '04.12.2026', status: 'Data missing' },
-    ],
-    items: [
-      {
-        id: 'pay_751_imm_1',
-        emp_id: 'emp_751_1',
-        emp_name: 'Kemal Arslan',
-        type: 'immediate_notification',
-        title: 'Kemal Arslan – starts tomorrow 06:00',
-        received_at: '03/12, 17:10',
-        deadline_at: '04/12, 06:00',
-        urgent: true,
-        deadline_label: '11 h left',
-        status: 'new',
-        assignee: 'Mustafa',
-        submitted_data: [
-          { label: 'Name', value: 'Kemal Arslan' },
-          { label: 'Start', value: 'Tomorrow, 06:00' },
-          { label: 'SV no.', value: '65140892A014' },
-        ],
-        documents: [],
-        checklist: { sent_via_agenda: false },
-        app_status_text: 'Immediate notification received.',
-        history: [{ at: '03/12, 17:10', text: 'Received via app' }],
-      },
-    ],
-    updated_at: isoNow,
-  };
-
-  const r752: StoredClientPayrollRecord = {
-    client_id: '752',
-    client_number: '752',
-    client_name: 'Bau & Fassade Weber GmbH',
-    employees: [
-      { id: 'emp_752_1', pers_no: '1001', name: 'Lukas Weber', job: 'Site manager', employment: 'Full-time', since: '01.04.2021', status: 'Active' },
-      { id: 'emp_752_2', pers_no: '1002', name: 'Jan Hoffmann', job: 'Bricklayer', employment: 'Full-time', since: '15.08.2023', status: 'Active' },
-    ],
-    items: [
-      {
-        id: 'pay_752_ts_1',
-        emp_id: null,
-        emp_name: null,
-        type: 'timesheets',
-        title: 'Timesheets November – 2 employees',
-        received_at: '03/12, 12:00',
-        deadline_at: '04/12, 10:00',
-        urgent: true,
-        deadline_label: '15 h left',
-        status: 'new',
-        assignee: 'M. Niazi',
-        submitted_data: [
-          { label: 'Month', value: 'November 2026' },
-          { label: 'Employees', value: '2' },
-        ],
-        documents: [{ filename: 'weber_stunden_11_2026.pdf' }],
-        checklist: { hours_entered: false },
-        app_status_text: 'Timesheets sent.',
-        history: [{ at: '03/12, 12:00', text: 'Received via app' }],
-      },
-    ],
-    updated_at: isoNow,
-  };
-
-  const r753: StoredClientPayrollRecord = {
-    client_id: '753',
-    client_number: '753',
-    client_name: 'Café Mainblick',
-    employees: [
-      { id: 'emp_753_1', pers_no: '1001', name: 'Hannah Becker', job: 'Barista', employment: 'Part-time', since: '01.05.2024', status: 'Active' },
-    ],
-    items: [
-      {
-        id: 'pay_753_sick_1',
-        emp_id: 'emp_753_1',
-        emp_name: 'Hannah Becker',
-        type: 'sick_note',
-        title: 'Hannah Becker – sick 01–03 Dec',
-        received_at: '03/12, 09:20',
-        deadline_at: '06/12, 18:00',
-        urgent: false,
-        deadline_label: '3 days left',
-        status: 'new',
-        assignee: 'Mustafa',
-        submitted_data: [
-          { label: 'Period', value: '01.12.–03.12.2026' },
-          { label: 'Sick-note photo', value: 'no – retrieve eAU' },
-        ],
-        documents: [],
-        checklist: { eau_retrieved: false },
-        app_status_text: 'Sick note received.',
-        history: [{ at: '03/12, 09:20', text: 'Received via app' }],
-      },
-    ],
-    updated_at: isoNow,
-  };
-
-  const r756: StoredClientPayrollRecord = {
-    client_id: '756',
-    client_number: '756',
-    client_name: 'Elektro Brandt',
-    employees: [
-      { id: 'emp_756_1', pers_no: '1001', name: 'Tobias Brandt', job: 'Master electrician', employment: 'Full-time', since: '01.01.2020', status: 'Active' },
-    ],
-    items: [],
-    updated_at: isoNow,
-  };
-
-  return { '750': r750, '751': r751, '752': r752, '753': r753, '756': r756 };
+function cleanupSeedRecords(): void {
+  if (seedCleanupDone) return;
+  seedCleanupDone = true;
+  const p = getCacheFilePath();
+  if (!fs.existsSync(p)) return;
+  try {
+    const parsed = JSON.parse(fs.readFileSync(p, 'utf-8'));
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return;
+    const keys = Object.keys(parsed);
+    const seedKeys = keys.filter((k) => SEED_IDS_TO_PURGE.has(k));
+    if (seedKeys.length > 0) {
+      const backupPath = p.replace(/\.json$/i, `.seed-backup-${Date.now()}.json`);
+      fs.copyFileSync(p, backupPath);
+      const kept: Record<string, StoredClientPayrollRecord> = {};
+      for (const k of keys) {
+        if (!SEED_IDS_TO_PURGE.has(k)) {
+          kept[k] = parsed[k];
+        }
+      }
+      fs.writeFileSync(p, JSON.stringify(kept, null, 2), 'utf-8');
+      console.log(
+        `[Seed Cleanup] admin_payroll_store.json: removed ${seedKeys.length} seed records, kept ${Object.keys(kept).length}`
+      );
+    }
+  } catch {}
 }
 
 function loadLocalStore(): Record<string, StoredClientPayrollRecord> {
+  cleanupSeedRecords();
   const p = getCacheFilePath();
   if (fs.existsSync(p)) {
     try {
       const parsed = JSON.parse(fs.readFileSync(p, 'utf-8'));
-      if (parsed && typeof parsed === 'object' && Object.keys(parsed).length > 0) return parsed;
-    } catch {}
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed;
+    } catch (err: any) {
+      console.warn('[AdminPayroll] DB read failed:', err?.message || err);
+    }
   }
-  const seeded = buildSeedPayroll();
-  fs.writeFileSync(p, JSON.stringify(seeded, null, 2), 'utf-8');
-  return seeded;
+  return {};
 }
 
 function saveLocalStore(store: Record<string, StoredClientPayrollRecord>): void {
@@ -372,7 +152,8 @@ async function queryWithTimeout<T = any>(sql: string, params: any[] = [], ms = 1
       new Promise((_, reject) => setTimeout(() => reject(new Error('DB query timeout')), ms)),
     ]);
     return Array.isArray(res?.rows) ? res.rows : [];
-  } catch {
+  } catch (err: any) {
+    console.warn('[AdminPayroll] DB query failed:', err?.message || err);
     return [];
   }
 }
@@ -433,24 +214,28 @@ async function syncDynamicPayroll(store: Record<string, StoredClientPayrollRecor
     clientRoster.set(cid, { client_id: cid, client_number: cnum, client_name: String(u.name || `Client ${cnum}`) });
   }
   try {
-    const overviewPath = path.join(getVaultDir(), 'client_overview_store.json');
-    if (fs.existsSync(overviewPath)) {
-      const parsed = JSON.parse(fs.readFileSync(overviewPath, 'utf-8'));
-      if (parsed && typeof parsed === 'object') {
-        for (const c of Object.values(parsed) as any[]) {
-          const cid = String(c.client_id || c.id || '');
-          const cnum = String(c.client_number || cid);
-          if (cid && !clientRoster.has(cid)) {
-            clientRoster.set(cid, {
-              client_id: cid,
-              client_number: cnum,
-              client_name: String(c.name || c.client_name || `Client ${cnum}`),
-            });
+    for (const storeName of ['client_dossiers_store.json', 'client_overview_store.json']) {
+      const overviewPath = path.join(getVaultDir(), storeName);
+      if (fs.existsSync(overviewPath)) {
+        const parsed = JSON.parse(fs.readFileSync(overviewPath, 'utf-8'));
+        if (parsed && typeof parsed === 'object') {
+          for (const c of Object.values(parsed) as any[]) {
+            const cid = String(c.client_id || c.id || '');
+            const cnum = String(c.client_number || cid);
+            if (cid && !clientRoster.has(cid)) {
+              clientRoster.set(cid, {
+                client_id: cid,
+                client_number: cnum,
+                client_name: String(c.name || c.client_name || `Client ${cnum}`),
+              });
+            }
           }
         }
       }
     }
-  } catch {}
+  } catch (err: any) {
+    console.warn('[AdminPayroll] overview roster sync failed:', err?.message || err);
+  }
 
   for (const client of clientRoster.values()) {
     const matchIds = new Set([client.client_id, client.client_number].filter(Boolean));
@@ -602,7 +387,9 @@ export const adminPayrollService = {
         new Promise((_, reject) => setTimeout(() => reject(new Error('DB init timeout')), 2500)),
       ]);
       tableInitialized = true;
-    } catch {}
+    } catch (err: any) {
+      console.warn('[AdminPayroll] DB read failed:', err?.message || err);
+    }
   },
 
   async loadAllRecords(): Promise<Record<string, StoredClientPayrollRecord>> {
@@ -615,12 +402,14 @@ export const adminPayrollService = {
       ]);
       if (res?.rows?.length > 0) {
         for (const row of res.rows) {
-          if (row.payload && typeof row.payload === 'object') {
+          if (row.payload && typeof row.payload === 'object' && !SEED_IDS_TO_PURGE.has(String(row.client_id))) {
             store[row.client_id] = row.payload as StoredClientPayrollRecord;
           }
         }
       }
-    } catch {}
+    } catch (err: any) {
+      console.warn('[AdminPayroll] DB read failed:', err?.message || err);
+    }
     await syncDynamicPayroll(store);
     return store;
   },
@@ -641,7 +430,9 @@ export const adminPayrollService = {
         ),
         new Promise((_, reject) => setTimeout(() => reject(new Error('DB write timeout')), 2500)),
       ]);
-    } catch {}
+    } catch (err: any) {
+      console.warn('[AdminPayroll] DB read failed:', err?.message || err);
+    }
   },
 
   computeOpenCountForClient(

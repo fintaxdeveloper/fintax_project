@@ -276,11 +276,11 @@ class ClientOverviewKeyFigures {
   factory ClientOverviewKeyFigures.fromJson(Map<String, dynamic>? json) {
     if (json == null) {
       return const ClientOverviewKeyFigures(
-        activeClients: 7,
-        completeClients: 2,
-        inProgressClients: 4,
-        openClients: 1,
-        todosOverdueTotal: 3,
+        activeClients: 0,
+        completeClients: 0,
+        inProgressClients: 0,
+        openClients: 0,
+        todosOverdueTotal: 0,
       );
     }
     return ClientOverviewKeyFigures(
@@ -326,259 +326,19 @@ class ClientOverviewSummary {
     );
   }
 
-  /// Offline fallback matching the 7 prototype seed dossiers
+  /// Empty offline fallback when backend has no data
   static ClientOverviewSummary fallbackSeed() {
-    ClientDossierModel buildSeed({
-      required String no,
-      required String name,
-      required String legalForm,
-      required String industry,
-      required String street,
-      required String zipCity,
-      required String email,
-      required String phone,
-      required String taxOffice,
-      required String taxNo,
-      required String founded,
-      required String team,
-      required List<String> presentDocs,
-      required List<String> doneTasks,
-      int overdueInv = 0,
-      int unpaidInv = 0,
-      double openAmt = 0.0,
-      String worstStage = 'Paid',
-      int todosOpen = 0,
-      int todosOverdue = 0,
-      int crmOpen = 0,
-      int appItems = 1,
-    }) {
-      final docs = <String, DossierDocItem>{};
-      for (final k in ClientDossierModel.allDocKeys) {
-        final isPres = presentDocs.contains(k);
-        docs[k] = DossierDocItem(
-          key: k,
-          present: isPres,
-          value: k == 'tax_number' && isPres
-              ? taxNo
-              : (k == 'iban' && isPres ? 'DE44 5001 0517 5407' : ''),
-          filename: isPres ? '$k.pdf' : null,
-          fileSource: isPres ? 'from_app' : 'none',
-          origin: isPres ? (k == 'bg' && no == '750' ? 'internal' : 'client') : null,
-        );
-      }
-      final tasks = <String, DossierTaskItem>{};
-      for (final k in ClientDossierModel.allTaskKeys) {
-        final isDone = doneTasks.contains(k);
-        tasks[k] = DossierTaskItem(
-          key: k,
-          done: isDone,
-          origin: isDone
-              ? ((k == 'obtain_tax_number' || k == 'tax_registration') && presentDocs.contains('tax_number')
-                  ? 'client'
-                  : 'internal')
-              : null,
-        );
-      }
-      final model = ClientDossierModel(
-        clientId: no,
-        clientNumber: no,
-        name: name,
-        status: 'aktiv',
-        legalForm: legalForm,
-        industry: industry,
-        street: street,
-        zipCity: zipCity,
-        email: email,
-        phone: phone,
-        taxOffice: taxOffice,
-        taxNumber: taxNo,
-        foundedDate: founded,
-        teamMember: team,
-        comment: '',
-        documents: docs,
-        internalTasks: tasks,
-        overdueInvoicesCount: overdueInv,
-        unpaidInvoicesCount: unpaidInv,
-        openInvoicesAmount: openAmt,
-        worstInvoiceStage: worstStage,
-        todosOpenCount: todosOpen,
-        todosOverdueCount: todosOverdue,
-        crmOpenCount: crmOpen,
-        companyDetailsCount: const ClientAppAreaCount(count: 0, urgent: false),
-        contractsCount: ClientAppAreaCount(count: no == '750' ? 1 : 0, urgent: false),
-        correspondenceCount: ClientAppAreaCount(count: no == '750' ? 1 : 0, urgent: false),
-        bookkeepingCount: ClientAppAreaCount(count: no == '750' ? 4 : 1, urgent: no == '750'),
-        payrollCount: ClientAppAreaCount(count: no == '750' ? 5 : 0, urgent: no == '750'),
-        totalOpenAppItems: appItems,
-        progress: 0,
-        progressColor: 'amber',
-        dunningFlagged: overdueInv >= 2,
-      );
-      model.recomputeProgress();
-      return model;
-    }
-
-    final list = [
-      buildSeed(
-        no: '750',
-        name: 'Muster Gastro GmbH',
-        legalForm: 'GmbH',
-        industry: 'Hospitality',
-        street: 'Hauptstraße 1',
-        zipCity: '63450 Hanau',
-        email: 'info@muster-gastro.de',
-        phone: '0151 1111111',
-        taxOffice: 'Hanau',
-        taxNo: '035 228 61234',
-        founded: '01.03.2022',
-        team: 'M. Niazi',
-        presentDocs: [
-          'id_copy',
-          'register_extract',
-          'trade_registration',
-          'tax_id',
-          'tax_number',
-          'iban',
-          'health_insurer',
-          'bg',
-        ],
-        doneTasks: ['agenda', 'elster', 'tax_registration', 'obtain_tax_number', 'obtain_bg'],
-        overdueInv: 2,
-        unpaidInv: 4,
-        openAmt: 1666.00,
-        worstStage: 'Dunning 1',
-        todosOpen: 3,
-        todosOverdue: 1,
-        crmOpen: 2,
-        appItems: 11,
-      ),
-      buildSeed(
-        no: '751',
-        name: 'Taxi Rhein-Main UG',
-        legalForm: 'UG',
-        industry: 'Passenger transport',
-        street: 'Bahnhofstraße 20',
-        zipCity: '63065 Offenbach',
-        email: 'kontakt@taxi-rheinmain.de',
-        phone: '0172 2223344',
-        taxOffice: 'Offenbach am Main',
-        taxNo: '',
-        founded: '15.06.2023',
-        team: 'M. Niazi',
-        presentDocs: ['id_copy', 'register_extract', 'tax_id', 'iban'],
-        doneTasks: ['agenda', 'elster'],
-        overdueInv: 1,
-        unpaidInv: 2,
-        openAmt: 780.00,
-        worstStage: 'Overdue',
-        todosOpen: 4,
-        todosOverdue: 2,
-        crmOpen: 1,
-        appItems: 1,
-      ),
-      buildSeed(
-        no: '752',
-        name: 'Bau & Fassade Weber GmbH',
-        legalForm: 'GmbH',
-        industry: 'Construction',
-        street: 'Industriestraße 8',
-        zipCity: '63454 Hanau',
-        email: 'office@weber-bau.de',
-        phone: '0160 5556677',
-        taxOffice: 'Hanau',
-        taxNo: '035 240 88991',
-        founded: '10.01.2020',
-        team: 'Mustafa',
-        presentDocs: ClientDossierModel.allDocKeys,
-        doneTasks: ClientDossierModel.allTaskKeys,
-        todosOpen: 13,
-        appItems: 2,
-      ),
-      buildSeed(
-        no: '753',
-        name: 'Café Mainblick',
-        legalForm: 'EU',
-        industry: 'Hospitality',
-        street: 'Mainufer 3',
-        zipCity: '63450 Hanau',
-        email: 'hallo@cafe-mainblick.de',
-        phone: '0152 9988776',
-        taxOffice: 'Hanau',
-        taxNo: '',
-        founded: '01.09.2024',
-        team: 'M. Niazi',
-        presentDocs: ['id_copy', 'tax_id', 'iban'],
-        doneTasks: [],
-        todosOpen: 12,
-        appItems: 2,
-      ),
-      buildSeed(
-        no: '754',
-        name: 'Studio Lina Friseure',
-        legalForm: 'EU',
-        industry: 'Hair & Beauty',
-        street: 'Am Markt 5',
-        zipCity: '63450 Hanau',
-        email: 'salon@studio-lina.de',
-        phone: '0176 3344556',
-        taxOffice: 'Hanau',
-        taxNo: '035 811 45210',
-        founded: '01.04.2021',
-        team: 'Mustafa',
-        presentDocs: ClientDossierModel.allDocKeys,
-        doneTasks: ClientDossierModel.allTaskKeys,
-        todosOpen: 5,
-        appItems: 1,
-      ),
-      buildSeed(
-        no: '755',
-        name: 'Logistik Kaya UG',
-        legalForm: 'UG',
-        industry: 'Logistics',
-        street: 'Hafenstraße 12',
-        zipCity: '60327 Frankfurt',
-        email: 'dispatch@logistik-kaya.de',
-        phone: '0157 7711223',
-        taxOffice: 'Frankfurt am Main V',
-        taxNo: '',
-        founded: '01.11.2025',
-        team: 'M. Niazi',
-        presentDocs: [],
-        doneTasks: [],
-        todosOpen: 6,
-        appItems: 1,
-      ),
-      buildSeed(
-        no: '756',
-        name: 'Elektro Brandt',
-        legalForm: 'EU',
-        industry: 'Trades',
-        street: 'Lindenweg 9',
-        zipCity: '63500 Seligenstadt',
-        email: 'service@elektro-brandt.de',
-        phone: '0171 4455668',
-        taxOffice: 'Offenbach am Main',
-        taxNo: '044 556 77889',
-        founded: '01.01.2018',
-        team: 'Mustafa',
-        presentDocs: ['id_copy', 'trade_registration', 'tax_id', 'tax_number', 'iban', 'health_insurer'],
-        doneTasks: ['agenda', 'elster', 'tax_registration', 'obtain_tax_number'],
-        todosOpen: 4,
-        appItems: 1,
-      ),
-    ];
-
-    return ClientOverviewSummary(
+    return const ClientOverviewSummary(
       dunningThreshold: 2,
-      keyFigures: const ClientOverviewKeyFigures(
-        activeClients: 7,
-        completeClients: 2,
-        inProgressClients: 4,
-        openClients: 1,
-        todosOverdueTotal: 3,
+      keyFigures: ClientOverviewKeyFigures(
+        activeClients: 0,
+        completeClients: 0,
+        inProgressClients: 0,
+        openClients: 0,
+        todosOverdueTotal: 0,
       ),
-      clients: list,
-      archivedClients: const [],
+      clients: [],
+      archivedClients: [],
     );
   }
 }

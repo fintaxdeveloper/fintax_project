@@ -854,7 +854,7 @@ export const AdminCalendarPanel: React.FC<{
                 <label style={{ display: 'block', fontSize: '0.75rem', fontWeight: 700, color: '#475569', marginBottom: 4 }}>
                   {isDe ? 'Mandant (optional)' : 'Client (optional)'}
                 </label>
-                <input placeholder="e.g. 750 Muster Gastro GmbH" value={formClientText} onChange={(e) => setFormClientText(e.target.value)} style={{ width: '100%', padding: '0.52rem 0.75rem', borderRadius: 8, border: '1px solid #cbd5e1', fontSize: '0.84rem', boxSizing: 'border-box' }} />
+                <input placeholder="e.g. Client number or name" value={formClientText} onChange={(e) => setFormClientText(e.target.value)} style={{ width: '100%', padding: '0.52rem 0.75rem', borderRadius: 8, border: '1px solid #cbd5e1', fontSize: '0.84rem', boxSizing: 'border-box' }} />
               </div>
 
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.6rem' }}>

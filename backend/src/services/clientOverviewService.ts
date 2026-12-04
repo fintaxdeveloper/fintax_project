@@ -11,6 +11,7 @@ import { clientCrmService } from './clientCrmService.js';
 import { adminContractsQueueService } from './adminContractsQueueService.js';
 import { adminCorrespondenceQueueService } from './adminCorrespondenceQueueService.js';
 import { adminPayrollService } from './adminPayrollService.js';
+import { clientRulesService } from './clientRulesService.js';
 
 export type DocKey =
   | 'id_copy'
@@ -209,356 +210,58 @@ function makeEmptyTasks(): Record<InternalTaskKey, DossierTaskEntry> {
   return out;
 }
 
-function buildSeedDossiers(): ClientDossierRecord[] {
-  const now = new Date().toISOString();
+const SEED_IDS_TO_PURGE = new Set([
+  'client_750',
+  'client_751',
+  'client_752',
+  'demo_client_753',
+  'client_754',
+  'demo_client_755',
+  'client_756',
+]);
+let overviewSeedCleanupDone = false;
 
-  // 1. 750 - Muster Gastro GmbH (80% progress, Dunning flagged: 2 overdue invoices, 1666.00 EUR)
-  const d750 = makeEmptyDocuments();
-  d750.id_copy = { key: 'id_copy', present: true, value: '', filename: 'ausweis.jpg', document_id: null, file_source: 'scan', origin: 'manual' };
-  d750.register_extract = { key: 'register_extract', present: true, value: 'HRB 98765', filename: 'handelsregisterauszug.pdf', document_id: null, file_source: 'from_app', origin: 'client' };
-  d750.trade_registration = { key: 'trade_registration', present: true, value: '', filename: 'gewerbeanmeldung.pdf', document_id: null, file_source: 'by_office', origin: 'manual' };
-  d750.tax_id = { key: 'tax_id', present: true, value: '84 291 047 512', filename: 'steuer-id_schreiben.pdf', document_id: null, file_source: 'scan', origin: 'manual' };
-  d750.tax_number = { key: 'tax_number', present: true, value: '035 228 61234', filename: 'finanzamt_steuernummer.pdf', document_id: null, file_source: 'from_app', origin: 'client' };
-  d750.iban = { key: 'iban', present: true, value: 'DE44 5001 0517 5407', filename: 'bankkarte.jpg', document_id: null, file_source: 'scan', origin: 'manual' };
-  d750.health_insurer = { key: 'health_insurer', present: true, value: 'AOK Hessen', filename: 'krankenkasse.pdf', document_id: null, file_source: 'from_app', origin: 'client' };
-  d750.bg = { key: 'bg', present: true, value: 'BGN 123456', filename: 'bg_mitgliedschaft.pdf', document_id: null, file_source: 'by_office', origin: 'internal' };
-
-  const t750 = makeEmptyTasks();
-  t750.agenda = { key: 'agenda', done: true, origin: 'internal' };
-  t750.elster = { key: 'elster', done: true, origin: 'internal' };
-  t750.tax_registration = { key: 'tax_registration', done: true, origin: 'client' };
-  t750.obtain_tax_number = { key: 'obtain_tax_number', done: true, origin: 'client' };
-  t750.obtain_bg = { key: 'obtain_bg', done: true, origin: 'internal' };
-
-  // 2. 751 - Taxi Rhein-Main UG (50% progress: ID, TaxID, IBAN + Agenda, Elster)
-  const d751 = makeEmptyDocuments();
-  d751.id_copy = { key: 'id_copy', present: true, value: '', filename: 'ausweis.jpg', document_id: null, file_source: 'from_app', origin: 'client' };
-  d751.register_extract = { key: 'register_extract', present: true, value: 'HRB 55120', filename: 'handelsregisterauszug.pdf', document_id: null, file_source: 'by_office', origin: 'manual' };
-  d751.tax_id = { key: 'tax_id', present: true, value: '62 918 331 004', filename: 'steuer-id_schreiben.pdf', document_id: null, file_source: 'from_app', origin: 'client' };
-  d751.iban = { key: 'iban', present: true, value: 'DE89 3704 0044 0532 0130 00', filename: 'bankkarte.jpg', document_id: null, file_source: 'from_app', origin: 'client' };
-  const t751 = makeEmptyTasks();
-  t751.agenda = { key: 'agenda', done: true, origin: 'internal' };
-  t751.elster = { key: 'elster', done: true, origin: 'internal' };
-
-  // 3. 752 - Bau & Fassade Weber GmbH (100% progress)
-  const d752 = makeEmptyDocuments();
-  for (const k of ALL_DOC_KEYS) {
-    d752[k] = { key: k, present: true, value: k === 'tax_number' ? '022 840 11902' : '', filename: `${k}.pdf`, document_id: null, file_source: 'from_app', origin: 'client' };
-  }
-  const t752 = makeEmptyTasks();
-  for (const k of ALL_TASK_KEYS) {
-    t752[k] = { key: k, done: true, origin: k.startsWith('obtain_') ? 'client' : 'internal' };
-  }
-
-  // 4. 753 - Café Mainblick (30% progress: ID, TaxID, IBAN)
-  const d753 = makeEmptyDocuments();
-  d753.id_copy = { key: 'id_copy', present: true, value: '', filename: 'ausweis.jpg', document_id: null, file_source: 'from_app', origin: 'client' };
-  d753.tax_id = { key: 'tax_id', present: true, value: '86 420 917 351', filename: 'steuer_id.pdf', document_id: null, file_source: 'from_app', origin: 'client' };
-  d753.iban = { key: 'iban', present: true, value: 'DE12 5001 0517 0648 4898 90', filename: 'bankkarte.jpg', document_id: null, file_source: 'from_app', origin: 'client' };
-  const t753 = makeEmptyTasks();
-
-  // 5. 754 - Studio Luna Friseure (100% progress)
-  const d754 = makeEmptyDocuments();
-  for (const k of ALL_DOC_KEYS) {
-    d754[k] = { key: k, present: true, value: k === 'tax_number' ? '022 419 88210' : '', filename: `${k}.pdf`, document_id: null, file_source: 'scan', origin: 'client' };
-  }
-  const t754 = makeEmptyTasks();
-  for (const k of ALL_TASK_KEYS) {
-    t754[k] = { key: k, done: true, origin: 'internal' };
-  }
-
-  // 6. 755 - Logistik Kaya UG (0% progress - Open)
-  const d755 = makeEmptyDocuments();
-  const t755 = makeEmptyTasks();
-
-  // 7. 756 - Elektro Brandt (70% progress: ID, TaxID, IBAN, TaxNo + Agenda, Elster, TO)
-  const d756 = makeEmptyDocuments();
-  d756.id_copy = { key: 'id_copy', present: true, value: '', filename: 'ausweis.jpg', document_id: null, file_source: 'scan', origin: 'manual' };
-  d756.trade_registration = { key: 'trade_registration', present: true, value: '', filename: 'gewerbeanmeldung.pdf', document_id: null, file_source: 'by_office', origin: 'manual' };
-  d756.tax_id = { key: 'tax_id', present: true, value: '41 882 019 442', filename: 'steuer-id_schreiben.pdf', document_id: null, file_source: 'scan', origin: 'manual' };
-  d756.tax_number = { key: 'tax_number', present: true, value: '044 556 77889', filename: 'finanzamt_steuernummer.pdf', document_id: null, file_source: 'from_app', origin: 'client' };
-  d756.iban = { key: 'iban', present: true, value: 'DE91 5001 0517 9920 1140', filename: 'bankkarte.jpg', document_id: null, file_source: 'scan', origin: 'manual' };
-  d756.health_insurer = { key: 'health_insurer', present: true, value: 'TK', filename: 'krankenkasse.pdf', document_id: null, file_source: 'from_app', origin: 'client' };
-  const t756 = makeEmptyTasks();
-  t756.agenda = { key: 'agenda', done: true, origin: 'internal' };
-  t756.elster = { key: 'elster', done: true, origin: 'internal' };
-  t756.tax_registration = { key: 'tax_registration', done: true, origin: 'client' };
-  t756.obtain_tax_number = { key: 'obtain_tax_number', done: true, origin: 'client' };
-
-  return [
-    {
-      client_id: 'client_750',
-      client_number: '750',
-      name: 'Muster Gastro GmbH',
-      status: 'aktiv',
-      legal_form: 'GmbH',
-      industry: 'Hospitality',
-      street: 'Hauptstraße 1',
-      zip_city: '63450 Hanau',
-      email: 'info@muster-gastro.de',
-      phone: '0151 1111111',
-      tax_office: 'Finanzamt Hanau',
-      tax_number: '035 228 61234',
-      founded_date: '01.03.2022',
-      team_member: 'M. Niazi',
-      comment: '',
-      documents: d750,
-      internal_tasks: t750,
-      overdue_invoices_count: 2,
-      unpaid_invoices_count: 4,
-      open_invoices_amount: 1666.0,
-      worst_invoice_stage: 'Dunning 1',
-      todos_open_count: 4,
-      todos_overdue_count: 1,
-      crm_open_count: 2,
-      app_counts: {
-        company_details: { count: 0, urgent: false },
-        contracts: { count: 1, urgent: false },
-        correspondence: { count: 1, urgent: false },
-        bookkeeping: { count: 4, urgent: true },
-        payroll: { count: 5, urgent: true },
-        total_open: 11,
-      },
-      created_at: now,
-      updated_at: now,
-    },
-    {
-      client_id: 'client_751',
-      client_number: '751',
-      name: 'Taxi Rhein-Main UG',
-      status: 'aktiv',
-      legal_form: 'UG',
-      industry: 'Passenger transport',
-      street: 'Bahnhofstraße 20',
-      zip_city: '63065 Offenbach',
-      email: 'kontakt@taxi-rm.de',
-      phone: '0152 2222222',
-      tax_office: 'Finanzamt Offenbach am Main',
-      tax_number: '044 123 45678',
-      founded_date: '15.06.2025',
-      team_member: 'Mustafa',
-      comment: '',
-      documents: d751,
-      internal_tasks: t751,
-      overdue_invoices_count: 1,
-      unpaid_invoices_count: 2,
-      open_invoices_amount: 595.0,
-      worst_invoice_stage: 'Overdue',
-      todos_open_count: 5,
-      todos_overdue_count: 2,
-      crm_open_count: 1,
-      app_counts: {
-        company_details: { count: 0, urgent: false },
-        contracts: { count: 0, urgent: false },
-        correspondence: { count: 0, urgent: false },
-        bookkeeping: { count: 0, urgent: false },
-        payroll: { count: 1, urgent: true },
-        total_open: 1,
-      },
-      created_at: now,
-      updated_at: now,
-    },
-    {
-      client_id: 'client_752',
-      client_number: '752',
-      name: 'Bau & Fassade Weber GmbH',
-      status: 'aktiv',
-      legal_form: 'GmbH',
-      industry: 'Construction',
-      street: 'Industriestraße 8',
-      zip_city: '63454 Hanau',
-      email: 'buero@weber-bau.de',
-      phone: '0171 3333333',
-      tax_office: 'Finanzamt Hanau',
-      tax_number: '022 840 11902',
-      founded_date: '10.01.2020',
-      team_member: 'Mustafa',
-      comment: '',
-      documents: d752,
-      internal_tasks: t752,
-      overdue_invoices_count: 0,
-      unpaid_invoices_count: 1,
-      open_invoices_amount: 476.0,
-      worst_invoice_stage: 'Open',
-      todos_open_count: 13,
-      todos_overdue_count: 0,
-      crm_open_count: 0,
-      app_counts: {
-        company_details: { count: 0, urgent: false },
-        contracts: { count: 1, urgent: false },
-        correspondence: { count: 0, urgent: false },
-        bookkeeping: { count: 1, urgent: false },
-        payroll: { count: 0, urgent: false },
-        total_open: 2,
-      },
-      created_at: now,
-      updated_at: now,
-    },
-    {
-      client_id: 'demo_client_753',
-      client_number: '753',
-      name: 'Café Mainblick',
-      status: 'aktiv',
-      legal_form: 'EU',
-      industry: 'Gastronomy',
-      street: 'Mainufer 3',
-      zip_city: '63450 Hanau',
-      email: 'hallo@cafe-mainblick.de',
-      phone: '0176 4444444',
-      tax_office: 'Finanzamt Hanau',
-      tax_number: '035 812 44021',
-      founded_date: '01.09.2023',
-      team_member: 'M. Niazi',
-      comment: '',
-      documents: d753,
-      internal_tasks: t753,
-      overdue_invoices_count: 0,
-      unpaid_invoices_count: 0,
-      open_invoices_amount: 0,
-      worst_invoice_stage: 'Paid',
-      todos_open_count: 12,
-      todos_overdue_count: 0,
-      crm_open_count: 0,
-      app_counts: {
-        company_details: { count: 1, urgent: false },
-        contracts: { count: 0, urgent: false },
-        correspondence: { count: 1, urgent: false },
-        bookkeeping: { count: 0, urgent: false },
-        payroll: { count: 0, urgent: false },
-        total_open: 2,
-      },
-      created_at: now,
-      updated_at: now,
-    },
-    {
-      client_id: 'client_754',
-      client_number: '754',
-      name: 'Studio Luna Friseure',
-      status: 'aktiv',
-      legal_form: 'EU',
-      industry: 'Beauty & Salon',
-      street: 'Am Markt 5',
-      zip_city: '63450 Hanau',
-      email: 'kontakt@studio-luna.de',
-      phone: '0160 5555555',
-      tax_office: 'Finanzamt Hanau',
-      tax_number: '022 419 88210',
-      founded_date: '12.04.2021',
-      team_member: 'Team Dubai',
-      comment: '',
-      documents: d754,
-      internal_tasks: t754,
-      overdue_invoices_count: 0,
-      unpaid_invoices_count: 0,
-      open_invoices_amount: 0,
-      worst_invoice_stage: 'Paid',
-      todos_open_count: 5,
-      todos_overdue_count: 0,
-      crm_open_count: 0,
-      app_counts: {
-        company_details: { count: 0, urgent: false },
-        contracts: { count: 0, urgent: false },
-        correspondence: { count: 0, urgent: false },
-        bookkeeping: { count: 0, urgent: false },
-        payroll: { count: 1, urgent: false },
-        total_open: 1,
-      },
-      created_at: now,
-      updated_at: now,
-    },
-    {
-      client_id: 'demo_client_755',
-      client_number: '755',
-      name: 'Logistik Kaya UG',
-      status: 'aktiv',
-      legal_form: 'UG',
-      industry: 'Logistics',
-      street: 'Hafenstraße 12',
-      zip_city: '60327 Frankfurt',
-      email: 'info@kaya-logistik.de',
-      phone: '0172 6666666',
-      tax_office: 'Finanzamt Frankfurt am Main V',
-      tax_number: '',
-      founded_date: '20.11.2026',
-      team_member: 'Team Dubai',
-      comment: '',
-      documents: d755,
-      internal_tasks: t755,
-      overdue_invoices_count: 0,
-      unpaid_invoices_count: 0,
-      open_invoices_amount: 0,
-      worst_invoice_stage: 'Paid',
-      todos_open_count: 6,
-      todos_overdue_count: 0,
-      crm_open_count: 0,
-      app_counts: {
-        company_details: { count: 1, urgent: false },
-        contracts: { count: 0, urgent: false },
-        correspondence: { count: 0, urgent: false },
-        bookkeeping: { count: 0, urgent: false },
-        payroll: { count: 0, urgent: false },
-        total_open: 1,
-      },
-      created_at: now,
-      updated_at: now,
-    },
-    {
-      client_id: 'client_756',
-      client_number: '756',
-      name: 'Elektro Brandt',
-      status: 'aktiv',
-      legal_form: 'EU',
-      industry: 'Trades',
-      street: 'Lindenweg 9',
-      zip_city: '63500 Seligenstadt',
-      email: 'brandt@elektro-brandt.de',
-      phone: '0157 7777777',
-      tax_office: 'Finanzamt Offenbach am Main',
-      tax_number: '044 556 77889',
-      founded_date: '01.01.2018',
-      team_member: 'Mustafa',
-      comment: '',
-      documents: d756,
-      internal_tasks: t756,
-      overdue_invoices_count: 1,
-      unpaid_invoices_count: 1,
-      open_invoices_amount: 357.0,
-      worst_invoice_stage: 'Sent to collection',
-      todos_open_count: 0,
-      todos_overdue_count: 0,
-      crm_open_count: 0,
-      app_counts: {
-        company_details: { count: 0, urgent: false },
-        contracts: { count: 0, urgent: false },
-        correspondence: { count: 0, urgent: false },
-        bookkeeping: { count: 1, urgent: false },
-        payroll: { count: 0, urgent: false },
-        total_open: 1,
-      },
-      created_at: now,
-      updated_at: now,
-    },
-  ];
+function cleanupSeedRecords(): void {
+  if (overviewSeedCleanupDone) return;
+  overviewSeedCleanupDone = true;
+  const file = getCacheFilePath();
+  if (!fs.existsSync(file)) return;
+  try {
+    const parsed = JSON.parse(fs.readFileSync(file, 'utf-8'));
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return;
+    const keys = Object.keys(parsed);
+    const seedKeys = keys.filter((k) => SEED_IDS_TO_PURGE.has(k));
+    if (seedKeys.length > 0) {
+      const backupPath = file.replace(/\.json$/i, `.seed-backup-${Date.now()}.json`);
+      fs.copyFileSync(file, backupPath);
+      const kept: Record<string, ClientDossierRecord> = {};
+      for (const k of keys) {
+        if (!SEED_IDS_TO_PURGE.has(k)) {
+          kept[k] = parsed[k];
+        }
+      }
+      fs.writeFileSync(file, JSON.stringify(kept, null, 2), 'utf-8');
+      console.log(
+        `[Seed Cleanup] client_dossiers_store.json: removed ${seedKeys.length} seed records, kept ${Object.keys(kept).length}`
+      );
+    }
+  } catch {}
 }
 
 function loadLocalStore(): Record<string, ClientDossierRecord> {
+  cleanupSeedRecords();
   const file = getCacheFilePath();
   try {
     if (fs.existsSync(file)) {
       const parsed = JSON.parse(fs.readFileSync(file, 'utf-8'));
-      if (parsed && typeof parsed === 'object' && Object.keys(parsed).length > 0) {
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
         return parsed;
       }
     }
   } catch {
     // ignore corrupt cache
   }
-  const seeded: Record<string, ClientDossierRecord> = {};
-  for (const item of buildSeedDossiers()) {
-    seeded[item.client_id] = item;
-  }
-  saveLocalStore(seeded);
-  return seeded;
+  return {};
 }
 
 function saveLocalStore(store: Record<string, ClientDossierRecord>): void {
@@ -628,6 +331,7 @@ export const clientOverviewService = {
   },
 
   async initTables(): Promise<void> {
+    loadLocalStore();
     if (dossierTableInitialized) return;
     try {
       await Promise.race([
@@ -671,6 +375,32 @@ export const clientOverviewService = {
   async loadAllRecords(): Promise<Record<string, ClientDossierRecord>> {
     const store = loadLocalStore();
     let dirty = false;
+
+    const inferLegalForm = (name: string, rawForm?: string): string => {
+      if (rawForm) {
+        if (rawForm.includes('UG')) return 'UG';
+        if (rawForm.includes('GmbH')) return 'GmbH';
+        if (rawForm.toLowerCase().includes('sole') || rawForm.toLowerCase().includes('einzel')) return 'EU';
+        if (rawForm.includes('GbR')) return 'GbR';
+      }
+      if (/\bUG\b/i.test(name)) return 'UG';
+      if (/\bGmbH\b/i.test(name)) return 'GmbH';
+      if (/\bGbR\b/i.test(name)) return 'GbR';
+      if (/\bAG\b/i.test(name)) return 'AG';
+      return 'EU';
+    };
+
+    const findExistingRecord = (cid: string, cNum?: string): ClientDossierRecord | undefined => {
+      if (store[cid]) return store[cid];
+      const cleanNum = (cNum || '').replace(/^KdNr\s*/i, '').trim().toLowerCase();
+      return Object.values(store).find(
+        (r) =>
+          r.client_id.toLowerCase() === cid.toLowerCase() ||
+          (cleanNum !== '' && r.client_number.toLowerCase() === cleanNum)
+      );
+    };
+
+    // Step a: Read client_dossiers from Postgres
     try {
       await this.initTables();
       const res: any = await Promise.race([
@@ -679,13 +409,18 @@ export const clientOverviewService = {
       ]);
       if (res?.rows?.length > 0) {
         for (const row of res.rows) {
-          if (row.payload && typeof row.payload === 'object') {
+          if (row.payload && typeof row.payload === 'object' && !SEED_IDS_TO_PURGE.has(String(row.client_id))) {
             store[row.client_id] = row.payload as ClientDossierRecord;
           }
         }
       }
+    } catch (err: any) {
+      console.warn('[ClientOverview] dossiers read failed:', err?.message || err);
+    }
 
-      // Sync real registered CLIENT users (e.g. QA24 GmbH / 726) so they automatically appear in Client Overview
+    // Step b: Sync real registered CLIENT users + company_master_data
+    const userByClientKey = new Map<string, { name: string; client_number: string; email: string }>();
+    try {
       const [usersRes, masterRes]: any = await Promise.allSettled([
         Promise.race([
           pool.query(`SELECT id, name, email, client_number, is_active, created_at FROM users WHERE role = 'CLIENT'`),
@@ -697,36 +432,19 @@ export const clientOverviewService = {
         ]),
       ]);
 
-      const inferLegalForm = (name: string, rawForm?: string): string => {
-        if (rawForm) {
-          if (rawForm.includes('UG')) return 'UG';
-          if (rawForm.includes('GmbH')) return 'GmbH';
-          if (rawForm.toLowerCase().includes('sole') || rawForm.toLowerCase().includes('einzel')) return 'EU';
-          if (rawForm.includes('GbR')) return 'GbR';
-        }
-        if (/\bUG\b/i.test(name)) return 'UG';
-        if (/\bGmbH\b/i.test(name)) return 'GmbH';
-        if (/\bGbR\b/i.test(name)) return 'GbR';
-        if (/\bAG\b/i.test(name)) return 'AG';
-        return 'EU';
-      };
-
-      const findExistingRecord = (cid: string, cNum?: string): ClientDossierRecord | undefined => {
-        if (store[cid]) return store[cid];
-        const cleanNum = (cNum || '').replace(/^KdNr\s*/i, '').trim().toLowerCase();
-        return Object.values(store).find(
-          (r) =>
-            r.client_id.toLowerCase() === cid.toLowerCase() ||
-            (cleanNum !== '' && r.client_number.toLowerCase() === cleanNum)
-        );
-      };
-
-      if (usersRes.status === 'fulfilled' && usersRes.value?.rows) {
+      if (usersRes.status === 'rejected') {
+        console.warn('[ClientOverview] users sync failed:', usersRes.reason?.message || usersRes.reason);
+      } else if (usersRes.value?.rows) {
         for (const u of usersRes.value.rows) {
           const uid = String(u.id || '').trim();
           if (!uid) continue;
           const uNo = String(u.client_number || '').replace(/^KdNr\s*/i, '').trim() || uid.slice(-4).toUpperCase();
-          const uName = String(u.name || 'Client').trim();
+          const uName = String(u.name || '').trim() || `Client ${uNo}`;
+          if (String(u.name || '').trim()) {
+            const meta = { name: String(u.name).trim(), client_number: uNo, email: String(u.email || '') };
+            userByClientKey.set(uid.toLowerCase(), meta);
+            userByClientKey.set(uNo.toLowerCase(), meta);
+          }
           const existing = findExistingRecord(uid, uNo);
           if (!existing) {
             const now = new Date().toISOString();
@@ -739,7 +457,9 @@ export const clientOverviewService = {
                 uName,
                 uNo
               );
-            } catch {}
+            } catch (folderErr: any) {
+              console.warn(`[ClientOverview] folder tree creation failed for ${uid}:`, folderErr?.message || folderErr);
+            }
 
             const createdRec: ClientDossierRecord = {
               client_id: uid,
@@ -786,7 +506,9 @@ export const clientOverviewService = {
         }
       }
 
-      if (masterRes.status === 'fulfilled' && masterRes.value?.rows) {
+      if (masterRes.status === 'rejected') {
+        console.warn('[ClientOverview] company_master_data sync failed:', masterRes.reason?.message || masterRes.reason);
+      } else if (masterRes.value?.rows) {
         for (const m of masterRes.value.rows) {
           const cid = String(m.client_id || '').trim();
           if (!cid) continue;
@@ -817,12 +539,88 @@ export const clientOverviewService = {
           }
         }
       }
+    } catch (err: any) {
+      console.warn('[ClientOverview] users/master sync failed:', err?.message || err);
+    }
 
-      if (dirty) {
-        saveLocalStore(store);
+    // Step c: Always discover real client_ids found in dbService documents
+    try {
+      const docs = await dbService.getAll();
+      for (const doc of docs) {
+        const cid = String(doc?.client_id || '').trim();
+        if (!cid || SEED_IDS_TO_PURGE.has(cid)) continue;
+        const existing = findExistingRecord(cid, cid);
+        const userMatch = userByClientKey.get(cid.toLowerCase());
+        let ruleSettings: { company_name?: string; mandanten_nr?: string } = {};
+        try {
+          ruleSettings = clientRulesService.getClientSettings(cid) || {};
+        } catch (ruleErr: any) {
+          console.warn(`[ClientOverview] clientRules lookup failed for ${cid}:`, ruleErr?.message || ruleErr);
+        }
+        const uNo =
+          userMatch?.client_number ||
+          String(ruleSettings.mandanten_nr || '').trim() ||
+          cid.replace(/^KdNr\s*/i, '').trim() ||
+          cid.slice(-4).toUpperCase();
+        const realName =
+          userMatch?.name ||
+          String(ruleSettings.company_name || '').trim() ||
+          `Client ${uNo}`;
+
+        if (!existing) {
+          const now = new Date().toISOString();
+          store[cid] = {
+            client_id: cid,
+            client_number: uNo,
+            name: realName,
+            status: 'aktiv',
+            legal_form: inferLegalForm(realName),
+            industry: 'General',
+            street: '',
+            zip_city: '',
+            email: userMatch?.email || '',
+            phone: '',
+            tax_office: '',
+            tax_number: '',
+            founded_date: new Date().toLocaleDateString('de-DE'),
+            team_member: 'M. Niazi',
+            comment: '',
+            documents: makeEmptyDocuments(),
+            internal_tasks: makeEmptyTasks(),
+            overdue_invoices_count: 0,
+            unpaid_invoices_count: 0,
+            open_invoices_amount: 0,
+            worst_invoice_stage: 'Paid',
+            todos_open_count: 0,
+            todos_overdue_count: 0,
+            crm_open_count: 0,
+            app_counts: {
+              company_details: { count: 0, urgent: false },
+              contracts: { count: 0, urgent: false },
+              correspondence: { count: 0, urgent: false },
+              bookkeeping: { count: 0, urgent: false },
+              payroll: { count: 0, urgent: false },
+              total_open: 0,
+            },
+            drive_folder_path: '',
+            created_at: now,
+            updated_at: now,
+          };
+          dirty = true;
+        } else if (existing.name.startsWith('Client ') && realName && !realName.startsWith('Client ')) {
+          existing.name = realName;
+          if (!existing.legal_form || existing.legal_form === 'EU') {
+            existing.legal_form = inferLegalForm(realName);
+          }
+          dirty = true;
+        }
       }
-    } catch {
-      // fallback to local store seamlessly
+    } catch (err: any) {
+      console.warn('[ClientOverview] dbService discovery failed:', err?.message || err);
+    }
+
+    if (dirty) {
+      saveLocalStore(store);
     }
     return store;
   },

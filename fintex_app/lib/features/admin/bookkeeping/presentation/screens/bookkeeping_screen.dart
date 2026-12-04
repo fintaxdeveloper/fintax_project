@@ -95,6 +95,7 @@ class _BookkeepingScreenState extends State<BookkeepingScreen> {
     String? entryId,
     String? receiptId,
     required String action,
+    String? queryText,
   }) async {
     if (_busy) return;
     setState(() => _busy = true);
@@ -105,6 +106,7 @@ class _BookkeepingScreenState extends State<BookkeepingScreen> {
       if (entryId != null) 'entry_id': entryId,
       if (receiptId != null) 'receipt_id': receiptId,
       'action': action,
+      if (queryText != null && queryText.trim().isNotEmpty) 'query_text': queryText.trim(),
     });
     if (!mounted) return;
     setState(() => _busy = false);
@@ -622,11 +624,15 @@ class _BookkeepingScreenState extends State<BookkeepingScreen> {
                           child: OutlinedButton.icon(
                             onPressed: _busy
                                 ? null
-                                : () => _performRowAction(
-                                      area: area,
-                                      accountId: accountId,
-                                      monthKey: monthKey,
-                                      action: 'ask_all_open',
+                                : () => _askWithMessageDialog(
+                                      title: _t('Ask client about all open items', 'Mandant zu allen offenen Punkten fragen'),
+                                      onSend: (msg) => _performRowAction(
+                                        area: area,
+                                        accountId: accountId,
+                                        monthKey: monthKey,
+                                        action: 'ask_all_open',
+                                        queryText: msg,
+                                      ),
                                     ),
                             icon: const Icon(Icons.mark_chat_unread_outlined, size: 16),
                             label: Text(_t('Ask all open', 'Alle offenen anfragen')),
@@ -750,10 +756,22 @@ class _BookkeepingScreenState extends State<BookkeepingScreen> {
               style: TextStyle(color: accent, fontSize: 12, fontWeight: FontWeight.w600),
             ),
           ],
+          if (isRequested && (item['client_answer'] ?? '').toString().trim().isEmpty) ...[
+            const SizedBox(height: 4),
+            Text(
+              () {
+                final wf = item['workflow'] is Map ? Map<String, dynamic>.from(item['workflow'] as Map) : null;
+                final w = (wf?['when'] ?? '').toString();
+                final d = w.length >= 10 ? '${w.substring(8, 10)}/${w.substring(5, 7)}' : '';
+                return d.isNotEmpty ? '${_t('requested', 'angefordert')} $d' : _t('requested', 'angefordert');
+              }(),
+              style: const TextStyle(color: Color(0xFFB45309), fontSize: 11.5, fontWeight: FontWeight.w700),
+            ),
+          ],
           if ((item['client_answer'] ?? '').toString().trim().isNotEmpty) ...[
             const SizedBox(height: 4),
             Text(
-              '${_t('Client answer', 'Antwort Mandant')}: ${item['client_answer']}',
+              '${_t('Answer', 'Antwort')}: ${item['client_answer']}',
               style: const TextStyle(color: AppColors.primary, fontSize: 12, fontWeight: FontWeight.w700),
             ),
           ],
@@ -766,13 +784,17 @@ class _BookkeepingScreenState extends State<BookkeepingScreen> {
                 if (status == 'missing') ...[
                   _smallActionBtn(
                     label: _t('Request', 'Anfordern'),
-                    onTap: () => _performRowAction(
-                      area: area,
-                      accountId: accountId,
-                      monthKey: monthKey,
-                      entryId: isReceipt ? null : item['id']?.toString(),
-                      receiptId: isReceipt ? item['id']?.toString() : null,
-                      action: 'request',
+                    onTap: () => _askWithMessageDialog(
+                      title: _t('Request receipt', 'Beleg anfordern'),
+                      onSend: (msg) => _performRowAction(
+                        area: area,
+                        accountId: accountId,
+                        monthKey: monthKey,
+                        entryId: isReceipt ? null : item['id']?.toString(),
+                        receiptId: isReceipt ? item['id']?.toString() : null,
+                        action: 'request',
+                        queryText: msg,
+                      ),
                     ),
                   ),
                   _smallActionBtn(
@@ -790,13 +812,17 @@ class _BookkeepingScreenState extends State<BookkeepingScreen> {
                 if (status == 'problem') ...[
                   _smallActionBtn(
                     label: _t('Ask client', 'Mandant fragen'),
-                    onTap: () => _performRowAction(
-                      area: area,
-                      accountId: accountId,
-                      monthKey: monthKey,
-                      entryId: isReceipt ? null : item['id']?.toString(),
-                      receiptId: isReceipt ? item['id']?.toString() : null,
-                      action: 'ask_client',
+                    onTap: () => _askWithMessageDialog(
+                      title: _t('Ask client', 'Mandant fragen'),
+                      onSend: (msg) => _performRowAction(
+                        area: area,
+                        accountId: accountId,
+                        monthKey: monthKey,
+                        entryId: isReceipt ? null : item['id']?.toString(),
+                        receiptId: isReceipt ? item['id']?.toString() : null,
+                        action: 'ask_client',
+                        queryText: msg,
+                      ),
                     ),
                   ),
                   _smallActionBtn(
@@ -817,6 +843,39 @@ class _BookkeepingScreenState extends State<BookkeepingScreen> {
         ],
       ),
     );
+  }
+
+  Future<void> _askWithMessageDialog({
+    required String title,
+    required Future<void> Function(String msg) onSend,
+  }) async {
+    final ctrl = TextEditingController();
+    final msg = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: AppColors.surface,
+        title: Text(title, style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 16)),
+        content: TextField(
+          controller: ctrl,
+          maxLength: 500,
+          maxLines: 2,
+          decoration: InputDecoration(
+            hintText: _t('Optional message to client...', 'Optionale Nachricht an Mandant...'),
+            border: const OutlineInputBorder(),
+          ),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: Text(_t('Cancel', 'Abbrechen'))),
+          ElevatedButton(
+            onPressed: () => Navigator.pop(ctx, ctrl.text.trim()),
+            style: ElevatedButton.styleFrom(backgroundColor: AppColors.primary, foregroundColor: Colors.white),
+            child: Text(_t('Send', 'Senden')),
+          ),
+        ],
+      ),
+    );
+    ctrl.dispose();
+    if (msg != null) await onSend(msg);
   }
 
   Widget _smallActionBtn({required String label, required VoidCallback onTap}) {
