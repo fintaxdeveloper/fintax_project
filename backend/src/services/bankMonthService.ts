@@ -203,6 +203,28 @@ export interface BankMonthView {
   receipts: BankReceiptView[];
 }
 
+/**
+ * OCR quality check for one receipt record. Returns what could not be read reliably on the page
+ * (empty list = readable). Used only for the client/office view: an unreadable page is reported
+ * as "page N could not be read" instead of a misleading "matches no transaction".
+ */
+export function receiptReadIssues(r: BelegRecord): string[] {
+  const issues: string[] = [];
+  const amount = Math.abs(Number(r.amount) || 0);
+  if (amount < 0.01) issues.push('amount');
+  const bd = String(r.belegdatum || '');
+  const recMonth = Number(r.month) || 0;
+  const dateMonth = /^\d{4}$/.test(bd) ? Number(bd.slice(2, 4)) : 0;
+  if (r.dateUncertain || !dateMonth || (recMonth && dateMonth !== recMonth)) issues.push('date');
+  const partner = String(r.partner || '').trim();
+  const tokens = partner.split(/\s+/).filter(Boolean);
+  const shortTokens = tokens.filter((t) => t.replace(/[^A-Za-zÄÖÜäöüß]/g, '').length <= 2).length;
+  if (!partner || /[{}<>=£|\\~^`§]/.test(partner) || (tokens.length >= 3 && shortTokens / tokens.length >= 0.5)) {
+    issues.push('sender');
+  }
+  return issues;
+}
+
 export const bankMonthService = {
   // ───────────── client answers ("Answer" instead of upload) ─────────────
   getAnswers(clientId: string, monthKey: string): Record<string, { answer: string; answered_at: string; account_id?: string | null }> {
@@ -475,14 +497,21 @@ export const bankMonthService = {
           const matched = usedReceiptIds.has(r.id) || bookedElsewhere.has(r.id);
           const prob = problemReceipts.get(r.id);
           const isSale = r.type === 'QA24_SALE';
+          // OCR could not read this page reliably and nothing booked it -> say which page and what is unreadable
+          const readIssues = usedReceiptIds.has(r.id) || bookedElsewhere.has(r.id) ? [] : receiptReadIssues(r);
+          const pagesLabel = (r.pages || []).length ? `page ${(r.pages || []).join(', ')}` : 'page';
+          const unreadable =
+            readIssues.length > 0
+              ? `${pagesLabel} could not be read clearly (${readIssues.join(', ')}) – please upload a clearer copy`
+              : null;
           return {
             id: r.id,
             date: ddmmToLabel(r.belegdatum),
             filename: r.source_file,
             counterparty: r.partner || '',
             amount: round2(isSale ? Number(r.amount) || 0 : -(Number(r.amount) || 0)),
-            status: prob || (checkPossible && !matched) ? 'problem' : 'matched',
-            problem_reason: prob || (checkPossible && !matched ? 'matches no transaction on the statement' : null),
+            status: prob || unreadable || (checkPossible && !matched) ? 'problem' : 'matched',
+            problem_reason: prob || unreadable || (checkPossible && !matched ? 'matches no transaction on the statement' : null),
           } as BankReceiptView;
         })
         .sort((a, b) => a.date.localeCompare(b.date));
