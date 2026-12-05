@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 import '../../../../../../core/l10n/translations.dart';
@@ -27,10 +28,34 @@ class BankAccountMonthsScreen extends StatefulWidget {
 }
 
 class _BankAccountMonthsScreenState extends State<BankAccountMonthsScreen> {
+  Timer? _pollTimer;
+  Worker? _monthsWorker;
+
   @override
   void initState() {
     super.initState();
-    widget.controller.loadAccountMonths(widget.account);
+    _monthsWorker = ever(widget.controller.accountMonths, (_) => _syncPolling());
+    widget.controller.loadAccountMonths(widget.account).then((_) => _syncPolling());
+  }
+
+  void _syncPolling() {
+    if (!mounted) return;
+    final anyProcessing = widget.controller.accountMonths.any((m) => m.anyProcessing);
+    if (anyProcessing && _pollTimer == null) {
+      _pollTimer = Timer.periodic(const Duration(seconds: 10), (_) {
+        if (mounted) widget.controller.loadAccountMonths(widget.account);
+      });
+    } else if (!anyProcessing && _pollTimer != null) {
+      _pollTimer?.cancel();
+      _pollTimer = null;
+    }
+  }
+
+  @override
+  void dispose() {
+    _pollTimer?.cancel();
+    _monthsWorker?.dispose();
+    super.dispose();
   }
 
   Future<void> _showAnswerDialog(BankMonthModel month, BankEntryModel entry, bool isDe) async {
@@ -174,6 +199,34 @@ class _BankAccountMonthsScreenState extends State<BankAccountMonthsScreen> {
                             month: mo,
                             year: yr,
                             isDe: isDe,
+                          );
+                        },
+                        onUploadStatement: () {
+                          final parts = m.monthKey.split('-');
+                          final yr = int.tryParse(parts.first) ?? DateTime.now().year;
+                          final mo = parts.length > 1 ? (int.tryParse(parts[1]) ?? DateTime.now().month) : DateTime.now().month;
+                          return showBankUploadFlowSheet(
+                            context: context,
+                            controller: widget.controller,
+                            account: widget.account,
+                            month: mo,
+                            year: yr,
+                            isDe: isDe,
+                            forcedType: 'statement',
+                          );
+                        },
+                        onUploadReceipt: () {
+                          final parts = m.monthKey.split('-');
+                          final yr = int.tryParse(parts.first) ?? DateTime.now().year;
+                          final mo = parts.length > 1 ? (int.tryParse(parts[1]) ?? DateTime.now().month) : DateTime.now().month;
+                          return showBankUploadFlowSheet(
+                            context: context,
+                            controller: widget.controller,
+                            account: widget.account,
+                            month: mo,
+                            year: yr,
+                            isDe: isDe,
+                            forcedType: 'receipt',
                           );
                         },
                         onAnswerItem: (entry) => _showAnswerDialog(m, entry, isDe),

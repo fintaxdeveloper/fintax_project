@@ -7,6 +7,7 @@ import {
   bankMonthService,
   BankAccountLite,
   ScopeDataLoader,
+  docYearMonth,
 } from './bankMonthService.js';
 import { reviewService } from './reviewService.js';
 import { monthLockService } from './monthLockService.js';
@@ -82,6 +83,7 @@ export interface RealBookkeepingMonthBlock {
   approved_by: string | null;
   approved_at: string | null;
   zip_filename?: string | null;
+  new_uploads_after_lock: number;
   client_answers: Record<string, any>;
   submission: { note?: string; submitted_at: string } | null;
   entries: RealBookkeepingEntryRow[];
@@ -307,6 +309,13 @@ export const adminBookkeepingService = {
         const needsReviewCount = cachedIssues.filter((iss: any) => !iss?.resolved).length;
         const lockEntry = monthLockService.getLock(clientId, yNum, mNum);
         const isLocked = lockEntry !== null;
+        const newUploadsAfterLock = isLocked
+          ? docs.filter((d) => {
+              if (!d.after_lock) return false;
+              const ym = docYearMonth(d);
+              return ym && ym.year === yNum && ym.month === mNum;
+            }).length
+          : 0;
         const monthStatus: MonthWorkflowStatus = isLocked
           ? 'locked'
           : reviewCalculating
@@ -350,6 +359,7 @@ export const adminBookkeepingService = {
           approved_by: lockEntry?.locked_by || null,
           approved_at: lockEntry?.locked_at || null,
           zip_filename: getApprovedZipForMonth(clientId, m.month_key),
+          new_uploads_after_lock: newUploadsAfterLock,
           client_answers: answers,
           submission,
           entries,

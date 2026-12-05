@@ -21,6 +21,7 @@ Future<String?> showBankUploadFlowSheet({
   required int month, // 1-12
   required int year,
   required bool isDe,
+  String? forcedType, // 'statement' | 'receipt'
 }) async {
   final picker = ImagePicker();
 
@@ -42,9 +43,13 @@ Future<String?> showBankUploadFlowSheet({
           ),
           const SizedBox(height: 4),
           Text(
-            isDe
-                ? 'Kontoauszüge und Belege über denselben Button hochladen'
-                : 'Upload statements and receipts through the same button',
+            forcedType == 'statement'
+                ? (isDe ? 'Kontoauszug hochladen (PDF/CSV)' : 'Upload bank statement (PDF/CSV)')
+                : forcedType == 'receipt'
+                    ? (isDe ? 'Beleg(e) hochladen' : 'Upload receipt(s)')
+                    : (isDe
+                        ? 'Kontoauszüge und Belege über denselben Button hochladen'
+                        : 'Upload statements and receipts through the same button'),
             style: const TextStyle(color: AppColors.textSecondary, fontSize: 12),
           ),
           const SizedBox(height: 16),
@@ -73,94 +78,177 @@ Future<String?> showBankUploadFlowSheet({
       if (photo == null) break;
       pages.add(photo);
       if (!context.mounted) return null;
-      final action = await showDialog<String>(
+      final action = await showModalBottomSheet<String>(
         context: context,
+        isScrollControlled: true,
+        backgroundColor: AppColors.surface,
+        shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
+        ),
         builder: (dCtx) => StatefulBuilder(
-          builder: (dCtx, setDState) => AlertDialog(
-            backgroundColor: AppColors.surface,
-            title: Text(
-              isDe ? 'Scanner (${pages.length} Seite/n)' : 'Scanner (${pages.length} page/s)',
-              style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 16),
-            ),
-            content: SizedBox(
-              width: 300,
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  for (int i = 0; i < pages.length; i++)
-                    ListTile(
-                      dense: true,
-                      leading: const Icon(Icons.image_rounded, color: AppColors.blueIcon),
-                      title: Text('Page ${i + 1}: ${pages[i].name}', maxLines: 1, overflow: TextOverflow.ellipsis),
-                      trailing: IconButton(
-                        icon: const Icon(Icons.delete_outline, color: AppColors.error, size: 18),
-                        onPressed: () {
-                          setDState(() => pages.removeAt(i));
-                          if (pages.isEmpty) Navigator.pop(dCtx, 'cancel');
-                        },
+          builder: (dCtx, setDState) => Padding(
+            padding: const EdgeInsets.fromLTRB(20, 18, 20, 24),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  children: [
+                    Container(
+                      width: 36,
+                      height: 36,
+                      decoration: BoxDecoration(
+                        color: AppColors.blueBox,
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      child: const Icon(Icons.photo_camera_rounded, color: AppColors.blueIcon, size: 19),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            isDe
+                                ? 'Kamera-Scanner (${pages.length} ${pages.length == 1 ? 'Seite' : 'Seiten'})'
+                                : 'Camera Scanner (${pages.length} ${pages.length == 1 ? 'page' : 'pages'})',
+                            style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 16, color: AppColors.textPrimary),
+                          ),
+                          Text(
+                            isDe
+                                ? 'Alle aufgenommenen Bilder werden hier angezeigt'
+                                : 'All captured pages are shown below',
+                            style: const TextStyle(fontSize: 12, color: AppColors.textSecondary),
+                          ),
+                        ],
                       ),
                     ),
-                ],
-              ),
+                  ],
+                ),
+                const SizedBox(height: 14),
+                SizedBox(
+                  height: 138,
+                  child: ListView.separated(
+                    scrollDirection: Axis.horizontal,
+                    itemCount: pages.length,
+                    separatorBuilder: (_, __) => const SizedBox(width: 10),
+                    itemBuilder: (_, i) => Stack(
+                      children: [
+                        Container(
+                          width: 104,
+                          decoration: BoxDecoration(
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(color: AppColors.border),
+                            color: AppColors.background,
+                          ),
+                          clipBehavior: Clip.antiAlias,
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              Expanded(
+                                child: Image.file(
+                                  File(pages[i].path),
+                                  fit: BoxFit.cover,
+                                  errorBuilder: (_, __, ___) => const Center(
+                                    child: Icon(Icons.image_rounded, color: AppColors.blueIcon, size: 32),
+                                  ),
+                                ),
+                              ),
+                              Container(
+                                padding: const EdgeInsets.symmetric(vertical: 4, horizontal: 6),
+                                color: AppColors.surface,
+                                child: Text(
+                                  isDe ? 'Seite ${i + 1}' : 'Page ${i + 1}',
+                                  textAlign: TextAlign.center,
+                                  style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: AppColors.textPrimary),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        Positioned(
+                          top: 4,
+                          right: 4,
+                          child: GestureDetector(
+                            onTap: () {
+                              setDState(() => pages.removeAt(i));
+                              if (pages.isEmpty) Navigator.pop(dCtx, 'cancel');
+                            },
+                            child: Container(
+                              width: 24,
+                              height: 24,
+                              decoration: const BoxDecoration(
+                                color: Color(0xFFEF4444),
+                                shape: BoxShape.circle,
+                              ),
+                              child: const Icon(Icons.close_rounded, color: Colors.white, size: 15),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 16),
+                Row(
+                  children: [
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        onPressed: () => Navigator.pop(dCtx, 'more'),
+                        icon: const Icon(Icons.add_a_photo_rounded, size: 17),
+                        label: Text(
+                          isDe ? 'Weitere Seite' : 'Add page',
+                          style: const TextStyle(fontWeight: FontWeight.w700),
+                        ),
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: AppColors.primary,
+                          side: const BorderSide(color: AppColors.primary),
+                          padding: const EdgeInsets.symmetric(vertical: 12),
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: ElevatedButton.icon(
+                        onPressed: () => Navigator.pop(dCtx, 'done'),
+                        icon: const Icon(Icons.check_rounded, size: 18),
+                        label: Text(
+                          isDe ? 'Fertig (${pages.length})' : 'Done (${pages.length})',
+                          style: const TextStyle(fontWeight: FontWeight.w800),
+                        ),
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: AppColors.primary,
+                          foregroundColor: Colors.white,
+                          padding: const EdgeInsets.symmetric(vertical: 12),
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
             ),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.pop(dCtx, 'more'),
-                child: Text(isDe ? '+ Weitere Seite' : '+ Take another page'),
-              ),
-              ElevatedButton(
-                onPressed: () => Navigator.pop(dCtx, 'done'),
-                style: ElevatedButton.styleFrom(backgroundColor: AppColors.primary, foregroundColor: Colors.white),
-                child: Text(isDe ? 'Fertig' : 'Done'),
-              ),
-            ],
           ),
         ),
       );
       if (action != 'more') break;
     }
     if (pages.isEmpty || !context.mounted) return null;
-    // Ask format: 1 searchable OCR PDF vs separate images
-    final format = await showDialog<String>(
-      context: context,
-      builder: (fCtx) => AlertDialog(
-        backgroundColor: AppColors.surface,
-        title: Text(isDe ? 'Format wählen' : 'Choose format', style: const TextStyle(fontWeight: FontWeight.w800)),
-        content: Text(
-          isDe
-              ? 'Als ein durchsuchbares OCR-PDF (empfohlen) oder als einzelne Bilder hochladen?'
-              : 'Upload as one searchable PDF with OCR (recommended) or separate images?',
-          style: const TextStyle(fontSize: 13, color: AppColors.textSecondary),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(fCtx, 'images'),
-            child: Text(isDe ? 'Einzelne Bilder' : 'Separate images'),
-          ),
-          ElevatedButton(
-            onPressed: () => Navigator.pop(fCtx, 'pdf'),
-            style: ElevatedButton.styleFrom(backgroundColor: AppColors.primary, foregroundColor: Colors.white),
-            child: Text(isDe ? 'OCR-PDF (Empfohlen)' : 'OCR PDF (Recommended)'),
-          ),
-        ],
-      ),
-    );
-    if (format == null) return null;
     for (int i = 0; i < pages.length; i++) {
       final bytes = await pages[i].readAsBytes();
-      final fname = format == 'pdf' && i == 0
-          ? 'Scan_${month}_${year}_OCR.pdf'
+      final fname = pages.length > 1
+          ? 'Scan_${month}_${year}_p${i + 1}_${pages[i].name}'
           : pages[i].name;
-      final detected = await controller.classifyFile(bytes, fname);
+      final detected = forcedType ?? await controller.classifyFile(bytes, fname);
       candidates.add(_UploadCandidate(filename: fname, bytes: bytes, type: detected));
-      if (format == 'pdf') break;
     }
   } else if (source == 'gallery') {
     final picked = await picker.pickMultiImage(imageQuality: 88);
     if (picked.isEmpty) return null;
     for (final p in picked) {
       final bytes = await p.readAsBytes();
-      final detected = await controller.classifyFile(bytes, p.name);
+      final detected = forcedType ?? await controller.classifyFile(bytes, p.name);
       candidates.add(_UploadCandidate(filename: p.name, bytes: bytes, type: detected));
     }
   } else {
@@ -177,14 +265,14 @@ Future<String?> showBankUploadFlowSheet({
         bytes = await File(pf.path!).readAsBytes();
       }
       if (bytes == null) continue;
-      final detected = await controller.classifyFile(bytes, pf.name);
+      final detected = forcedType ?? await controller.classifyFile(bytes, pf.name);
       candidates.add(_UploadCandidate(filename: pf.name, bytes: bytes, type: detected));
     }
   }
 
   if (candidates.isEmpty || !context.mounted) return null;
 
-  // Step 2: "What did you upload?" — confirm or switch type per file
+  // Step 2: Confirmation before uploading
   final confirmed = await showModalBottomSheet<bool>(
     context: context,
     isScrollControlled: true,
@@ -200,64 +288,123 @@ Future<String?> showBankUploadFlowSheet({
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             Text(
-              isDe ? 'Was haben Sie hochgeladen?' : 'What did you upload?',
+              forcedType != null
+                  ? (isDe ? 'Wirklich absenden?' : 'Are you sure you want to submit?')
+                  : (isDe ? 'Was haben Sie hochgeladen?' : 'What did you upload?'),
               style: const TextStyle(color: AppColors.textPrimary, fontSize: 17, fontWeight: FontWeight.w900),
             ),
             const SizedBox(height: 4),
             Text(
-              isDe
-                  ? 'Automatisch erkannt – bei Bedarf pro Datei umschalten:'
-                  : 'Classified automatically – confirm or switch type per file:',
+              forcedType != null
+                  ? (isDe
+                      ? '${candidates.length} Datei(en) für ${forcedType == 'statement' ? 'Kontoauszug' : 'Belege'} hochladen:'
+                      : '${candidates.length} file(s) ready to submit as ${forcedType == 'statement' ? 'Bank Statement' : 'Receipt'}:')
+                  : (isDe
+                      ? 'Automatisch erkannt – bei Bedarf pro Datei umschalten:'
+                      : 'Classified automatically – confirm or switch type per file:'),
               style: const TextStyle(color: AppColors.textSecondary, fontSize: 12),
             ),
             const SizedBox(height: 14),
-            for (final cand in candidates)
-              Container(
-                margin: const EdgeInsets.only(bottom: 10),
-                padding: const EdgeInsets.all(12),
-                decoration: BoxDecoration(
-                  color: AppColors.background,
-                  borderRadius: BorderRadius.circular(12),
-                  border: Border.all(color: AppColors.border),
-                ),
-                child: Row(
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxHeight: 240),
+              child: SingleChildScrollView(
+                child: Column(
                   children: [
-                    Expanded(
-                      child: Text(
-                        cand.filename,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
+                    for (final cand in candidates)
+                      Container(
+                        margin: const EdgeInsets.only(bottom: 8),
+                        padding: const EdgeInsets.all(10),
+                        decoration: BoxDecoration(
+                          color: AppColors.background,
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(color: AppColors.border),
+                        ),
+                        child: Row(
+                          children: [
+                            const Icon(Icons.insert_drive_file_rounded, size: 18, color: AppColors.blueIcon),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                cand.filename,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
+                              ),
+                            ),
+                            if (forcedType == null) ...[
+                              const SizedBox(width: 8),
+                              ChoiceChip(
+                                label: Text(isDe ? 'Auszug' : 'Statement', style: const TextStyle(fontSize: 11)),
+                                selected: cand.type == 'statement',
+                                onSelected: (_) => setCState(() => cand.type = 'statement'),
+                              ),
+                              const SizedBox(width: 6),
+                              ChoiceChip(
+                                label: Text(isDe ? 'Beleg' : 'Receipt', style: const TextStyle(fontSize: 11)),
+                                selected: cand.type == 'receipt',
+                                onSelected: (_) => setCState(() => cand.type = 'receipt'),
+                              ),
+                            ] else ...[
+                              const SizedBox(width: 8),
+                              Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                                decoration: BoxDecoration(
+                                  color: AppColors.blueBox,
+                                  borderRadius: BorderRadius.circular(8),
+                                ),
+                                child: Text(
+                                  forcedType == 'statement'
+                                      ? (isDe ? 'Kontoauszug' : 'Statement')
+                                      : (isDe ? 'Beleg' : 'Receipt'),
+                                  style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: AppColors.blueIcon),
+                                ),
+                              ),
+                            ],
+                          ],
+                        ),
                       ),
-                    ),
-                    const SizedBox(width: 8),
-                    ChoiceChip(
-                      label: Text(isDe ? 'Auszug' : 'Statement', style: const TextStyle(fontSize: 11)),
-                      selected: cand.type == 'statement',
-                      onSelected: (_) => setCState(() => cand.type = 'statement'),
-                    ),
-                    const SizedBox(width: 6),
-                    ChoiceChip(
-                      label: Text(isDe ? 'Beleg' : 'Receipt', style: const TextStyle(fontSize: 11)),
-                      selected: cand.type == 'receipt',
-                      onSelected: (_) => setCState(() => cand.type = 'receipt'),
-                    ),
                   ],
                 ),
               ),
-            const SizedBox(height: 10),
-            ElevatedButton(
-              onPressed: () => Navigator.pop(cCtx, true),
-              style: ElevatedButton.styleFrom(
-                backgroundColor: AppColors.primary,
-                foregroundColor: Colors.white,
-                padding: const EdgeInsets.symmetric(vertical: 14),
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-              ),
-              child: Text(
-                isDe ? 'Bestätigen & Hochladen' : 'Confirm & Upload',
-                style: const TextStyle(fontWeight: FontWeight.w800),
-              ),
+            ),
+            const SizedBox(height: 12),
+            Row(
+              children: [
+                Expanded(
+                  child: OutlinedButton(
+                    onPressed: () => Navigator.pop(cCtx, false),
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: AppColors.textSecondary,
+                      side: const BorderSide(color: AppColors.border),
+                      padding: const EdgeInsets.symmetric(vertical: 14),
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                    ),
+                    child: Text(
+                      isDe ? 'Abbrechen' : 'Cancel',
+                      style: const TextStyle(fontWeight: FontWeight.w700),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  flex: 2,
+                  child: ElevatedButton(
+                    onPressed: () => Navigator.pop(cCtx, true),
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: AppColors.primary,
+                      foregroundColor: Colors.white,
+                      padding: const EdgeInsets.symmetric(vertical: 14),
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                    ),
+                    child: Text(
+                      forcedType != null
+                          ? (isDe ? 'Ja, absenden' : 'Yes, submit')
+                          : (isDe ? 'Bestätigen & Hochladen' : 'Confirm & Upload'),
+                      style: const TextStyle(fontWeight: FontWeight.w800),
+                    ),
+                  ),
+                ),
+              ],
             ),
           ],
         ),

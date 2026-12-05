@@ -1,13 +1,12 @@
+
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 import '../../../../../../core/l10n/translations.dart';
 import '../../../../../../core/theme/app_colors.dart';
-import '../../../../../../core/widgets/app_snackbar.dart';
 import '../../../../authentication/models/user_model.dart';
 import '../../logic/controllers/bank_controller.dart';
 import '../widgets/bank_account_row_widget.dart';
 import '../widgets/bank_add_account_sheet.dart';
-import '../widgets/bank_upload_flow_sheet.dart';
 import 'bank_account_months_screen.dart';
 
 class BankScreen extends StatefulWidget {
@@ -27,8 +26,6 @@ class BankScreen extends StatefulWidget {
 }
 
 class _BankScreenState extends State<BankScreen> {
-  final TextEditingController _noteController = TextEditingController();
-
   static const _monthsEn = [
     'January', 'February', 'March', 'April', 'May', 'June',
     'July', 'August', 'September', 'October', 'November', 'December',
@@ -37,12 +34,6 @@ class _BankScreenState extends State<BankScreen> {
     'Januar', 'Februar', 'März', 'April', 'Mai', 'Juni',
     'Juli', 'August', 'September', 'Oktober', 'November', 'Dezember',
   ];
-
-  @override
-  void dispose() {
-    _noteController.dispose();
-    super.dispose();
-  }
 
   @override
   Widget build(BuildContext context) {
@@ -198,14 +189,6 @@ class _BankScreenState extends State<BankScreen> {
                                       ),
                                     ),
                                   ),
-                                  onUpload: () => showBankUploadFlowSheet(
-                                    context: context,
-                                    controller: controller,
-                                    account: acc,
-                                    month: monthIdx + 1,
-                                    year: widget.year,
-                                    isDe: isDe,
-                                  ),
                                 ),
                                 const SizedBox(height: 10),
                               ],
@@ -221,86 +204,6 @@ class _BankScreenState extends State<BankScreen> {
                           style: const TextStyle(color: AppColors.textSecondary, fontSize: 12),
                         ),
                       ],
-                    ),
-                  ),
-                  const SizedBox(height: 18),
-
-                  // Note for the tax office (optional)
-                  Text(
-                    isDe ? 'Notiz für die Steuerkanzlei (optional)' : 'Note for the tax office (optional)',
-                    style: const TextStyle(color: AppColors.textPrimary, fontSize: 14, fontWeight: FontWeight.w700),
-                  ),
-                  const SizedBox(height: 8),
-                  TextField(
-                    controller: _noteController,
-                    maxLines: 2,
-                    decoration: InputDecoration(
-                      hintText: isDe
-                          ? 'z. B. Zwei Belege gehören zur Reise nach München'
-                          : 'e.g. Two receipts belong to the trip to Munich',
-                      filled: true,
-                      fillColor: AppColors.surface,
-                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(14)),
-                    ),
-                  ),
-                  const SizedBox(height: 18),
-
-                  // Send to tax office
-                  Obx(() {
-                    final sentAt = controller.data.value.submittedAt;
-                    if (controller.data.value.closed) {
-                      return Padding(
-                        padding: const EdgeInsets.only(bottom: 10),
-                        child: Text(
-                          isDe
-                              ? 'Monat abgeschlossen – Ergänzungen bitte mit FinTax abstimmen.'
-                              : 'Month closed – please agree additions with FinTax.',
-                          style: const TextStyle(color: AppColors.textSecondary, fontSize: 12.5, fontWeight: FontWeight.w600),
-                        ),
-                      );
-                    }
-                    if (sentAt == null || sentAt.isEmpty) return const SizedBox.shrink();
-                    return Padding(
-                      padding: const EdgeInsets.only(bottom: 10),
-                      child: Text(
-                        isDe ? 'Bereits an FinTax gesendet ✓' : 'Already sent to FinTax ✓',
-                        style: const TextStyle(color: Color(0xFF10B981), fontSize: 12.5, fontWeight: FontWeight.w700),
-                      ),
-                    );
-                  }),
-                  SizedBox(
-                    height: 52,
-                    child: ElevatedButton.icon(
-                      onPressed: () async {
-                        if (controller.isSubmitting.value || controller.data.value.closed) return;
-                        final ok = await controller.submitMonth(_noteController.text);
-                        if (!context.mounted) return;
-                        if (ok) {
-                          _noteController.clear();
-                          AppSnackbar.success(
-                            context,
-                            isDe
-                                ? 'Monat $monthLabel ${widget.year} für Bank an FinTax gesendet!'
-                                : '$monthLabel ${widget.year} submitted for Bank!',
-                          );
-                        } else {
-                          AppSnackbar.error(
-                            context,
-                            isDe ? 'Senden fehlgeschlagen – bitte erneut versuchen.' : 'Sending failed – please try again.',
-                          );
-                        }
-                      },
-                      icon: const Icon(Icons.send_rounded, size: 19),
-                      label: Text(
-                        isDe ? 'An Steuerkanzlei senden' : 'Send to tax office',
-                        style: const TextStyle(fontSize: 15.5, fontWeight: FontWeight.w800),
-                      ),
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: const Color(0xFF10B981),
-                        foregroundColor: Colors.white,
-                        elevation: 0,
-                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-                      ),
                     ),
                   ),
                 ],

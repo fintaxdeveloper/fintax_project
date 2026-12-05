@@ -74,6 +74,8 @@ class BankEntryModel {
   final String? fintaxQuery;
   final String? requestedAt;
   final String? lineKey;
+  final String? processingStatus; // 'processing' | 'read' | 'failed'
+  final String? processingError;
 
   const BankEntryModel({
     required this.id,
@@ -87,6 +89,8 @@ class BankEntryModel {
     this.fintaxQuery,
     this.requestedAt,
     this.lineKey,
+    this.processingStatus,
+    this.processingError,
   });
 
   factory BankEntryModel.fromMap(Map<String, dynamic> m) => BankEntryModel(
@@ -101,6 +105,8 @@ class BankEntryModel {
         fintaxQuery: m['fintax_query']?.toString(),
         requestedAt: m['requested_at']?.toString(),
         lineKey: m['line_key']?.toString(),
+        processingStatus: m['processing_status']?.toString(),
+        processingError: m['processing_error']?.toString(),
       );
 }
 
@@ -112,6 +118,8 @@ class BankReceiptModel {
   final double amount;
   final String status; // 'matched' | 'problem'
   final String? problemReason;
+  final String? processingStatus;
+  final String? processingError;
 
   const BankReceiptModel({
     required this.id,
@@ -121,6 +129,8 @@ class BankReceiptModel {
     required this.amount,
     required this.status,
     this.problemReason,
+    this.processingStatus,
+    this.processingError,
   });
 
   factory BankReceiptModel.fromMap(Map<String, dynamic> m) => BankReceiptModel(
@@ -131,6 +141,8 @@ class BankReceiptModel {
         amount: (m['amount'] as num?)?.toDouble() ?? 0.0,
         status: (m['status'] ?? 'matched').toString(),
         problemReason: m['problem_reason']?.toString(),
+        processingStatus: m['processing_status']?.toString(),
+        processingError: m['processing_error']?.toString(),
       );
 }
 
@@ -139,6 +151,8 @@ class BankMonthModel {
   final String labelEn;
   final String labelDe;
   final String? statementPdf;
+  final String? statementProcessingStatus;
+  final String? statementProcessingError;
   final bool csvGenerated;
   final List<BankEntryModel> entries;
   final List<BankReceiptModel> receipts;
@@ -148,6 +162,8 @@ class BankMonthModel {
     required this.labelEn,
     required this.labelDe,
     this.statementPdf,
+    this.statementProcessingStatus,
+    this.statementProcessingError,
     required this.csvGenerated,
     required this.entries,
     required this.receipts,
@@ -156,6 +172,10 @@ class BankMonthModel {
   int get missingCount => entries.where((e) => e.status == 'missing' || e.status == 'requested').length;
   int get problemCount => entries.where((e) => e.status == 'problem').length + receipts.where((r) => r.status == 'problem').length;
   int get matchedCount => entries.where((e) => e.status == 'matched' || e.status == 'no_receipt_needed').length;
+  bool get anyProcessing =>
+      statementProcessingStatus == 'processing' ||
+      entries.any((e) => e.processingStatus == 'processing') ||
+      receipts.any((r) => r.processingStatus == 'processing');
 
   factory BankMonthModel.fromMap(Map<String, dynamic> m) {
     final rawEntries = (m['entries'] as List?) ?? [];
@@ -165,6 +185,8 @@ class BankMonthModel {
       labelEn: (m['label_en'] ?? m['month_key'] ?? '').toString(),
       labelDe: (m['label_de'] ?? m['month_key'] ?? '').toString(),
       statementPdf: m['statement_pdf']?.toString(),
+      statementProcessingStatus: m['statement_processing_status']?.toString(),
+      statementProcessingError: m['statement_processing_error']?.toString(),
       csvGenerated: m['csv_generated'] == true,
       entries: rawEntries.whereType<Map>().map((e) => BankEntryModel.fromMap(Map<String, dynamic>.from(e))).toList(),
       receipts: rawReceipts.whereType<Map>().map((e) => BankReceiptModel.fromMap(Map<String, dynamic>.from(e))).toList(),

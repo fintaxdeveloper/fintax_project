@@ -6,6 +6,8 @@ class BankMonthAccordionWidget extends StatefulWidget {
   final BankMonthModel month;
   final bool isDe;
   final Future<String?> Function() onUploadForMonth;
+  final Future<String?> Function()? onUploadStatement;
+  final Future<String?> Function()? onUploadReceipt;
   final void Function(BankEntryModel entry) onAnswerItem;
   final Future<bool> Function(BankEntryModel entry, String text, {String? documentId})? onSendQuestionAnswer;
 
@@ -14,6 +16,8 @@ class BankMonthAccordionWidget extends StatefulWidget {
     required this.month,
     required this.isDe,
     required this.onUploadForMonth,
+    this.onUploadStatement,
+    this.onUploadReceipt,
     required this.onAnswerItem,
     this.onSendQuestionAnswer,
   });
@@ -187,9 +191,37 @@ class _BankMonthAccordionWidgetState extends State<BankMonthAccordionWidget> {
                     ),
                   ),
                   const SizedBox(height: 10),
-                  if (_tab == 0)
-                    for (final e in m.entries) _buildStatementRow(e)
-                  else
+                  if (_tab == 0) ...[
+                    if (hasStmt)
+                      Container(
+                        margin: const EdgeInsets.only(bottom: 8),
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFF0FDF4),
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(color: const Color(0xFFBBF7D0)),
+                        ),
+                        child: Row(
+                          children: [
+                            const Icon(Icons.description_rounded, size: 16, color: Color(0xFF15803D)),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                m.statementPdf!,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: Color(0xFF15803D)),
+                              ),
+                            ),
+                            if (m.statementProcessingStatus != null) ...[
+                              const SizedBox(width: 6),
+                              _processingChip(m.statementProcessingStatus!, m.statementProcessingError, de),
+                            ],
+                          ],
+                        ),
+                      ),
+                    for (final e in m.entries) _buildStatementRow(e),
+                  ] else
                     for (final r in m.receipts) _buildReceiptRow(r),
 
                   const SizedBox(height: 12),
@@ -205,17 +237,50 @@ class _BankMonthAccordionWidgetState extends State<BankMonthAccordionWidget> {
                       ),
                     )
                   else
-                    ElevatedButton(
-                      onPressed: widget.onUploadForMonth,
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: AppColors.primary,
-                        foregroundColor: Colors.white,
-                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                      ),
-                      child: Text(
-                        de ? 'Für ${m.labelDe} hochladen' : 'Upload for ${m.labelEn}',
-                        style: const TextStyle(fontWeight: FontWeight.w800),
-                      ),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: ElevatedButton.icon(
+                            onPressed: () async {
+                              await (widget.onUploadStatement ?? widget.onUploadForMonth)();
+                            },
+                            icon: const Icon(Icons.account_balance_wallet_outlined, size: 16),
+                            label: Text(
+                              de ? 'Kontoauszug' : 'Bank Statement',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800),
+                            ),
+                            style: ElevatedButton.styleFrom(
+                              backgroundColor: AppColors.primary,
+                              foregroundColor: Colors.white,
+                              padding: const EdgeInsets.symmetric(vertical: 11, horizontal: 8),
+                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: OutlinedButton.icon(
+                            onPressed: () async {
+                              await (widget.onUploadReceipt ?? widget.onUploadForMonth)();
+                            },
+                            icon: const Icon(Icons.receipt_long_rounded, size: 16),
+                            label: Text(
+                              de ? 'Beleg hochladen' : 'Add Receipt',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800),
+                            ),
+                            style: OutlinedButton.styleFrom(
+                              foregroundColor: AppColors.primary,
+                              side: const BorderSide(color: AppColors.primary),
+                              padding: const EdgeInsets.symmetric(vertical: 11, horizontal: 8),
+                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                            ),
+                          ),
+                        ),
+                      ],
                     ),
                 ],
               ),
@@ -434,27 +499,61 @@ class _BankMonthAccordionWidgetState extends State<BankMonthAccordionWidget> {
     );
   }
 
+  Widget _processingChip(String status, String? errorReason, bool de) {
+    final isProc = status == 'processing';
+    final isFail = status == 'failed';
+    final bg = isProc
+        ? const Color(0xFFFEF3C7)
+        : (isFail ? const Color(0xFFFEE2E2) : const Color(0xFFDCFCE7));
+    final fg = isProc
+        ? const Color(0xFFB45309)
+        : (isFail ? const Color(0xFFB91C1C) : const Color(0xFF15803D));
+    final label = isProc
+        ? (de ? 'Wird gelesen…' : 'Reading…')
+        : isFail
+            ? (de
+                ? 'Nicht lesbar – bitte neu hochladen${errorReason != null && errorReason.isNotEmpty ? ' ($errorReason)' : ''}'
+                : 'Unreadable – please re-upload${errorReason != null && errorReason.isNotEmpty ? ' ($errorReason)' : ''}')
+            : (de ? 'Gelesen ✓' : 'Read ✓');
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2.5),
+      decoration: BoxDecoration(color: bg, borderRadius: BorderRadius.circular(999)),
+      child: Text(label, style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w700, color: fg)),
+    );
+  }
+
   Widget _buildReceiptRow(BankReceiptModel r) {
     final isProblem = r.status == 'problem';
+    final de = widget.isDe;
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 4),
-      child: Row(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Icon(
-            isProblem ? Icons.warning_amber_rounded : Icons.receipt_long_rounded,
-            size: 16,
-            color: isProblem ? const Color(0xFFB45309) : AppColors.blueIcon,
+          Row(
+            children: [
+              Icon(
+                isProblem ? Icons.warning_amber_rounded : Icons.receipt_long_rounded,
+                size: 16,
+                color: isProblem ? const Color(0xFFB45309) : AppColors.blueIcon,
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  '${r.date} · ${r.filename}',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                ),
+              ),
+              Text('${r.amount.toStringAsFixed(2)} €', style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700)),
+            ],
           ),
-          const SizedBox(width: 8),
-          Expanded(
-            child: Text(
-              '${r.date} · ${r.filename}',
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+          if (r.processingStatus != null)
+            Padding(
+              padding: const EdgeInsets.only(left: 24, top: 3),
+              child: _processingChip(r.processingStatus!, r.processingError, de),
             ),
-          ),
-          Text('${r.amount.toStringAsFixed(2)} €', style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700)),
         ],
       ),
     );

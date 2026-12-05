@@ -144,6 +144,9 @@ export interface DocumentRecord {
   is_duplicate?: boolean;
   duplicate_of_id?: string;
   status: DocumentStatus;
+  processing_status?: 'processing' | 'read' | 'failed';
+  processing_error?: string | null;
+  after_lock?: boolean;
   extracted_data?: ExtractedInvoiceData;
   validation_issues?: ValidationIssue[];
   staff_notes?: string;

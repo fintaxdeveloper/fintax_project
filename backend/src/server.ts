@@ -780,11 +780,37 @@ app.get('/api/bank/account-months', async (req: AuthenticatedRequest, res) => {
       loadScope: loadBankMonthScope,
     });
     const normDdMm = (d: string) => String(d || '').replace(/[^0-9]/g, '').slice(0, 4);
+    const docById = new Map(docs.map((d) => [d.id, d] as const));
+    const docByFilename = new Map<string, DocumentRecord>();
+    for (const d of docs) {
+      if (d.original_filename) docByFilename.set(d.original_filename.toLowerCase(), d);
+    }
+    const processingMetaOf = (d?: DocumentRecord | null): { processing_status: 'processing' | 'read' | 'failed'; processing_error: string | null } => {
+      if (!d) return { processing_status: 'read', processing_error: null };
+      if (d.processing_status === 'processing' || d.processing_status === 'read' || d.processing_status === 'failed') {
+        return { processing_status: d.processing_status, processing_error: d.processing_error || null };
+      }
+      if (d.status === 'PROCESSING') return { processing_status: 'processing', processing_error: null };
+      if (d.status === 'NEEDS_ATTENTION' && /AI Fehler|unreadable|unleserlich|not a bank statement/i.test(String(d.staff_notes || ''))) {
+        return { processing_status: 'failed', processing_error: String(d.staff_notes || 'unreadable scan').slice(0, 160) };
+      }
+      return { processing_status: 'read', processing_error: null };
+    };
     const months = rawMonths.map((m) => {
       const wfMap = getWorkflowForMonth(clientId, m.month_key);
       const pwList = getPaperworkQuestionsForMonth(clientId, m.month_key);
       let openQueries = 0;
+      const stmtDoc = m.statement_pdf ? docByFilename.get(String(m.statement_pdf).toLowerCase()) : undefined;
+      const stmtProc = processingMetaOf(stmtDoc);
+      const receipts = m.receipts.map((r: any) => {
+        const rDoc = (r.document_id && docById.get(String(r.document_id))) ||
+          docByFilename.get(String(r.filename || r.source_file || '').toLowerCase());
+        const rProc = processingMetaOf(rDoc);
+        return { ...r, ...rProc };
+      });
       const entries = m.entries.map((e) => {
+        const eDoc = e.receipt_filename ? docByFilename.get(String(e.receipt_filename).toLowerCase()) : undefined;
+        const eProc = eDoc ? processingMetaOf(eDoc) : {};
         if (e.status !== 'matched' && e.status !== 'no_receipt_needed') {
           const pwMatch =
             pwList.find((pw) => pw.lineKey === e.id) ||
@@ -798,6 +824,7 @@ app.get('/api/bank/account-months', async (req: AuthenticatedRequest, res) => {
             if (pwMatch.status === 'answered') {
               return {
                 ...e,
+                ...eProc,
                 status: 'answered' as const,
                 line_key: pwMatch.lineKey,
                 fintax_query: pwMatch.fintax_query,
@@ -810,6 +837,7 @@ app.get('/api/bank/account-months', async (req: AuthenticatedRequest, res) => {
             openQueries++;
             return {
               ...e,
+              ...eProc,
               status: e.status === 'missing' ? ('requested' as const) : e.status,
               line_key: pwMatch.lineKey,
               fintax_query: pwMatch.fintax_query,
@@ -821,16 +849,20 @@ app.get('/api/bank/account-months', async (req: AuthenticatedRequest, res) => {
             openQueries++;
             return {
               ...e,
+              ...eProc,
               status: e.status === 'missing' ? ('requested' as const) : e.status,
               fintax_query: wf.query_text || null,
               requested_at: wf.when,
             };
           }
         }
-        return e;
+        return { ...e, ...eProc };
       });
       return {
         ...m,
+        statement_processing_status: stmtProc.processing_status,
+        statement_processing_error: stmtProc.processing_error,
+        receipts,
         entries,
         open_queries: openQueries,
       };
@@ -3565,6 +3597,30 @@ app.post('/api/documents/upload', upload.single('document'), async (req, res) =>
       __lap('CSV export done (TOTAL)');
       const { updated, isDuplicate, year, monthFolder, driveTargetFolder, finalRelativeFolder, generatedCsvFileName, monthlyCsvFileName, reviewReport } = single;
 
+      // TASK F: Re-index client belegs & schedule background Review Gate recalc (or mark after_lock if locked)
+      try {
+        await belegIndexService.ensureClientIndexed(clientId, dbService.getAll());
+        const docYm = googleDriveService.resolveYearAndMonth(extracted?.invoice_date, originalname, reqYear, reqMonth);
+        const docYear = Number(docYm.year) || new Date().getFullYear();
+        const docMonthNum = Number(docYm.monthNum) || (new Date().getMonth() + 1);
+        const isMonthLocked = monthLockService.isLocked(clientId, docYear, docMonthNum);
+        dbService.update(docId, {
+          processing_status: 'read',
+          processing_error: null,
+          ...(isMonthLocked ? { after_lock: true } : {}),
+        });
+        if (isMonthLocked) {
+          console.log(`[Upload Processing] ${docId}: processing -> read -> after_lock (${clientId}|${docYear}|${docMonthNum} locked)`);
+        } else {
+          const gateKey = `${clientId}|${docYear}|${docMonthNum}`;
+          monthGateCache.delete(gateKey);
+          scheduleMonthGate(gateKey, true);
+          console.log(`[Upload Processing] ${docId}: processing -> read -> month gate scheduled (${gateKey})`);
+        }
+      } catch (postErr: any) {
+        console.warn(`[Upload Processing] ${docId} post-index/gate warning:`, postErr?.message || postErr);
+      }
+
       // NOTE: Qwen review advice is NOT started automatically anymore. Running the text model in the
       // background while the next PDF is being vision-scanned forced the GPU to swap models
       // (qwen ⇄ minicpm-v) and caused HeadersTimeout errors + very slow uploads.
@@ -3610,8 +3666,11 @@ app.post('/api/documents/upload', upload.single('document'), async (req, res) =>
       console.error('AI processing error:', aiError);
       const failed = dbService.update(docId, {
         status: 'NEEDS_ATTENTION',
+        processing_status: 'failed',
+        processing_error: String(aiError?.message || 'unreadable scan').slice(0, 160),
         staff_notes: `AI Fehler: ${aiError?.message || 'Unbekannter Fehler'}`,
       });
+      console.log(`[Upload Processing] ${docId}: processing -> failed (${aiError?.message || 'unknown'})`);
       return res.status(201).json({
         message: 'Upload gespeichert, manuelle Prüfung erforderlich.',
         document: failed,

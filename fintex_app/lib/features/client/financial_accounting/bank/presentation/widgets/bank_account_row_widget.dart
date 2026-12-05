@@ -6,14 +6,14 @@ class BankAccountRowWidget extends StatelessWidget {
   final BankAccountSlotModel account;
   final bool isDe;
   final VoidCallback onTapAccount;
-  final VoidCallback onUpload;
+  final VoidCallback? onUpload;
 
   const BankAccountRowWidget({
     super.key,
     required this.account,
     required this.isDe,
     required this.onTapAccount,
-    required this.onUpload,
+    this.onUpload,
   });
 
   @override
@@ -65,8 +65,6 @@ class BankAccountRowWidget extends StatelessWidget {
                             ),
                           ),
                         ),
-                        const SizedBox(width: 4),
-                        const Icon(Icons.chevron_right_rounded, size: 16, color: AppColors.textTertiary),
                       ],
                     ),
                     const SizedBox(height: 5),
@@ -105,21 +103,8 @@ class BankAccountRowWidget extends StatelessWidget {
                   ],
                 ),
               ),
-              const SizedBox(width: 10),
-              ElevatedButton(
-                onPressed: onUpload,
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: AppColors.primary,
-                  foregroundColor: Colors.white,
-                  elevation: 0,
-                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                ),
-                child: Text(
-                  isDe ? 'Hochladen' : 'Upload',
-                  style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w800),
-                ),
-              ),
+              const SizedBox(width: 8),
+              const Icon(Icons.chevron_right_rounded, size: 20, color: AppColors.textTertiary),
             ],
           ),
         ),

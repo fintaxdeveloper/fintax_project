@@ -708,6 +708,8 @@ export const exportService = {
     bookingCount: number;
     monthlyItems: BookingItem[];
     reviewReport: ReviewReport;
+    /** Kasse 1000 opening balance used for this month (needed to restore it for locked months). */
+    kasseOpeningBalance?: number;
   } {
     const yearNum = Number(targetYear) || new Date().getFullYear();
     const monthNum = targetMonth >= 1 && targetMonth <= 12 ? targetMonth : new Date().getMonth() + 1;
@@ -929,6 +931,36 @@ export const exportService = {
         kasseOpeningBalance = activeLock.kasse_opening_balance;
       }
       lineKeys = reviewService.assignLineKeys(allMonthlyItems);
+      // A locked month was approved through the Review Gate: every frozen line was confirmed at that moment.
+      // The frozen snapshot carries no Beleg links / saved answers, so without this every former question
+      // (refund account, large cash, unknown payee) would re-open and block the approved month.
+      for (const it of allMonthlyItems) {
+        const k = lineKeys.get(it);
+        if (k && !resolvedKeys.has(k)) {
+          resolvedKeys.set(k, {
+            action: 'ACCEPT',
+            gegenkonto: it.gegenkonto,
+            buCode: it.buCode || '',
+            note: 'Frozen at month approval',
+            resolved_by: activeLock.locked_by || 'month-lock',
+            resolved_at: activeLock.locked_at,
+          });
+        }
+      }
+      // Older locks were stored without the Kasse opening balance -> restore it from a read-only recompute.
+      if (activeLock.kasse_opening_balance === undefined) {
+        try {
+          const fresh = this.generateDocumentAndMonthlySKR03Csv(doc, allDocs, yearNum, monthNum, {
+            allowBlocked: true,
+            writeFiles: false,
+            ignoreLock: true,
+            _openingMemo: (opts as any)._openingMemo,
+          } as any);
+          if (typeof fresh.kasseOpeningBalance === 'number') kasseOpeningBalance = fresh.kasseOpeningBalance;
+        } catch (lockOpenErr) {
+          console.warn(`[MonthLock] Kasse opening recompute for ${yearNum}-${monthPadded} failed:`, lockOpenErr);
+        }
+      }
       console.log(`[MonthLock] ${yearNum}-${monthPadded} (${doc.client_id}) is LOCKED — serving frozen snapshot (${allMonthlyItems.length} rows, locked_at=${activeLock.locked_at})`);
     } else {
       if (officialMonthBookings && officialMonthBookings.length > 0) {
@@ -3507,6 +3539,7 @@ export const exportService = {
         bookingCount: activeRows.length,
         monthlyItems: allMonthlyItems,
         reviewReport,
+        kasseOpeningBalance,
       };
     }
 
@@ -3570,6 +3603,7 @@ export const exportService = {
       bookingCount: activeRows.length,
       monthlyItems: allMonthlyItems,
       reviewReport,
+      kasseOpeningBalance,
     };
   },
 

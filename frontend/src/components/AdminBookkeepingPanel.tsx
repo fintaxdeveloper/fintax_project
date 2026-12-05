@@ -85,6 +85,7 @@ interface FibuMonthBlock {
   approved_by?: string | null;
   approved_at?: string | null;
   zip_filename?: string | null;
+  new_uploads_after_lock?: number;
 }
 
 interface FibuBankAccount {
@@ -501,6 +502,13 @@ export const AdminBookkeepingPanel: React.FC<{
                     <span style={{ fontSize: '0.7rem', color: '#475569', fontWeight: 600 }}>
                       {isDe ? 'Vom Mandanten gesendet am ' : 'Client submitted on '}
                       {new Date(month.client_submitted_at).toLocaleDateString(isDe ? 'de-DE' : 'en-GB')}
+                    </span>
+                  )}
+                  {month.month_status === 'locked' && (month.new_uploads_after_lock ?? 0) > 0 && (
+                    <span style={{ padding: '2px 8px', borderRadius: 6, background: '#fef3c7', color: '#b45309', fontSize: '0.72rem', fontWeight: 800 }}>
+                      {isDe
+                        ? `Neuer Upload nach Freigabe (${month.new_uploads_after_lock}) – zum Einbeziehen entsperren`
+                        : `New upload after approval (${month.new_uploads_after_lock}) – unlock to include`}
                     </span>
                   )}
                   {month.month_status === 'locked' && (
@@ -938,7 +946,14 @@ export const AdminBookkeepingPanel: React.FC<{
                       </button>
                     )}
 
-                    {month.month_status === 'locked' && (
+                    {month.month_status === 'locked' && (month.new_uploads_after_lock ?? 0) > 0 && (
+                    <span style={{ padding: '2px 8px', borderRadius: 6, background: '#fef3c7', color: '#b45309', fontSize: '0.72rem', fontWeight: 800 }}>
+                      {isDe
+                        ? `Neuer Upload nach Freigabe (${month.new_uploads_after_lock}) – zum Einbeziehen entsperren`
+                        : `New upload after approval (${month.new_uploads_after_lock}) – unlock to include`}
+                    </span>
+                  )}
+                  {month.month_status === 'locked' && (
                       <>
                         <button
                           type="button"
