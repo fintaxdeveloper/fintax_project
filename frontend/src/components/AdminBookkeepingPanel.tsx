@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useSnackbar } from '../context/SnackbarContext';
+import { ReviewGateModal, type ReviewReport } from './ReviewGateModal';
 import type { Language } from '../translations';
 
 const API_BASE =
@@ -78,6 +79,12 @@ interface FibuMonthBlock {
   paperwork_questions?: PaperworkQuestionItem[];
   review_calculating?: boolean;
   open_paperwork_count?: number;
+  month_status?: 'locked' | 'calculating' | 'needs_review' | 'draft_ready';
+  needs_review_count?: number;
+  client_submitted_at?: string | null;
+  approved_by?: string | null;
+  approved_at?: string | null;
+  zip_filename?: string | null;
 }
 
 interface FibuBankAccount {
@@ -138,6 +145,9 @@ export const AdminBookkeepingPanel: React.FC<{
     entryId?: string;
   } | null>(null);
   const [promptText, setPromptText] = useState('');
+  const [reviewGateOpen, setReviewGateOpen] = useState(false);
+  const [reviewGateReport, setReviewGateReport] = useState<ReviewReport | null>(null);
+  const [reviewGateMonthKey, setReviewGateMonthKey] = useState<string | null>(null);
 
   const loadClients = async () => {
     setLoading(true);
@@ -344,6 +354,88 @@ export const AdminBookkeepingPanel: React.FC<{
     }
   };
 
+  const handleApproveMonth = async (monthKey: string) => {
+    if (!selectedRecord) return;
+    const confirmMsg = isDe
+      ? 'DATEV-Dateien werden geschrieben und der Monat wird eingefroren. Fortfahren?'
+      : 'DATEV files will be written and the month will be frozen. Continue?';
+    if (!window.confirm(confirmMsg)) return;
+    setBusyKey(`approve_${monthKey}`);
+    try {
+      const res = await fetch(
+        `${API_BASE}/admin/bookkeeping/${encodeURIComponent(selectedRecord.client_id)}/${encodeURIComponent(monthKey)}/approve`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          },
+        }
+      );
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        error(data.error || (isDe ? 'Freigabe fehlgeschlagen' : 'Approval failed'));
+        return;
+      }
+      if (data.record) setSelectedRecord(data.record);
+      success(isDe ? 'Monat freigegeben & gesperrt!' : 'Month approved & locked!');
+      loadClients();
+    } catch (err: any) {
+      error(err?.message || 'Approval failed');
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleDownloadZip = async (monthKey: string, zipFilename?: string | null) => {
+    if (!selectedRecord) return;
+    setBusyKey(`dl_${monthKey}`);
+    try {
+      const res = await fetch(
+        `${API_BASE}/admin/bookkeeping/${encodeURIComponent(selectedRecord.client_id)}/${encodeURIComponent(monthKey)}/download`,
+        {
+          headers: token ? { Authorization: `Bearer ${token}` } : {},
+        }
+      );
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        error(errData.error || (isDe ? 'Download fehlgeschlagen' : 'Download failed'));
+        return;
+      }
+      const blob = await res.blob();
+      const url = window.URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = zipFilename || `DATEV_${selectedRecord.client_number}_${monthKey}.zip`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.URL.revokeObjectURL(url);
+    } catch (err: any) {
+      error(err?.message || 'Download failed');
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const fetchReviewGateForMonth = async (clientId: string, monthKey: string) => {
+    const [yStr, mStr] = monthKey.split('-');
+    const year = Number(yStr) || new Date().getFullYear();
+    const month = Number(mStr) || 1;
+    const res = await fetch(
+      `${API_BASE}/review/export-csv?client_id=${encodeURIComponent(clientId)}&year=${year}&month=${month}&format=json`,
+      { headers: token ? { Authorization: `Bearer ${token}` } : {} }
+    );
+    const data = await res.json().catch(() => null);
+    if (data?.reviewReport) {
+      setReviewGateReport(data.reviewReport);
+      setReviewGateMonthKey(monthKey);
+      setReviewGateOpen(true);
+    } else if (!res.ok) {
+      error(data?.error || (isDe ? 'Review Gate konnte nicht geladen werden' : 'Could not load Review Gate'));
+    }
+  };
+
   const toggleMonth = (key: string) => {
     setExpandedMonths((prev) => ({ ...prev, [key]: !prev[key] }));
   };
@@ -404,10 +496,31 @@ export const AdminBookkeepingPanel: React.FC<{
                   )}
                 </div>
 
-                <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-                  {month.csv_generated && (
+                <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+                  {month.client_submitted_at && (
+                    <span style={{ fontSize: '0.7rem', color: '#475569', fontWeight: 600 }}>
+                      {isDe ? 'Vom Mandanten gesendet am ' : 'Client submitted on '}
+                      {new Date(month.client_submitted_at).toLocaleDateString(isDe ? 'de-DE' : 'en-GB')}
+                    </span>
+                  )}
+                  {month.month_status === 'locked' && (
                     <span style={{ padding: '2px 8px', borderRadius: 6, background: '#dcfce7', color: '#15803d', fontSize: '0.72rem', fontWeight: 800 }}>
-                      CSV generated
+                      {isDe ? 'Gesperrt ✓' : 'Locked ✓'}
+                    </span>
+                  )}
+                  {month.month_status === 'draft_ready' && (
+                    <span style={{ padding: '2px 8px', borderRadius: 6, background: '#dbeafe', color: '#1d4ed8', fontSize: '0.72rem', fontWeight: 800 }}>
+                      {isDe ? 'Entwurf bereit' : 'Draft ready'}
+                    </span>
+                  )}
+                  {month.month_status === 'needs_review' && (
+                    <span style={{ padding: '2px 8px', borderRadius: 6, background: '#fee2e2', color: '#b91c1c', fontSize: '0.72rem', fontWeight: 800 }}>
+                      {isDe ? `Prüfung offen (${month.needs_review_count ?? 0})` : `Needs review (${month.needs_review_count ?? 0})`}
+                    </span>
+                  )}
+                  {(month.month_status === 'calculating' || (!month.month_status && month.review_calculating)) && (
+                    <span style={{ padding: '2px 8px', borderRadius: 6, background: '#fef3c7', color: '#b45309', fontSize: '0.72rem', fontWeight: 800 }}>
+                      {isDe ? 'Berechnet…' : 'Calculating…'}
                     </span>
                   )}
                   {openCount > 0 ? (
@@ -780,6 +893,82 @@ export const AdminBookkeepingPanel: React.FC<{
                       </span>
                     </button>
 
+                    {month.month_status === 'draft_ready' && (
+                      <button
+                        type="button"
+                        disabled={busyKey === `approve_${month.month_key}`}
+                        onClick={() => handleApproveMonth(month.month_key)}
+                        style={{
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: 6,
+                          padding: '0.52rem 1rem',
+                          borderRadius: 8,
+                          border: 'none',
+                          background: '#059669',
+                          color: '#ffffff',
+                          fontWeight: 800,
+                          fontSize: '0.8rem',
+                          cursor: 'pointer',
+                        }}
+                      >
+                        <span>{isDe ? 'Monat freigeben & sperren' : 'Approve & lock month'}</span>
+                      </button>
+                    )}
+
+                    {month.month_status === 'needs_review' && (
+                      <button
+                        type="button"
+                        onClick={() => selectedRecord && fetchReviewGateForMonth(selectedRecord.client_id, month.month_key)}
+                        style={{
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: 6,
+                          padding: '0.52rem 1rem',
+                          borderRadius: 8,
+                          border: 'none',
+                          background: '#dc2626',
+                          color: '#ffffff',
+                          fontWeight: 800,
+                          fontSize: '0.8rem',
+                          cursor: 'pointer',
+                        }}
+                      >
+                        <span>{isDe ? 'Review Gate öffnen' : 'Open Review Gate'}</span>
+                      </button>
+                    )}
+
+                    {month.month_status === 'locked' && (
+                      <>
+                        <button
+                          type="button"
+                          disabled={busyKey === `dl_${month.month_key}`}
+                          onClick={() => handleDownloadZip(month.month_key, month.zip_filename)}
+                          style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: 6,
+                            padding: '0.52rem 1rem',
+                            borderRadius: 8,
+                            border: 'none',
+                            background: '#0f766e',
+                            color: '#ffffff',
+                            fontWeight: 800,
+                            fontSize: '0.8rem',
+                            cursor: 'pointer',
+                          }}
+                        >
+                          <span>{isDe ? 'DATEV-ZIP herunterladen' : 'Download DATEV ZIP'}</span>
+                        </button>
+                        {month.approved_by && (
+                          <span style={{ fontSize: '0.73rem', color: '#475569', fontWeight: 600 }}>
+                            {isDe ? 'Freigegeben von' : 'Approved by'} {month.approved_by}
+                            {month.approved_at ? ` (${new Date(month.approved_at).toLocaleString(isDe ? 'de-DE' : 'en-GB')})` : ''}
+                          </span>
+                        )}
+                      </>
+                    )}
+
                     <button
                       type="button"
                       disabled={openCount > 0 || busyKey === `csv_${month.month_key}`}
@@ -1144,6 +1333,21 @@ export const AdminBookkeepingPanel: React.FC<{
           {renderMonthsList(selectedRecord.cash_months, 'cash')}
         </div>
       )}
+
+      <ReviewGateModal
+        isOpen={reviewGateOpen}
+        onClose={() => setReviewGateOpen(false)}
+        report={reviewGateReport}
+        isDe={isDe}
+        apiBase={API_BASE}
+        clientId={selectedRecord.client_id}
+        onRefresh={async () => {
+          if (selectedRecord && reviewGateMonthKey) {
+            await fetchReviewGateForMonth(selectedRecord.client_id, reviewGateMonthKey);
+            await openClient(selectedRecord.client_id);
+          }
+        }}
+      />
     </div>
   );
 };

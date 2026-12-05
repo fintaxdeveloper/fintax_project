@@ -68,12 +68,20 @@ export interface RealBookkeepingEntryRow {
   workflow?: WorkflowEntry | null;
 }
 
+export type MonthWorkflowStatus = 'locked' | 'calculating' | 'needs_review' | 'draft_ready';
+
 export interface RealBookkeepingMonthBlock {
   month_key: string;
   label_en: string;
   label_de: string;
   statement_pdf: string | null;
   csv_generated: boolean;
+  month_status: MonthWorkflowStatus;
+  needs_review_count: number;
+  client_submitted_at: string | null;
+  approved_by: string | null;
+  approved_at: string | null;
+  zip_filename?: string | null;
   client_answers: Record<string, any>;
   submission: { note?: string; submitted_at: string } | null;
   entries: RealBookkeepingEntryRow[];
@@ -148,6 +156,19 @@ export function getPaperworkQuestionsForMonth(
     }
   }
   return out;
+}
+
+export function getApprovedZipForMonth(clientId: string, monthKey: string): string | null {
+  const wfStore = loadWorkflowStore() as Record<string, any>;
+  const val = wfStore[`zip|${clientId}|${monthKey}`];
+  return typeof val?.zip_filename === 'string' && val.zip_filename ? val.zip_filename : null;
+}
+
+export function setApprovedZipForMonth(clientId: string, monthKey: string, zipFilename: string): void {
+  if (!zipFilename) return;
+  const wfStore = loadWorkflowStore() as Record<string, any>;
+  wfStore[`zip|${clientId}|${monthKey}`] = { zip_filename: zipFilename, updated_at: new Date().toISOString() };
+  saveWorkflowStore(wfStore);
 }
 
 export function answerPaperworkQuestion(
@@ -283,6 +304,16 @@ export const adminBookkeepingService = {
         const openPaperworkCount = cachedIssues.filter(
           (iss: any) => !iss?.resolved && classifyReviewIssue(iss) !== 'decision'
         ).length;
+        const needsReviewCount = cachedIssues.filter((iss: any) => !iss?.resolved).length;
+        const lockEntry = monthLockService.getLock(clientId, yNum, mNum);
+        const isLocked = lockEntry !== null;
+        const monthStatus: MonthWorkflowStatus = isLocked
+          ? 'locked'
+          : reviewCalculating
+            ? 'calculating'
+            : cachedScope?.reviewReport?.blocked
+              ? 'needs_review'
+              : 'draft_ready';
         const paperworkQuestions = getPaperworkQuestionsForMonth(clientId, m.month_key);
 
         const entries: RealBookkeepingEntryRow[] = m.entries.map((e) => {
@@ -312,7 +343,13 @@ export const adminBookkeepingService = {
           label_en: m.label_en,
           label_de: m.label_de,
           statement_pdf: m.statement_pdf,
-          csv_generated: monthLockService.isLocked(clientId, yNum, mNum),
+          csv_generated: isLocked,
+          month_status: monthStatus,
+          needs_review_count: needsReviewCount,
+          client_submitted_at: submission?.submitted_at || null,
+          approved_by: lockEntry?.locked_by || null,
+          approved_at: lockEntry?.locked_at || null,
+          zip_filename: getApprovedZipForMonth(clientId, m.month_key),
           client_answers: answers,
           submission,
           entries,

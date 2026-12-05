@@ -3390,6 +3390,22 @@ export const exportService = {
     const buchungenCsvFileName = `EXTF_Buchungen_${datePart}_${timePart}_${yearNum}_${monthNum}.csv`;
     const buchungenCsvContent = '\uFEFF' + [line1, line2, ...activeRows].join('\r\n') + '\r\n';
 
+    // Split into two Buchungsstapel for Agenda: BANK (every booking on a bank account 12xx)
+    // and BELEGE (cash/Kasse + invoices on Debitor/Kreditor). Every booking lands in exactly
+    // one file, so nothing is booked twice. The combined file above stays the internal source
+    // (Review Gate, reference test, prior-month OPOS loader).
+    const isBankAccountNo = (k: unknown) => /^12\d\d$/.test(String(k || '').trim());
+    const bankRows: string[] = [];
+    const belegRows: string[] = [];
+    allMonthlyItems.forEach((item, idx) => {
+      if (isBankAccountNo(item.konto) || isBankAccountNo(item.gegenkonto)) bankRows.push(activeRows[idx]);
+      else belegRows.push(activeRows[idx]);
+    });
+    const buchungenBankCsvFileName = `EXTF_Buchungen_Bank_${datePart}_${timePart}_${yearNum}_${monthNum}.csv`;
+    const buchungenBelegeCsvFileName = `EXTF_Buchungen_Belege_${datePart}_${timePart}_${yearNum}_${monthNum}.csv`;
+    const buchungenBankCsvContent = '\uFEFF' + [line1, line2, ...bankRows].join('\r\n') + '\r\n';
+    const buchungenBelegeCsvContent = '\uFEFF' + [line1, line2, ...belegRows].join('\r\n') + '\r\n';
+
     // Post-CSV self-validator: parse the built CSV file itself and run all hard integrity checks on it
     const csvChecks = reviewService.validateExportedCsv(buchungenCsvContent, {
       clientId: doc.client_id,
@@ -3456,7 +3472,8 @@ export const exportService = {
     const zipFileName = `DATEV_${mandantLabel}_${yearNum}_${monthPadded}.zip`;
     const zipBuffer = buildDatevZipBuffer(
       [
-        { name: buchungenCsvFileName, content: buchungenCsvContent },
+        ...(bankRows.length > 0 ? [{ name: buchungenBankCsvFileName, content: buchungenBankCsvContent }] : []),
+        ...(belegRows.length > 0 ? [{ name: buchungenBelegeCsvFileName, content: buchungenBelegeCsvContent }] : []),
         { name: personenkontenCsvFileName, content: personenkontenCsvContent },
         { name: sachkontenCsvFileName, content: sachkontenCsvContent },
       ],

@@ -34,6 +34,8 @@ import {
   getWorkflowForMonth,
   getPaperworkQuestionsForMonth,
   answerPaperworkQuestion,
+  getApprovedZipForMonth,
+  setApprovedZipForMonth,
 } from './services/adminBookkeepingService.js';
 import { bankMonthService, BankAccountLite } from './services/bankMonthService.js';
 import { adminPayrollService } from './services/adminPayrollService.js';
@@ -4487,6 +4489,50 @@ app.post('/api/review/unlock-month', (req: AuthenticatedRequest, res) => {
   }
 });
 
+function lockMonthForClient(
+  clientId: string,
+  year: number,
+  month: number,
+  actorEmail: string
+): {
+  ok: boolean;
+  blocked?: boolean;
+  error?: string;
+  reviewReport: any;
+  lockEntry?: ReturnType<typeof monthLockService.getLock>;
+} {
+  const current = buildReviewReportForScope(clientId, year, month);
+  if (current.reviewReport.blocked) {
+    return {
+      ok: false,
+      blocked: true,
+      error: 'Monat kann nicht gesperrt werden, solange noch offene Prüfungen bestehen.',
+      reviewReport: current.reviewReport,
+    };
+  }
+  const bookings = current.reviewReport.bookings.map((b) => ({
+    amount: b.amount,
+    sh: b.sh,
+    konto: b.konto,
+    gegenkonto: b.gegenkonto,
+    buCode: b.buCode,
+    belegdatum: b.date,
+    belegfeld1: b.belegfeld1 || '',
+    buchungstext: b.text,
+    currency: 'EUR',
+  }));
+  monthLockService.lockMonth(clientId, year, month, {
+    bookings,
+    locked_by: actorEmail || 'ui',
+  });
+  const updated = buildReviewReportForScope(clientId, year, month);
+  return {
+    ok: true,
+    reviewReport: updated.reviewReport,
+    lockEntry: monthLockService.getLock(clientId, year, month),
+  };
+}
+
 app.post('/api/review/lock-month', (req: AuthenticatedRequest, res) => {
   try {
     const { clientId, year, month } = req.body || {};
@@ -4496,36 +4542,17 @@ app.post('/api/review/lock-month', (req: AuthenticatedRequest, res) => {
     if (!canAccessClient(req, String(clientId))) {
       return res.status(403).json({ error: 'Zugriff verweigert.' });
     }
-    const cId = String(clientId);
-    const y = Number(year);
-    const m = Number(month);
-    const current = buildReviewReportForScope(cId, y, m);
-    if (current.reviewReport.blocked) {
+    const result = lockMonthForClient(String(clientId), Number(year), Number(month), req.user?.email || 'ui');
+    if (!result.ok) {
       return res.status(409).json({
-        error: 'Monat kann nicht gesperrt werden, solange noch offene Prüfungen bestehen.',
-        reviewReport: current.reviewReport,
+        error: result.error,
+        reviewReport: result.reviewReport,
       });
     }
-    const bookings = current.reviewReport.bookings.map((b) => ({
-      amount: b.amount,
-      sh: b.sh,
-      konto: b.konto,
-      gegenkonto: b.gegenkonto,
-      buCode: b.buCode,
-      belegdatum: b.date,
-      belegfeld1: b.belegfeld1 || '',
-      buchungstext: b.text,
-      currency: 'EUR',
-    }));
-    monthLockService.lockMonth(cId, y, m, {
-      bookings,
-      locked_by: req.user?.email || 'ui',
-    });
-    const updated = buildReviewReportForScope(cId, y, m);
     return res.json({
       locked: true,
       message: 'Monat gesperrt (eingefroren).',
-      reviewReport: updated.reviewReport,
+      reviewReport: result.reviewReport,
     });
   } catch (err: any) {
     return res.status(500).json({ error: err?.message || 'Fehler beim Sperren des Monats.' });
@@ -6311,6 +6338,174 @@ app.post('/api/admin/bookkeeping/:clientId/row-action', async (req: Authenticate
   } catch (err: any) {
     console.error('[POST /api/admin/bookkeeping/:clientId/row-action] Error:', err);
     return res.status(500).json({ ok: false, error: err?.message || 'Failed to run bookkeeping action' });
+  }
+});
+
+function resolveMonthScopeDoc(clientId: string, year: number, month: number, allDocs: any[]) {
+  return (
+    allDocs.find((d) => {
+      if (d.client_id && d.client_id !== clientId) return false;
+      const r = googleDriveService.resolveYearAndMonth(d.extracted_data?.invoice_date, d.original_filename);
+      return Number(r.year) === year && r.monthNum === month;
+    }) || {
+      id: `scope_${clientId}_${year}_${month}`,
+      client_id: clientId,
+      original_filename: `Month_${year}_${month}`,
+      stored_filename: `Month_${year}_${month}`,
+      file_path: '',
+      mime_type: 'application/pdf',
+      size_bytes: 0,
+      uploaded_at: new Date().toISOString(),
+      status: 'PROCESSING' as const,
+      extracted_data: {
+        document_type: 'BANK_STATEMENT' as const,
+        supplier_name: 'Monatsübersicht',
+        invoice_number: `STAPEL-${year}-${String(month).padStart(2, '0')}`,
+        invoice_date: `${year}-${String(month).padStart(2, '0')}-01`,
+        currency: 'EUR',
+        net_amount: 0,
+        vat_rate_percent: 0,
+        vat_amount: 0,
+        total_amount: 0,
+        confidence_score: 1,
+        bookings: [],
+      },
+    }
+  );
+}
+
+app.post('/api/admin/bookkeeping/:clientId/:monthKey/approve', async (req: AuthenticatedRequest, res) => {
+  try {
+    const clientId = String(req.params.clientId || '').trim();
+    const monthKey = String(req.params.monthKey || '').trim();
+    if (!canAccessClient(req, clientId)) {
+      return res.status(403).json({ ok: false, error: 'Zugriff verweigert.' });
+    }
+    const mkMatch = monthKey.match(/^(\d{4})-(\d{2})$/);
+    if (!mkMatch) {
+      return res.status(400).json({ ok: false, error: 'monthKey (YYYY-MM) is required.' });
+    }
+    const year = Number(mkMatch[1]);
+    const month = Number(mkMatch[2]);
+
+    if (monthLockService.isLocked(clientId, year, month)) {
+      return res.status(409).json({ ok: false, error: 'already approved' });
+    }
+
+    // Recompute synchronously — never approve from a stale cache
+    const freshScope = buildReviewReportForScope(clientId, year, month);
+    if (freshScope.reviewReport.blocked) {
+      return res.status(409).json({
+        ok: false,
+        blocked: true,
+        error: `DATEV export blocked: ${freshScope.reviewReport.block_reasons.join(' • ')}`,
+        block_reasons: freshScope.reviewReport.block_reasons,
+        review_report: freshScope.reviewReport,
+      });
+    }
+
+    await belegIndexService.ensureClientIndexed(clientId, dbService.getAll());
+    const allDocs = dbService.getAll();
+    const monthDoc = resolveMonthScopeDoc(clientId, year, month, allDocs);
+    const csvData = exportService.generateDocumentAndMonthlySKR03Csv(monthDoc, allDocs, year, month, {
+      allowBlocked: false,
+      writeFiles: true,
+    });
+
+    if (csvData.reviewReport.blocked || !csvData.buchungenCsvContent || !csvData.zipBuffer) {
+      return res.status(409).json({
+        ok: false,
+        blocked: true,
+        error: `DATEV export blocked: ${csvData.reviewReport.block_reasons.join(' • ')}`,
+        block_reasons: csvData.reviewReport.block_reasons,
+        review_report: csvData.reviewReport,
+      });
+    }
+
+    if (csvData.zipFileName) {
+      setApprovedZipForMonth(clientId, monthKey, csvData.zipFileName);
+    }
+
+    const actorEmail = req.user?.email || 'Admin';
+    let lockResult: ReturnType<typeof lockMonthForClient>;
+    try {
+      lockResult = lockMonthForClient(clientId, year, month, actorEmail);
+    } catch (lockErr: any) {
+      return res.status(500).json({
+        ok: false,
+        files_written: true,
+        error: `DATEV files were written, but locking the month failed: ${lockErr?.message || lockErr}`,
+      });
+    }
+    if (!lockResult.ok) {
+      return res.status(500).json({
+        ok: false,
+        files_written: true,
+        error: `DATEV files were written, but locking the month failed: ${lockResult.error || 'locked failed'}`,
+      });
+    }
+
+    adminBookkeepingHelpers.invalidateMonthGate(clientId, year, month);
+    const updated = await adminBookkeepingService.getClientBookkeeping(clientId, adminBookkeepingHelpers);
+    return res.json({
+      ok: true,
+      files: [csvData.buchungenCsvFileName, csvData.zipFileName].filter(Boolean),
+      zip_filename: csvData.zipFileName,
+      approved_by: lockResult.lockEntry?.locked_by || actorEmail,
+      approved_at: lockResult.lockEntry?.locked_at || new Date().toISOString(),
+      record: updated.record,
+    });
+  } catch (err: any) {
+    console.error('[POST /api/admin/bookkeeping/:clientId/:monthKey/approve] Error:', err);
+    return res.status(500).json({ ok: false, error: err?.message || 'Failed to approve month' });
+  }
+});
+
+app.get('/api/admin/bookkeeping/:clientId/:monthKey/download', (req: AuthenticatedRequest, res) => {
+  try {
+    const clientId = String(req.params.clientId || '').trim();
+    const monthKey = String(req.params.monthKey || '').trim();
+    if (!canAccessClient(req, clientId)) {
+      return res.status(403).json({ ok: false, error: 'Zugriff verweigert.' });
+    }
+    const mkMatch = monthKey.match(/^(\d{4})-(\d{2})$/);
+    if (!mkMatch) {
+      return res.status(400).json({ ok: false, error: 'monthKey (YYYY-MM) is required.' });
+    }
+    const year = Number(mkMatch[1]);
+    const month = Number(mkMatch[2]);
+    if (!monthLockService.isLocked(clientId, year, month)) {
+      return res.status(404).json({ ok: false, error: 'Month not approved yet.' });
+    }
+
+    const exportDir = exportService.getExportDir();
+    const recordedZip = getApprovedZipForMonth(clientId, monthKey);
+    const monthPadded = String(month).padStart(2, '0');
+    let zipFileName = recordedZip || '';
+    if (!zipFileName || !fs.existsSync(path.join(exportDir, zipFileName))) {
+      const files = fs.existsSync(exportDir) ? fs.readdirSync(exportDir) : [];
+      const suffix = `_${year}_${monthPadded}.zip`;
+      const settings = clientRulesService.getClientSettings(clientId);
+      const mandant = String(settings?.mandanten_nr || settings?.company_name || clientId)
+        .trim()
+        .replace(/[^A-Za-z0-9äöüÄÖÜß]+/g, '_')
+        .replace(/^_+|_+$/g, '');
+      zipFileName =
+        files.find((f) => f === `DATEV_${mandant}${suffix}`) ||
+        files.find((f) => f.startsWith('DATEV_') && !f.startsWith('DATEV_Kasse_') && f.endsWith(suffix)) ||
+        '';
+    }
+    if (!zipFileName) {
+      return res.status(404).json({ ok: false, error: 'Approved DATEV ZIP file not found.' });
+    }
+    const fullPath = path.join(exportDir, zipFileName);
+    if (!fs.existsSync(fullPath)) {
+      return res.status(404).json({ ok: false, error: 'Approved DATEV ZIP file not found.' });
+    }
+    return res.download(fullPath, zipFileName);
+  } catch (err: any) {
+    console.error('[GET /api/admin/bookkeeping/:clientId/:monthKey/download] Error:', err);
+    return res.status(500).json({ ok: false, error: err?.message || 'Failed to download DATEV ZIP' });
   }
 });
 
