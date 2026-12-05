@@ -1544,6 +1544,45 @@ export const exportService = {
             }
           };
 
+          // Seller name recovery: a vehicle purchase whose seller name OCR could not read (empty partner) can never be
+          // matched to its payment (matching needs the partner name) and becomes an unnamed open Kreditor while the
+          // payment stays "receipt missing" -> risk of booking the same purchase twice. If exactly ONE outgoing bank line
+          // has the same amount, is within 10 days and names someone who also appears in the document text
+          // (e.g. "Mercedes Benz AG ... Hakani" paying off the seller's financing), take that name from the document.
+          {
+            const dayNo = (ddmm: string) => {
+              const d = parseInt((ddmm || '').slice(0, 2), 10) || 1;
+              const m = parseInt((ddmm || '').slice(2, 4), 10) || monthNum;
+              return m * 31 + d;
+            };
+            const nameStop = /nummer$|^(vertrag|leasing|finanz|finance|financial|services|frankfurt|wiesbaden|hofheim|mainz|darmstadt|offenbach|flörsheim|floersheim)$/;
+            for (const r of bankMatchCandidates) {
+              if (r.type !== 'QA24_PURCHASE' || String(r.partner || '').trim()) continue;
+              const raw = String(r.rawText || '');
+              if (!raw) continue;
+              const hits: Array<{ tok: string }> = [];
+              for (const b of bankItems) {
+                if (String(b.sh).toUpperCase() !== 'H') continue;
+                if (Math.abs((Number(b.amount) || 0) - r.amount) >= 0.5) continue;
+                if (Math.abs(dayNo(b.belegdatum || '') - dayNo(r.belegdatum || '')) > 10) continue;
+                const tok = extractOposDistinctiveTokens(b.buchungstext || '').find(
+                  (t) => t.length >= 5 && !nameStop.test(t) && new RegExp(`(^|[^a-zäöüß])${t}([^a-zäöüß]|$)`, 'i').test(raw)
+                );
+                if (tok) hits.push({ tok });
+              }
+              if (hits.length !== 1) continue;
+              const tok = hits[0].tok;
+              const at = raw.toLowerCase().search(new RegExp(`(^|[^a-zäöüß])${tok}([^a-zäöüß]|$)`));
+              const tokStart = at < 0 ? -1 : raw.toLowerCase().indexOf(tok, at);
+              const before = tokStart > 0 ? raw.slice(0, tokStart) : '';
+              const prev = before.match(/([A-ZÄÖÜ][a-zäöüß]{2,})[ \t]+$/); // first name on the same line, e.g. "Shudja"
+              const first = prev && !oposStopTokens.test(prev[1].toLowerCase()) ? `${prev[1]} ` : '';
+              const last = (tokStart >= 0 ? raw.slice(tokStart, tokStart + tok.length) : tok).toLowerCase().replace(/^./, (c) => c.toUpperCase());
+              r.partner = `${first}${last}`.trim();
+              console.log(`[Seller Recovery] ${r.source_file} p.${(r.pages || []).join(',')} ${r.amount.toFixed(2)} € seller name not read by OCR -> "${r.partner}" (named in the paying bank line)`);
+            }
+          }
+
           attachMatchesForPass(false);
           attachMatchesForPass(true);
 
