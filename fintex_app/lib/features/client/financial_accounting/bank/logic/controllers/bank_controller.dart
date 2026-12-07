@@ -37,14 +37,16 @@ class BankController extends GetxController {
     }
   }
 
-  Future<void> loadAccountMonths(BankAccountSlotModel account) async {
+  /// [silent]: refresh the data without replacing the whole list by a spinner
+  /// (keeps the opened month, scroll position and typed answers on screen).
+  Future<void> loadAccountMonths(BankAccountSlotModel account, {bool silent = false}) async {
     try {
-      monthsLoading.value = true;
+      if (!silent) monthsLoading.value = true;
       final key = account.id ?? account.last4;
       final list = await _repository.fetchAccountMonths(clientId: clientId, accountKey: key);
       accountMonths.assignAll(list);
     } finally {
-      monthsLoading.value = false;
+      if (!silent) monthsLoading.value = false;
     }
   }
 
@@ -90,7 +92,7 @@ class BankController extends GetxController {
       if (ok) {
         await Future.wait([
           loadBankOverview(),
-          loadAccountMonths(account),
+          loadAccountMonths(account, silent: true),
         ]);
       }
       return ok;
@@ -114,7 +116,7 @@ class BankController extends GetxController {
       answer: answer,
     );
     if (res['ok'] == true) {
-      await loadAccountMonths(account);
+      await loadAccountMonths(account, silent: true);
       return true;
     }
     return false;

@@ -405,8 +405,14 @@ class _BankMonthAccordionWidgetState extends State<BankMonthAccordionWidget> {
                           if (isRequested && docId != null && docId.isNotEmpty && widget.onSendQuestionAnswer != null) {
                             final txt = _controllerFor(e.id).text.trim();
                             if (!mounted) return;
+                            FocusManager.instance.primaryFocus?.unfocus();
                             setState(() => _sendingIds.add(e.id));
-                            final ok = await widget.onSendQuestionAnswer!(e, txt, documentId: docId);
+                            bool ok = false;
+                            try {
+                              ok = await widget.onSendQuestionAnswer!(e, txt, documentId: docId);
+                            } catch (_) {
+                              ok = false;
+                            }
                             if (!mounted) return;
                             setState(() {
                               _sendingIds.remove(e.id);
@@ -427,18 +433,46 @@ class _BankMonthAccordionWidgetState extends State<BankMonthAccordionWidget> {
                         : () async {
                             final txt = _controllerFor(e.id).text.trim();
                             if (txt.isEmpty) return;
+                            // close the keyboard first: a focused TextField that disappears during the refresh crashes
+                            FocusManager.instance.primaryFocus?.unfocus();
+                            final messenger = ScaffoldMessenger.maybeOf(context);
                             setState(() => _sendingIds.add(e.id));
-                            final ok = await widget.onSendQuestionAnswer!(e, txt);
+                            bool ok = false;
+                            try {
+                              ok = await widget.onSendQuestionAnswer!(e, txt);
+                            } catch (_) {
+                              ok = false;
+                            }
                             if (!mounted) return;
                             setState(() {
                               _sendingIds.remove(e.id);
                               if (ok) _sentIds.add(e.id);
                             });
+                            messenger?.showSnackBar(SnackBar(
+                              content: Text(ok
+                                  ? (de ? 'Antwort gesendet' : 'Answer sent')
+                                  : (de ? 'Senden fehlgeschlagen – bitte erneut versuchen' : 'Sending failed – please try again')),
+                              backgroundColor: ok ? const Color(0xFF15803D) : const Color(0xFFB91C1C),
+                              duration: const Duration(seconds: 2),
+                            ));
                           },
-                    child: Text(
-                      isSending ? (de ? 'Sende...' : 'Sending...') : (de ? 'Antwort senden' : 'Send answer'),
-                      style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w700),
-                    ),
+                    child: isSending
+                        ? Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              const SizedBox(
+                                width: 14,
+                                height: 14,
+                                child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                              ),
+                              const SizedBox(width: 8),
+                              Text(de ? 'Sende...' : 'Sending...', style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w700)),
+                            ],
+                          )
+                        : Text(
+                            de ? 'Antwort senden' : 'Send answer',
+                            style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w700),
+                          ),
                   )
                 else
                   TextButton(

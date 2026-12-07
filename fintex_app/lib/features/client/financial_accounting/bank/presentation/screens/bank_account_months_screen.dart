@@ -43,7 +43,7 @@ class _BankAccountMonthsScreenState extends State<BankAccountMonthsScreen> {
     final anyProcessing = widget.controller.accountMonths.any((m) => m.anyProcessing);
     if (anyProcessing && _pollTimer == null) {
       _pollTimer = Timer.periodic(const Duration(seconds: 10), (_) {
-        if (mounted) widget.controller.loadAccountMonths(widget.account);
+        if (mounted) widget.controller.loadAccountMonths(widget.account, silent: true);
       });
     } else if (!anyProcessing && _pollTimer != null) {
       _pollTimer?.cancel();
@@ -109,7 +109,8 @@ class _BankAccountMonthsScreenState extends State<BankAccountMonthsScreen> {
         ],
       ),
     );
-    ctrl.dispose();
+    // dispose only after the closing animation, the dialog TextField still uses the controller until then
+    Future.delayed(const Duration(milliseconds: 400), ctrl.dispose);
 
     if (choice == null || choice.isEmpty || !mounted) return;
     final ok = await widget.controller.submitAnswer(
@@ -158,7 +159,7 @@ class _BankAccountMonthsScreenState extends State<BankAccountMonthsScreen> {
             }
             final months = widget.controller.accountMonths;
             return RefreshIndicator(
-              onRefresh: () => widget.controller.loadAccountMonths(widget.account),
+              onRefresh: () => widget.controller.loadAccountMonths(widget.account, silent: true),
               child: ListView(
                 padding: const EdgeInsets.all(16),
                 children: [
@@ -186,6 +187,8 @@ class _BankAccountMonthsScreenState extends State<BankAccountMonthsScreen> {
                   else
                     for (final m in months)
                       BankMonthAccordionWidget(
+                        // stable key: the opened month and typed answers survive a data refresh
+                        key: ValueKey('bank-month-${m.monthKey}'),
                         month: m,
                         isDe: isDe,
                         onUploadForMonth: () {
@@ -239,7 +242,7 @@ class _BankAccountMonthsScreenState extends State<BankAccountMonthsScreen> {
                             documentId: documentId,
                           );
                           if (res['ok'] == true) {
-                            await widget.controller.loadAccountMonths(widget.account);
+                            await widget.controller.loadAccountMonths(widget.account, silent: true);
                             return true;
                           }
                           return false;
