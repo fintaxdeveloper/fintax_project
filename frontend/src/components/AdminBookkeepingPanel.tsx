@@ -423,13 +423,16 @@ export const AdminBookkeepingPanel: React.FC<{
     const [yStr, mStr] = monthKey.split('-');
     const year = Number(yStr) || new Date().getFullYear();
     const month = Number(mStr) || 1;
+    // Load the review report itself. The export endpoint is not usable here: when the month is
+    // blocked it answers 409 with `review_report`, and when it is not blocked it sends the ZIP file.
     const res = await fetch(
-      `${API_BASE}/review/export-csv?client_id=${encodeURIComponent(clientId)}&year=${year}&month=${month}&format=json`,
+      `${API_BASE}/review-report?client_id=${encodeURIComponent(clientId)}&year=${year}&month=${month}`,
       { headers: token ? { Authorization: `Bearer ${token}` } : {} }
     );
     const data = await res.json().catch(() => null);
-    if (data?.reviewReport) {
-      setReviewGateReport(data.reviewReport);
+    const report = data?.report || data?.reviewReport || data?.review_report;
+    if (report) {
+      setReviewGateReport(report);
       setReviewGateMonthKey(monthKey);
       setReviewGateOpen(true);
     } else if (!res.ok) {
