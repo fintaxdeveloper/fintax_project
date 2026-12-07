@@ -493,6 +493,22 @@ foreach ($p in $pairs) {
   return pairs.map((p) => (fs.existsSync(p.dst) ? p.dst : ''));
 }
 
+/** Prints the read text of every page (capped per page so a huge scan cannot flood the log). */
+function printOcrText(filePath: string, pages: OcrPage[]): void {
+  if (process.env.OCR_PRINT === '0') return;
+  const name = path.basename(filePath);
+  const MAX = Number(process.env.OCR_PRINT_MAX_CHARS) || 8000;
+  if (!pages || pages.length === 0) {
+    console.log(`[OCR TEXT] ${name}: no text read (0 pages)`);
+    return;
+  }
+  for (const p of pages) {
+    const text = p.text || '';
+    const shown = text.length > MAX ? `${text.slice(0, MAX)}\n... (${text.length - MAX} more chars cut)` : text;
+    console.log(`[OCR TEXT] ${name} | page ${p.page} | source ${p.source} | ${text.length} chars\n${shown}\n[OCR TEXT END] ${name} | page ${p.page}`);
+  }
+}
+
 export const ocrService = {
   /**
    * Extracts per-page text from a digital PDF, scanned PDF, or image completely offline on CPU.
@@ -502,7 +518,23 @@ export const ocrService = {
    *  3. Local Tesseract (`-l deu+eng --psm 1` with `--psm 6` fallback + TSV spatial lines)
    *  4. Windows Native WinRT OCR ONLY when `OCR_ENGINE=winrt` is explicitly set
    */
+  /**
+   * Reads a PDF / image and ALWAYS prints the text that was read to the server log
+   * ([OCR TEXT] lines in `pm2 logs fintax-backend`), so every booking can be traced back to what was read.
+   * Set OCR_PRINT=0 to switch the printing off.
+   */
   async extractPages(
+    filePath: string,
+    mimeType?: string,
+    checksum?: string,
+    opts?: { forceRefresh?: boolean; requireSpatial?: boolean }
+  ): Promise<OcrPage[]> {
+    const pages = await this.extractPagesRaw(filePath, mimeType, checksum, opts);
+    printOcrText(filePath, pages);
+    return pages;
+  },
+
+  async extractPagesRaw(
     filePath: string,
     mimeType?: string,
     checksum?: string,

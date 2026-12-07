@@ -241,6 +241,8 @@ function parseStandardTable(text: string): KbRow[] {
 /** A page is a LIST (Kassenbuch) and not a single receipt when several lines carry a date AND an amount. */
 function looksLikeCashList(text: string): boolean {
   if (/kassenbuch|kassenbericht|kassen-?bestand|anfangsbestand|endbestand|einnahmen.*ausgaben/i.test(text)) return true;
+  // Income / expense lists ("Einnahmen" / "Ausgaben" sections) in any number format, also with glued PDF text
+  if (parseSectionedList(text)) return true;
   let datedAmountLines = 0;
   for (const line of text.split(/\r?\n/)) {
     if (DATE_RE.test(line) && AMOUNT_RE.test(line)) datedAmountLines++;
@@ -362,7 +364,10 @@ export const kassenbuchService = {
       // pdf-parse fails on some vector PDFs (e.g. ReportLab) and they contain no image for Tesseract
       try {
         const raw = extractPdfTextRaw(filePath);
-        if (raw.trim()) text = raw;
+        if (raw.trim()) {
+          text = raw;
+          if (process.env.OCR_PRINT !== '0') console.log(`[OCR TEXT] ${sourceFile} | raw PDF text fallback | ${raw.length} chars\n${raw.slice(0, 8000)}\n[OCR TEXT END] ${sourceFile}`);
+        }
       } catch (rawErr) {
         console.warn('[Kassenbuch] raw PDF text fallback failed:', rawErr);
       }
@@ -377,6 +382,10 @@ export const kassenbuchService = {
     }
 
     const listed = parseSectionedList(text);
+    if (listed) {
+      const inN = listed.rows.filter((r) => r.direction === 'in').length;
+      console.log(`[Kassenbuch] ${sourceFile}: Einnahmen/Ausgaben-Liste erkannt – ${inN} Einnahmen, ${listed.rows.length - inN} Ausgaben, Summen ${JSON.stringify(listed.totals)}${listed.issues.length ? ' | ' + listed.issues.join(' ') : ' | Summen OK'}`);
+    }
     const detected = detectPeriod(text);
     // The document decides the month, not the month that happens to be open in the app
     let listPeriod: { month?: number; year?: number } = {};
