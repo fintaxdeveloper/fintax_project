@@ -41,6 +41,7 @@ import { bankMonthService, BankAccountLite } from './services/bankMonthService.j
 import { adminPayrollService } from './services/adminPayrollService.js';
 import { correspondenceService } from './services/correspondenceService.js';
 import { payrollService } from './services/payrollService.js';
+import { payslipService } from './services/payslipService.js';
 import { adminService } from './services/adminService.js';
 import { clientFolderService } from './services/clientFolderService.js';
 import { deletionApprovalService } from './services/deletionApprovalService.js';
@@ -6689,6 +6690,195 @@ app.post('/api/admin/payroll/:clientId/items/:itemId/action', async (req, res) =
   }
 });
 
+// --- PAYSLIPS (Lohnabrechnungen) – fifth payroll tile ---
+// One PDF per client and month → split per page, assigned to employees, filed as receipt for the salary payment.
+const payslipUpload = multer({
+  dest: getTempDir(),
+  limits: { fileSize: 50 * 1024 * 1024 },
+  fileFilter: (_req, file, cb) => {
+    const ok = /\.pdf$/i.test(file.originalname || '') || file.mimetype === 'application/pdf';
+    cb(null, ok);
+  },
+});
+
+async function payslipClientMeta(clientId: string): Promise<{ client_id: string; client_name: string; client_number: string }> {
+  try {
+    const data = await adminPayrollService.getClientPayroll(clientId);
+    const rec = data.record;
+    if (rec) return { client_id: rec.client_id, client_name: rec.client_name, client_number: rec.client_number };
+  } catch {
+    // fall through
+  }
+  return { client_id: clientId, client_name: clientId, client_number: clientId };
+}
+
+async function payslipMonthsResponse(clientId: string) {
+  // Re-match receipts against bookkeeping (bank = cached month results only, cash = DB).
+  try {
+    await adminBookkeepingService.buildClientRecord(clientId, adminBookkeepingHelpers, undefined, true);
+  } catch (err: any) {
+    console.warn('[Payslips] bookkeeping match skipped:', err?.message || err);
+  }
+  const [uploads, pages] = await Promise.all([payslipService.listUploads(clientId), payslipService.listPages(clientId)]);
+  const months = uploads.map((u) => {
+    const mp = pages.filter((p) => p.upload_id === u.id);
+    const slips = mp.filter((p) => p.kind === 'payslip');
+    return {
+      period: u.period,
+      upload: u,
+      pages: mp,
+      distributed: slips.filter((p) => p.emp_id).length,
+      unassigned: mp.filter((p) => p.kind !== 'journal' && !p.emp_id).length,
+      receipts_filed: slips.filter((p) => p.receipt_status === 'filed').length,
+      receipts_pending: slips.filter((p) => p.emp_id && p.receipt_status !== 'filed').length,
+    };
+  });
+  return { ok: true, months };
+}
+
+app.get('/api/admin/payroll/:clientId/payslips', async (req: AuthenticatedRequest, res) => {
+  try {
+    const clientId = String(req.params.clientId || '').trim();
+    if (!canAccessClient(req, clientId)) return res.status(403).json({ ok: false, error: 'Zugriff verweigert.' });
+    return res.json(await payslipMonthsResponse(clientId));
+  } catch (err: any) {
+    console.error('[GET /api/admin/payroll/:clientId/payslips] Error:', err);
+    return res.status(500).json({ ok: false, error: err?.message || 'Failed to load payslips' });
+  }
+});
+
+app.post('/api/admin/payroll/:clientId/payslips', payslipUpload.single('file'), async (req: AuthenticatedRequest, res) => {
+  const tmp = req.file?.path;
+  try {
+    const clientId = String(req.params.clientId || '').trim();
+    if (!canAccessClient(req, clientId)) return res.status(403).json({ ok: false, error: 'Zugriff verweigert.' });
+    if (!req.file || !tmp) return res.status(400).json({ ok: false, error: 'Please choose a PDF file.' });
+    const period = String(req.body?.period || '').trim();
+    if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(period)) {
+      return res.status(400).json({ ok: false, error: 'Payroll month (YYYY-MM) is required.' });
+    }
+    const meta = await payslipClientMeta(clientId);
+    const result = await payslipService.uploadMonth({
+      clientId,
+      clientName: meta.client_name,
+      clientNumber: meta.client_number,
+      period,
+      tempFilePath: tmp,
+      originalFilename: req.file.originalname || 'Lohnabrechnungen.pdf',
+      uploadedBy: req.user?.email || null,
+    });
+    const data = await payslipMonthsResponse(clientId);
+    return res.json({ ...data, upload_id: result.upload.id });
+  } catch (err: any) {
+    console.error('[POST /api/admin/payroll/:clientId/payslips] Error:', err);
+    return res.status(500).json({ ok: false, error: err?.message || 'Payslip upload failed' });
+  } finally {
+    // The original is kept unchanged in the payslip folder; only the multer temp copy is removed.
+    if (tmp) fs.promises.unlink(tmp).catch(() => undefined);
+  }
+});
+
+app.post('/api/admin/payroll/:clientId/payslips/pages/:pageId/assign', async (req: AuthenticatedRequest, res) => {
+  try {
+    const clientId = String(req.params.clientId || '').trim();
+    if (!canAccessClient(req, clientId)) return res.status(403).json({ ok: false, error: 'Zugriff verweigert.' });
+    const body = req.body || {};
+    const empId = body.emp_id ? String(body.emp_id) : null;
+    const kind = ['payslip', 'journal', 'other'].includes(String(body.kind)) ? (String(body.kind) as any) : undefined;
+    const toNum = (v: any) => (v === undefined ? undefined : v === null || v === '' ? null : Number(String(v).replace(',', '.')));
+    const net = toNum(body.net);
+    const gross = toNum(body.gross);
+    if ((net !== undefined && net !== null && !Number.isFinite(net)) || (gross !== undefined && gross !== null && !Number.isFinite(gross))) {
+      return res.status(400).json({ ok: false, error: 'Invalid amount.' });
+    }
+    const meta = await payslipClientMeta(clientId);
+    await payslipService.assignPage({
+      clientId,
+      pageId: String(req.params.pageId || ''),
+      empId,
+      kind,
+      net,
+      gross,
+      clientName: meta.client_name,
+      clientNumber: meta.client_number,
+    });
+    return res.json(await payslipMonthsResponse(clientId));
+  } catch (err: any) {
+    console.error('[POST /api/admin/payroll/:clientId/payslips/pages/:pageId/assign] Error:', err);
+    return res.status(400).json({ ok: false, error: err?.message || 'Assignment failed' });
+  }
+});
+
+function sendPdfFile(res: express.Response, filePath: string, downloadName: string) {
+  if (!fs.existsSync(filePath)) return res.status(404).json({ ok: false, error: 'File not found.' });
+  res.setHeader('Content-Type', 'application/pdf');
+  res.setHeader('Content-Disposition', `inline; filename*=UTF-8''${encodeURIComponent(downloadName)}`);
+  return fs.createReadStream(filePath).pipe(res);
+}
+
+app.get('/api/admin/payroll/:clientId/payslips/pages/:pageId/file', async (req: AuthenticatedRequest, res) => {
+  try {
+    const clientId = String(req.params.clientId || '').trim();
+    if (!canAccessClient(req, clientId)) return res.status(403).json({ ok: false, error: 'Zugriff verweigert.' });
+    const page = await payslipService.getPage(String(req.params.pageId || ''));
+    if (!page || page.client_id !== clientId) return res.status(404).json({ ok: false, error: 'Page not found.' });
+    return sendPdfFile(res, payslipService.pageFilePath(page), page.file_name);
+  } catch (err: any) {
+    return res.status(500).json({ ok: false, error: err?.message || 'Failed to open payslip' });
+  }
+});
+
+app.get('/api/admin/payroll/:clientId/payslips/uploads/:uploadId/file', async (req: AuthenticatedRequest, res) => {
+  try {
+    const clientId = String(req.params.clientId || '').trim();
+    if (!canAccessClient(req, clientId)) return res.status(403).json({ ok: false, error: 'Zugriff verweigert.' });
+    const up = await payslipService.getUpload(String(req.params.uploadId || ''));
+    if (!up || up.client_id !== clientId) return res.status(404).json({ ok: false, error: 'Upload not found.' });
+    return sendPdfFile(res, payslipService.uploadFilePath(up), up.original_filename);
+  } catch (err: any) {
+    return res.status(500).json({ ok: false, error: err?.message || 'Failed to open file' });
+  }
+});
+
+// Client app / client web portal: payslips per employee (only assigned payslips).
+app.get('/api/payroll/payslip-files', async (req: AuthenticatedRequest, res) => {
+  try {
+    const clientId = String(req.query.client_id || req.user?.id || '').trim();
+    if (!clientId || !canAccessClient(req, clientId)) return res.status(403).json({ ok: false, error: 'Zugriff verweigert.' });
+    const empId = req.query.employee_id ? String(req.query.employee_id) : undefined;
+    const pages = (await payslipService.listPages(clientId, { empId, payslipsOnly: true })).filter(
+      (p) => p.emp_id && p.visible_to_client
+    );
+    return res.json({
+      ok: true,
+      payslips: pages.map((p) => ({
+        id: p.id,
+        period: p.period,
+        employee_id: p.emp_id,
+        employee_name: p.emp_name,
+        gross: p.gross,
+        net: p.net,
+        payout_type: p.payout_type,
+        payout_last4: p.payout_last4,
+        file_name: p.file_name,
+      })),
+    });
+  } catch (err: any) {
+    return res.status(500).json({ ok: false, error: err?.message || 'Failed to load payslips' });
+  }
+});
+
+app.get('/api/payroll/payslip-files/:pageId/file', async (req: AuthenticatedRequest, res) => {
+  try {
+    const page = await payslipService.getPage(String(req.params.pageId || ''));
+    if (!page || !page.emp_id || !page.visible_to_client) return res.status(404).json({ ok: false, error: 'Not found.' });
+    if (!canAccessClient(req, page.client_id)) return res.status(403).json({ ok: false, error: 'Zugriff verweigert.' });
+    return sendPdfFile(res, payslipService.pageFilePath(page), page.file_name);
+  } catch (err: any) {
+    return res.status(500).json({ ok: false, error: err?.message || 'Failed to open payslip' });
+  }
+});
+
 // GET /api/admin/company-details - Queue of Company Details submitted by clients
 app.get('/api/admin/company-details', async (req, res) => {
   try {
@@ -7213,6 +7403,11 @@ app.listen(PORT, async () => {
   console.log(` Local AI Provider: ${process.env.AI_PROVIDER || 'ollama'} (ENABLE_AI=${process.env.ENABLE_AI || 'true'})`);
   await testDbConnection();
   await payrollService.initTables();
+  try {
+    await payslipService.initTables();
+  } catch (err: any) {
+    console.warn('[Payslips] tables could not be initialised:', err?.message || err);
+  }
   await adminService.initTables();
   await bankAccountService.initTables();
   await cashEntryService.initTables();

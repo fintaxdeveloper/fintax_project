@@ -12,6 +12,7 @@ import {
 import { reviewService } from './reviewService.js';
 import { monthLockService } from './monthLockService.js';
 import { cashEntryService } from './cashEntryService.js';
+import { payslipService, PayslipPageRow, BankEntryLite } from './payslipService.js';
 import { DocumentRecord } from '../types/document.js';
 
 export interface BookkeepingHelpers {
@@ -64,10 +65,12 @@ export interface RealBookkeepingEntryRow {
   text: string;
   amount: number;
   receipt_filename: string | null;
-  status: 'matched' | 'missing' | 'problem' | 'requested' | 'no_receipt_needed';
+  status: 'matched' | 'missing' | 'problem' | 'requested' | 'no_receipt_needed' | 'payslip_follows';
   problem_reason?: string | null;
   client_answer?: string | null;
   workflow?: WorkflowEntry | null;
+  /** Set when the receipt is a payslip from payroll (filed automatically, account 1755). */
+  payroll_receipt?: { page_id: string; employee: string; period: string } | null;
 }
 
 export type MonthWorkflowStatus = 'locked' | 'calculating' | 'needs_review' | 'draft_ready';
@@ -348,6 +351,16 @@ export const adminBookkeepingService = {
     const textByDocId = await helpers.bankStatementTexts(docs, accounts);
     const wfStore = loadWorkflowStore();
     let hadUncachedMonth = false;
+    // Payslips from payroll: salary payments get the payslip as receipt (or "Payslip follows from payroll").
+    let payslipPages: PayslipPageRow[] = [];
+    let employeeNames: string[] = [];
+    try {
+      payslipPages = await payslipService.listPages(clientId, { payslipsOnly: true });
+      employeeNames = await payslipService.employeeNames(clientId);
+    } catch (psErr) {
+      console.warn('[AdminBookkeeping] payslips could not be loaded:', (psErr as Error)?.message || psErr);
+    }
+    const bankEntriesForPayslips: BankEntryLite[] = [];
     const baseLoader =
       cachedOnly && helpers.loadBankMonthScopeCachedOnly
         ? helpers.loadBankMonthScopeCachedOnly
@@ -413,6 +426,28 @@ export const adminBookkeepingService = {
           const clientAnswer = e.client_answer || ansObj?.answer || null;
           // Never alter amounts/bookings; only reflect Review Gate / bankMonthService status + workflow
           let status: RealBookkeepingEntryRow['status'] = e.status;
+          let receiptFilename = e.receipt_filename;
+          let payrollReceipt: RealBookkeepingEntryRow['payroll_receipt'] = null;
+          const lite: BankEntryLite = {
+            id: e.id,
+            month_key: m.month_key,
+            date: e.date,
+            text: e.text,
+            amount: e.amount,
+            account_label: `${acc.bank_name || acc.account_name || 'Bank'} ··· ${acc.last4 || '—'}`,
+          };
+          bankEntriesForPayslips.push(lite);
+          if (status === 'missing') {
+            const slip = payslipService.findPageForBankEntry(payslipPages, lite);
+            if (slip) {
+              status = 'matched';
+              receiptFilename = slip.file_name;
+              payrollReceipt = { page_id: slip.id, employee: slip.emp_name || '', period: slip.period };
+            } else if (payslipService.isSalaryLine(lite, employeeNames)) {
+              // FinTax produces this receipt itself – no request to the client.
+              status = 'payslip_follows';
+            }
+          }
           if (status === 'missing' && (wf?.what === 'request' || wf?.what === 'ask_client' || wf?.what === 'ask_all_open')) {
             status = 'requested';
           }
@@ -421,11 +456,12 @@ export const adminBookkeepingService = {
             date: e.date,
             text: e.text,
             amount: e.amount,
-            receipt_filename: e.receipt_filename,
+            receipt_filename: receiptFilename,
             status,
             problem_reason: e.problem_reason,
             client_answer: clientAnswer,
             workflow: wf,
+            payroll_receipt: payrollReceipt,
           };
         });
 
@@ -460,6 +496,14 @@ export const adminBookkeepingService = {
         months,
       };
     });
+
+    if (payslipPages.length > 0) {
+      try {
+        await payslipService.matchReceipts(clientId, bankEntriesForPayslips);
+      } catch (psErr) {
+        console.warn('[AdminBookkeeping] payslip receipt matching failed:', (psErr as Error)?.message || psErr);
+      }
+    }
 
     let cash: { months: any[]; balance: number } = { months: [], balance: 0 };
     try {
@@ -665,6 +709,12 @@ export const adminBookkeepingService = {
     let created = 0;
     let alreadyExisted = 0;
     let skippedDecisions = 0;
+    let employeeNames: string[] = [];
+    try {
+      employeeNames = await payslipService.employeeNames(clientId);
+    } catch {
+      employeeNames = [];
+    }
 
     for (const issue of issues) {
       if (issue?.resolved) continue;
@@ -672,6 +722,21 @@ export const adminBookkeepingService = {
       if (kind === 'decision') {
         skippedDecisions++;
         continue;
+      }
+      // Salary payments: FinTax produces the receipt itself (payslip from payroll) – never ask the client.
+      if (kind === 'missing_receipt') {
+        const bk = issue?.booking || {};
+        const salaryLike = payslipService.isSalaryLine(
+          {
+            id: '',
+            month_key: mk,
+            date: String(bk.date || ''),
+            text: String(bk.text || bk.buchungstext || issue?.title || ''),
+            amount: -Math.abs(Number(bk.amount) || 0),
+          },
+          employeeNames
+        );
+        if (salaryLike) continue;
       }
 
       const lineKey = String(issue?.lineKey || issue?.id || '').trim();

@@ -14,6 +14,7 @@ import { useAuth } from '../context/AuthContext';
 import { useSnackbar } from '../context/SnackbarContext';
 import { ReviewGateModal, type ReviewReport } from './ReviewGateModal';
 import type { Language } from '../translations';
+import { openAuthenticatedFileInNewTab } from '../utils/authFile';
 
 const API_BASE =
   typeof window !== 'undefined' &&
@@ -22,7 +23,7 @@ const API_BASE =
     ? '/api'
     : 'http://localhost:5000/api';
 
-type FibuRowStatus = 'matched' | 'missing' | 'problem' | 'requested' | 'no_receipt_needed';
+type FibuRowStatus = 'matched' | 'missing' | 'problem' | 'requested' | 'no_receipt_needed' | 'payslip_follows';
 
 interface FibuEntryRow {
   id: string;
@@ -36,6 +37,8 @@ interface FibuEntryRow {
   skr03_suggestion?: string;
   client_answer?: string | null;
   workflow?: { who: string; when: string; what: string; query_text?: string } | null;
+  /** Receipt is a payslip from payroll (filed automatically). */
+  payroll_receipt?: { page_id: string; employee: string; period: string } | null;
 }
 
 interface FibuReceiptRow {
@@ -618,6 +621,12 @@ export const AdminBookkeepingPanel: React.FC<{
                                       <button
                                         type="button"
                                         onClick={() => {
+                                          if (ent.payroll_receipt && selectedRecord) {
+                                            openAuthenticatedFileInNewTab(
+                                              `${API_BASE}/admin/payroll/${encodeURIComponent(selectedRecord.client_id)}/payslips/pages/${encodeURIComponent(ent.payroll_receipt.page_id)}/file`
+                                            ).catch(() => info(`Preview: ${ent.receipt_filename}`));
+                                            return;
+                                          }
                                           const r = month.receipts.find((x) => x.matched_entry_id === ent.id);
                                           if (r && ent.status === 'problem') {
                                             setHighlightedReceiptId(r.id);
@@ -645,10 +654,18 @@ export const AdminBookkeepingPanel: React.FC<{
                                       </button>
                                     )}
 
-                                    {isMatched ? (
+                                    {ent.status === 'payslip_follows' ? (
+                                      <span style={{ padding: '2px 8px', borderRadius: 6, background: '#f1f5f9', color: '#475569', fontSize: '0.72rem', fontWeight: 800 }}>
+                                        {isDe ? 'Lohnabrechnung folgt aus der Lohnbuchhaltung' : 'Payslip follows from payroll'}
+                                      </span>
+                                    ) : isMatched ? (
                                       <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, padding: '2px 8px', borderRadius: 6, background: '#dcfce7', color: '#15803d', fontSize: '0.72rem', fontWeight: 800 }}>
                                         <Check size={13} strokeWidth={3} />
-                                        {ent.status === 'no_receipt_needed' ? (isDe ? 'Kein Beleg nötig' : 'No receipt needed') : ''}
+                                        {ent.status === 'no_receipt_needed'
+                                          ? (isDe ? 'Kein Beleg nötig' : 'No receipt needed')
+                                          : ent.payroll_receipt
+                                            ? (isDe ? 'aus Lohnbuchhaltung (automatisch)' : 'from payroll (automatic)')
+                                            : ''}
                                       </span>
                                     ) : ent.status === 'requested' ? (
                                       <span style={{ padding: '2px 8px', borderRadius: 6, background: '#fef3c7', color: '#b45309', fontSize: '0.72rem', fontWeight: 800 }}>
