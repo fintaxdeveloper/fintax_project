@@ -1970,7 +1970,22 @@ export const exportService = {
                     r.amount >= 5000 &&
                     (Boolean(vehicleVin) || /\b(fahrzeug|fahrgestell|fin|erstzulassung|kilometerstand|km-stand)\b/i.test(raw));
                   if (looksVehicle) {
-                    const withVat = r.taxClause === '19' || /19\s*%\s*(mwst|ust|umsatzsteuer)|(mwst|ust|umsatzsteuer)[^\n]{0,20}19\s*%/i.test(raw);
+                    // 19% VAT shown on the invoice: either the rate text ("MwSt. 19 %", "19,00 % USt") or the VAT amount itself
+                    // (gross * 19/119, e.g. 35.700 -> "5.700,00") appears in the OCR text.
+                    const vat19 = Math.round(r.amount * 19 / 119 * 100) / 100;
+                    const vatInt = Math.floor(vat19);
+                    const vatCents = String(Math.round((vat19 - vatInt) * 100)).padStart(2, '0');
+                    const vatForms = vat19 >= 1 ? [
+                      `${vatInt.toLocaleString('de-DE')},${vatCents}`,
+                      `${vatInt},${vatCents}`,
+                      `${vatInt.toLocaleString('en-US')}.${vatCents}`,
+                      `${vatInt}.${vatCents}`,
+                    ] : [];
+                    const rawNoSpace = raw.replace(/[ \u00a0]/g, '');
+                    const withVat =
+                      r.taxClause === '19' ||
+                      /19(?:[.,]0{1,2})?\s*%\s*(mwst|ust|umsatzsteuer|vat)|(mwst|ust|umsatzsteuer|vat)[^\n]{0,25}19(?:[.,]0{1,2})?\s*%/i.test(raw) ||
+                      vatForms.some((f) => rawNoSpace.includes(f));
                     return withVat ? { konto: '3400', buCode: '' } : { konto: '3200', buCode: '' };
                   }
                   const byPartner = skr03Mapper.suggestAccount(r.partner || '', '', 19)?.code;
