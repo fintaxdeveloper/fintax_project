@@ -414,13 +414,22 @@ export const cashEntryService = {
     const res = await pool.query(
       `UPDATE cash_entries
        SET export_status = 'EXPORTED', exported_at = CURRENT_TIMESTAMP
-       WHERE client_id = $1 AND month = $2 AND year = $3`,
+       WHERE client_id = $1 AND month = $2 AND year = $3
+         AND needs_review IS NOT TRUE`,
       [clientId, month, year]
     );
     return res.rowCount || 0;
   },
 
-  async deleteEntry(id: string, clientId?: string): Promise<boolean> {
+  /** Client and month of one entry (used to refresh the month's Kassenbuch document after a delete). */
+  async getEntryScope(id: string): Promise<{ client_id: string; month: number; year: number } | null> {
+    await this.initTables();
+    const res = await pool.query(`SELECT client_id, month, year FROM cash_entries WHERE id = $1 LIMIT 1`, [id]);
+    const r = res.rows[0];
+    return r ? { client_id: String(r.client_id), month: Number(r.month), year: Number(r.year) } : null;
+  },
+
+    async deleteEntry(id: string, clientId?: string): Promise<boolean> {
     await this.initTables();
     const res = clientId
       ? await pool.query(

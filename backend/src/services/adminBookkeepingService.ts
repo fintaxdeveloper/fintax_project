@@ -11,6 +11,7 @@ import {
 } from './bankMonthService.js';
 import { reviewService } from './reviewService.js';
 import { monthLockService } from './monthLockService.js';
+import { cashEntryService } from './cashEntryService.js';
 import { DocumentRecord } from '../types/document.js';
 
 export interface BookkeepingHelpers {
@@ -109,6 +110,87 @@ export interface RealClientBookkeepingRecord {
   bank_accounts: RealBookkeepingBankAccount[];
   cash_months: any[];
   updated_at: string;
+}
+
+const MONTH_NAMES_EN = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+const MONTH_NAMES_DE = ['Januar', 'Februar', 'März', 'April', 'Mai', 'Juni', 'Juli', 'August', 'September', 'Oktober', 'November', 'Dezember'];
+
+/**
+ * Cash book (Kasse 1000) for the admin view: one block per month that has cash entries, newest first.
+ * Read-only view of the client's cash entries (same order and K-numbers as the Kasse CSV export);
+ * entries that still need an account decision are shown as "problem" with the review note.
+ */
+async function buildCashMonths(clientId: string): Promise<{ months: any[]; balance: number }> {
+  const res = await pool.query(
+    'SELECT DISTINCT year, month FROM cash_entries WHERE client_id = $1 ORDER BY year DESC, month DESC',
+    [clientId]
+  );
+  const months: any[] = [];
+  let latestClosing: number | null = null;
+  for (const row of res.rows) {
+    const year = Number(row.year);
+    const month = Number(row.month);
+    if (!(year >= 2000) || !(month >= 1 && month <= 12)) continue;
+    const entries = await cashEntryService.listEntries(clientId, month, year);
+    if (entries.length === 0) continue;
+    const { openingBalance } = await cashEntryService.getOpeningBalance(clientId, month, year);
+    const sorted = [...entries].sort(
+      (a: any, b: any) => new Date(a.entry_date || a.created_at).getTime() - new Date(b.entry_date || b.created_at).getTime()
+    );
+    let running = Math.round((Number(openingBalance) || 0) * 100) / 100;
+    let reviewCount = 0;
+    let lastExport: string | null = null;
+    const rows = sorted
+      .filter((e: any) => Number(e.amount) > 0)
+      .map((e: any, idx: number) => {
+        const amt = Math.round(Number(e.amount) * 100) / 100;
+        running = Math.round((running + (e.is_income ? amt : -amt)) * 100) / 100;
+        if (e.needs_review) reviewCount++;
+        if (e.exported_at && (!lastExport || String(e.exported_at) > lastExport)) lastExport = String(e.exported_at);
+        const d = new Date(e.entry_date || e.created_at);
+        const dateLabel = Number.isNaN(d.getTime())
+          ? ''
+          : `${String(d.getUTCDate()).padStart(2, '0')}.${String(d.getUTCMonth() + 1).padStart(2, '0')}.`;
+        const account = String(e.skr03_account || '');
+        const bu = String(e.bu_code || '');
+        return {
+          id: e.id,
+          k_number: `K-${101 + idx}`,
+          date: dateLabel,
+          text: e.title || e.description || 'Kassenbeleg',
+          amount: e.is_income ? amt : -amt,
+          receipt_filename: e.receipt_filename || null,
+          status: e.needs_review ? 'problem' : 'matched',
+          problem_reason: e.needs_review ? e.review_note || 'Konto bitte prüfen' : null,
+          skr03_suggestion: account ? `${account}${bu ? ` BU ${bu}` : ''}` : undefined,
+          client_answer: null,
+          workflow: null,
+        };
+      });
+    if (latestClosing === null) latestClosing = running;
+    months.push({
+      month_key: `${year}-${String(month).padStart(2, '0')}`,
+      label_en: `${MONTH_NAMES_EN[month - 1]} ${year}`,
+      label_de: `${MONTH_NAMES_DE[month - 1]} ${year}`,
+      source_label: `Kasse 1000 • ${rows.length} • ${Number(openingBalance || 0).toFixed(2)} € → ${running.toFixed(2)} €${running < 0 ? ' ⚠' : ''}`,
+      statement_pdf: null,
+      csv_generated: Boolean(lastExport),
+      month_status: reviewCount > 0 ? 'needs_review' : 'draft_ready',
+      needs_review_count: reviewCount,
+      client_submitted_at: lastExport,
+      approved_by: null,
+      approved_at: null,
+      new_uploads_after_lock: 0,
+      client_answers: {},
+      submission: null,
+      entries: rows,
+      receipts: [],
+      paperwork_questions: [],
+      review_calculating: false,
+      open_paperwork_count: 0,
+    });
+  }
+  return { months, balance: latestClosing ?? 0 };
 }
 
 const WORKFLOW_FILE = path.join(getVaultDir(), 'admin_bookkeeping_workflow.json');
@@ -379,13 +461,20 @@ export const adminBookkeepingService = {
       };
     });
 
+    let cash: { months: any[]; balance: number } = { months: [], balance: 0 };
+    try {
+      cash = await buildCashMonths(clientId);
+    } catch (cashErr) {
+      console.warn('[AdminBookkeeping] cash book could not be loaded:', (cashErr as Error)?.message || cashErr);
+    }
+
     return {
       client_id: clientId,
       client_number: userMeta?.client_number || clientId,
       client_name: userMeta?.name || clientId,
-      cash_balance: 0,
+      cash_balance: cash.balance,
       bank_accounts: bankAccounts,
-      cash_months: [],
+      cash_months: cash.months,
       updated_at: new Date().toISOString(),
       _hadUncachedMonth: hadUncachedMonth,
     };
@@ -453,7 +542,11 @@ export const adminBookkeepingService = {
     const metaMap = await loadRealClientMetadata();
     const rec = await this.buildClientRecord(clientId, helpers, metaMap.get(clientId));
     const bankOpen = this.computeBankOpenCount(rec);
-    return { ok: true, record: rec, bank_open: bankOpen, cash_open: 0 };
+    const cashOpen = rec.cash_months.reduce(
+      (n: number, m: any) => n + (m.entries || []).filter((e: any) => e.status === 'problem').length,
+      0
+    );
+    return { ok: true, record: rec, bank_open: bankOpen, cash_open: cashOpen };
   },
 
   async runRowAction(

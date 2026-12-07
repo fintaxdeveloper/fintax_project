@@ -1445,11 +1445,14 @@ app.delete('/api/cash-entries/:id', async (req: AuthenticatedRequest, res) => {
   try {
     const entryId = String(req.params.id || '').trim();
     const clientId = req.user?.role === 'CLIENT' ? req.user.id : (req.query.client_id as string | undefined);
+    const scope = await cashEntryService.getEntryScope(entryId);
     const deleted = await cashEntryService.deleteEntry(entryId, clientId);
     if (!deleted) {
       return res.status(404).json({ error: 'Cash entry not found.' });
     }
     syncedCashMonthsCache.clear();
+    // Rebuild (or remove, when the month is now empty) that month's Kassenbuch document so no deleted entry stays in it
+    if (scope) await syncMonthlyKassebelegeDocument(scope.client_id, scope.month, scope.year);
     await ensureAllCashBookMonthsSynced(clientId);
     return res.json({ success: true });
   } catch (err: any) {
