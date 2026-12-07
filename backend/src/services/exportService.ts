@@ -1961,6 +1961,22 @@ export const exportService = {
                 }
                 const kreditorPk = skr03AccountRules.resolveOrCreatePersonenkonto(doc.client_id, r.partner, 'kreditor');
                 const invKey = `UNPAID_INV:${r.id}`;
+                // A supplier invoice for a VEHICLE (VIN / vehicle words, large amount) is a purchase of goods,
+                // never a repair/expense account (Smarttarif24 Audi SQ8 35.700 was booked on 4540 with 7%).
+                const unpaidInvAccount = (() => {
+                  const raw = String(r.rawText || '');
+                  const vehicleVin = r.vin || extractVinFromText(raw);
+                  const looksVehicle =
+                    r.amount >= 5000 &&
+                    (Boolean(vehicleVin) || /\b(fahrzeug|fahrgestell|fin|erstzulassung|kilometerstand|km-stand)\b/i.test(raw));
+                  if (looksVehicle) {
+                    const withVat = r.taxClause === '19' || /19\s*%\s*(mwst|ust|umsatzsteuer)|(mwst|ust|umsatzsteuer)[^\n]{0,20}19\s*%/i.test(raw);
+                    return withVat ? { konto: '3400', buCode: '' } : { konto: '3200', buCode: '' };
+                  }
+                  const byPartner = skr03Mapper.suggestAccount(r.partner || '', '', 19)?.code;
+                  if (r.skr03Account === '4920' && byPartner && !['4900', '4920'].includes(byPartner)) return { konto: byPartner, buCode: r.buCode || '9' };
+                  return { konto: r.skr03Account || '4540', buCode: r.buCode || '9' };
+                })();
                 if (!bookedKasseKeys.has(invKey)) {
                   bookedKasseKeys.add(invKey);
                   allMonthlyItems.push({
@@ -1968,13 +1984,9 @@ export const exportService = {
                     sh: 'S',
                     // The OCR/AI account of older index records may be stale (e.g. 'mobile' -> 4920 Telefon); a
                     // confident partner-name match in the SKR03 dictionary wins over a stored 4920.
-                    konto: (() => {
-                      const byPartner = skr03Mapper.suggestAccount(r.partner || '', '', 19)?.code;
-                      if (r.skr03Account === '4920' && byPartner && !['4900', '4920'].includes(byPartner)) return byPartner;
-                      return r.skr03Account || '4540';
-                    })(),
+                    konto: unpaidInvAccount.konto,
                     gegenkonto: kreditorPk.konto,
-                    buCode: r.buCode || '9',
+                    buCode: unpaidInvAccount.buCode,
                     belegdatum: r.belegdatum,
                     belegfeld1: r.invoiceNo || '',
                     belegfeld2: '',
@@ -2089,8 +2101,33 @@ export const exportService = {
               if (bookedKasseKeys.has(dedupKey)) continue;
               bookedKasseKeys.add(dedupKey);
 
+              // The same car may (also) have been paid by bank transfer, e.g. contract "in bar" 16.500 but
+              // 14.000 transferred to the seller's account with the VIN in the transfer text. Those bank lines
+              // are already booked on 3200 -> only the rest can have been paid in cash (no double purchase).
+              const vinPaidByBank = r.vin
+                ? round2Loc(
+                    bankItems
+                      .filter(
+                        (b) =>
+                          String(b.sh).toUpperCase() === 'H' &&
+                          // only real payments of the purchase price count, not small fees that mention the VIN
+                          // (Zulassung, Transport, 152,89 € in 05/2024) -> at least 1.000 € and 30 % of the price
+                          (Number(b.amount) || 0) >= Math.max(1000, r.amount * 0.3) &&
+                          extractAllVins(`${b.buchungstext || ''} ${b.belegfeld1 || ''}`).some((v) => areVinsFuzzyEqual(v, r.vin!, 1))
+                      )
+                      .reduce((sum, b) => sum + (Number(b.amount) || 0), 0)
+                  )
+                : 0;
+              const cashAmount = round2Loc(r.amount - vinPaidByBank);
+              if (vinPaidByBank > 0) {
+                console.log(
+                  `[VIN Dedup] cash purchase ${r.vin} ${r.amount.toFixed(2)} €: ${vinPaidByBank.toFixed(2)} € already paid by bank -> cash ${Math.max(cashAmount, 0).toFixed(2)} €`
+                );
+              }
+              if (cashAmount <= 0.5) continue;
+
               allMonthlyItems.push({
-                amount: r.amount,
+                amount: cashAmount,
                 sh: 'H',
                 konto: '1000',
                 gegenkonto: '3200',
@@ -2098,7 +2135,9 @@ export const exportService = {
                 belegdatum: r.belegdatum,
                 belegfeld1: r.vin || r.invoiceNo || '',
                 belegfeld2: '',
-                buchungstext: (r.partner ? `${r.partner} - ${r.vin || 'Fahrzeugeinkauf'}` : `Fahrzeugeinkauf${r.vin ? ' ' + r.vin : ''}`).slice(0, 60),
+                buchungstext: (vinPaidByBank > 0
+                  ? `${r.partner || 'Fahrzeugeinkauf'} - Baranteil (${r.vin})`
+                  : r.partner ? `${r.partner} - ${r.vin || 'Fahrzeugeinkauf'}` : `Fahrzeugeinkauf${r.vin ? ' ' + r.vin : ''}`).slice(0, 60),
                 currency: 'EUR',
                 matchedBeleg: r,
               });
