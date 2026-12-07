@@ -1674,7 +1674,8 @@ app.post('/api/cash-entries/import-month-pdf', upload.single('file'), async (req
       if (/4910|post|dhl|porto|briefmarke|dpd|hermes|ups/.test(l)) return 'postage';
       if (/1360|einzahlung|bankeinzahlung|geldtransit/.test(l)) return 'cash_to_bank';
       if (/1800|bußgeld|bussgeld|strafe|strafzettel|verwarnung/.test(l)) return 'fines_penalties';
-      return 'fuel_car';
+      // Unknown expense -> review category (never silently booked as fuel 4530)
+      return 'other_expense_unknown';
     };
 
     type ParsedCashCandidate = {
@@ -1721,7 +1722,12 @@ app.post('/api/cash-entries/import-month-pdf', upload.single('file'), async (req
         const dd = /^\d{4}$/.test(bd) ? Number(bd.slice(0, 2)) : 1;
         const mm = /^\d{4}$/.test(bd) ? Number(bd.slice(2, 4)) : kbMonth;
         const isoDate = `${kbYear}-${String(mm).padStart(2, '0')}-${String(Math.min(Math.max(dd, 1), 31)).padStart(2, '0')}`;
-        const catKey = mapAccountOrTextToCashCategory(b.gegenkonto, b.buchungstext || '', isInc);
+        // A row with an open question (unclear account, sum check failed, wrong month) goes to review
+        const catKey = b.reviewHint
+          ? isInc
+            ? 'other_income_unknown'
+            : 'other_expense_unknown'
+          : mapAccountOrTextToCashCategory(b.gegenkonto, b.buchungstext || '', isInc);
         cashCandidates.push({
           date: isoDate,
           month: mm,
@@ -2236,7 +2242,8 @@ app.post('/api/cash-entries/import-month-pdf', upload.single('file'), async (req
       }
       const uRes = await pool.query('SELECT name FROM users WHERE id = $1 LIMIT 1', [clientId]).catch(() => null);
       googleDriveService.syncCsv(agendaExport.csvContent, agendaExport.fileName, uRes?.rows?.[0]?.name);
-      if (allMonthCashEntries.length > 0) {
+      // Entries that still need review are not marked as exported (the office decides first)
+      if (allMonthCashEntries.length > 0 && !allMonthCashEntries.some((e: any) => e.needs_review)) {
         await cashEntryService.markMonthExported(clientId, effectiveMonth, effectiveYear);
       }
     } catch (autoSubErr) {

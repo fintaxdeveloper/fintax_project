@@ -38,11 +38,168 @@ const parseDe = (s: string) => Number(String(s).replace(/\s/g, '').replace(/\.(?
 const DATE_RE = /\b(\d{1,2})\.(\d{1,2})\.(\d{2,4})?/;
 const AMOUNT_RE = /[+-]?\s?\d{1,3}(?:\.\d{3})*,\d{2}\b|[+-]?\s?\d+,\d{2}\b/;
 
+const MONTH_WORDS: Record<string, number> = {
+  januar: 1, january: 1, jan: 1, februar: 2, february: 2, feb: 2, 'märz': 3, maerz: 3, march: 3, mar: 3, 'mär': 3,
+  april: 4, apr: 4, mai: 5, may: 5, juni: 6, june: 6, jun: 6, juli: 7, july: 7, jul: 7, august: 8, aug: 8,
+  september: 9, sept: 9, sep: 9, oktober: 10, october: 10, okt: 10, oct: 10, november: 11, nov: 11,
+  dezember: 12, december: 12, dez: 12, dec: 12,
+};
+
+/**
+ * Amounts in one line, in German ("2.975,00") or English ("2,975.00") format. Also works when the PDF text
+ * layer glues the columns together ("2,500.00475.002,975.00" -> 2500, 475, 2975): every amount ends with
+ * exactly two decimals, so the next amount starts right after them.
+ */
+const EN_AMOUNTS = /\d{1,3}(?:,\d{3})+\.\d{2}(?!\d)|\d+\.\d{2}(?!\d)|\d{1,3}(?:,\d{3})+\.\d{2}|\d+\.\d{2}/g;
+const DE_AMOUNTS = /\d{1,3}(?:\.\d{3})+,\d{2}(?!\d)|\d+,\d{2}(?!\d)|\d{1,3}(?:\.\d{3})+,\d{2}|\d+,\d{2}/g;
+const LIST_DATE = /(\d{1,2})\.(\d{1,2})\.(\d{4}|\d{2})?(?!\d)/;
+
+function amountsIn(line: string, format: 'de' | 'en'): number[] {
+  const clean = line.replace(new RegExp(LIST_DATE.source, 'g'), ' ');
+  const re = format === 'en' ? EN_AMOUNTS : DE_AMOUNTS;
+  const out: number[] = [];
+  for (const m of clean.matchAll(re)) {
+    const v = format === 'en' ? Number(m[0].replace(/,/g, '')) : parseDe(m[0]);
+    if (Number.isFinite(v)) out.push(round2(v));
+  }
+  return out;
+}
+
+/** Net + VAT = Gross on the last three amounts of a line. */
+function tripleOk(a: number[]): boolean {
+  if (a.length < 3) return false;
+  const [net, vat, gross] = a.slice(-3);
+  return gross > 0 && Math.abs(round2(net + vat) - gross) <= 0.02;
+}
+
+type ListParse = {
+  rows: (KbRow & { year?: number; net?: number; vat?: number })[];
+  totals: { in?: number; out?: number };
+  issues: string[];
+};
+
+/** Expense keywords -> fixed cash category keys (config/cash_categories.json). Unknown -> review. */
+function guessExpenseCategory(text: string): string | undefined {
+  const l = text.toLowerCase();
+  if (/\b(shell|aral|esso|jet|avia|total|tankstelle|fuel|diesel|benzin|kraftstoff|super\s*95)\b/.test(l)) return 'fuel_car';
+  if (/(restaurant|caf[eé]|bistro|bewirtung|business\s+meeting|business\s+lunch|meal)/.test(l)) return 'meal_business';
+  if (/(hotel|übernacht|uebernacht|overnight)/.test(l)) return 'hotel_overnight';
+  if (/(deutsche\s+bahn|\bdb\b|taxi|travel|reise|flug|ticket|fahrkarte)/.test(l)) return 'travel';
+  if (/(\bpost\b|porto|dhl|briefmarke|postage)/.test(l)) return 'postage';
+  return undefined;
+}
+
+/**
+ * Step 2b: lists with section headings ("1. Einnahmen / Income" ... "2. Ausgaben / Expenses"), one dated line per
+ * transaction and a TOTAL / Summe line per section. The heading decides income vs. expense, the last amount of a
+ * line is the gross amount, TOTAL lines are never bookings but are used to check the sum of the rows.
+ */
+function parseSectionedList(text: string): ListParse | null {
+  const lines = text.split(/\r?\n/).map((l) => l.replace(/\s+/g, ' ').trim()).filter(Boolean);
+  const headingIn = /\b(einnahmen|income|erl(?:ö|oe)se|umsatzerl(?:ö|oe)se)\b/i;
+  const headingOut = /\b(ausgaben|expenses?|aufwendungen|betriebsausgaben)\b/i;
+  const totalWord = /\b(total|summe|gesamt|zwischensumme|übertrag|uebertrag|saldo|difference|differenz)\b/i;
+
+  // Which number format does the document use? Count lines whose last three amounts add up.
+  let enOk = 0;
+  let deOk = 0;
+  for (const l of lines) {
+    if (tripleOk(amountsIn(l, 'en'))) enOk++;
+    if (tripleOk(amountsIn(l, 'de'))) deOk++;
+  }
+  const format: 'de' | 'en' = enOk > deOk ? 'en' : 'de';
+
+  let section: 'in' | 'out' | undefined;
+  let sawHeading = false;
+  const rows: ListParse['rows'] = [];
+  const totals: ListParse['totals'] = {};
+  const issues: string[] = [];
+
+  for (const line of lines) {
+    const dm = line.match(LIST_DATE);
+    const amounts = amountsIn(line, format);
+    const isTotal = totalWord.test(line);
+
+    if (!dm && amounts.length === 0) {
+      const inHit = headingIn.test(line);
+      const outHit = headingOut.test(line);
+      if (inHit !== outHit) {
+        section = inHit ? 'in' : 'out';
+        sawHeading = true;
+      }
+      continue;
+    }
+    if (isTotal) {
+      if (section && amounts.length > 0 && totals[section] === undefined && !dm) totals[section] = amounts[amounts.length - 1];
+      continue;
+    }
+    if (!dm || amounts.length === 0 || !section) continue;
+
+    const gross = amounts[amounts.length - 1];
+    if (!(gross > 0)) continue;
+    const triple = amounts.length >= 3 ? amounts.slice(-3) : undefined;
+    const noDate = line.replace(LIST_DATE, ' ');
+    const ref = (noDate.match(/(?:^|[^A-Za-z])((?:RE|ER|RG|R|INV|RECH)[-\s]?\d{2,4}[-/]\d{1,6})(?!\d)/i) || [])[1];
+    let desc = noDate
+      .replace(ref || '\u0000', ' ')
+      .replace(format === 'en' ? EN_AMOUNTS : DE_AMOUNTS, ' ')
+      .replace(/€|EUR/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (!desc) desc = ref || 'Beleg';
+
+    const yRaw = dm[3] ? Number(dm[3]) : undefined;
+    const row: ListParse['rows'][number] = {
+      day: Number(dm[1]),
+      month: Number(dm[2]),
+      year: yRaw === undefined ? undefined : yRaw < 100 ? 2000 + yRaw : yRaw,
+      belegNr: (ref || `K-${101 + rows.length}`).slice(0, 12),
+      text: (ref ? `${desc} (${ref})` : desc).slice(0, 60),
+      direction: section,
+      amount: gross,
+      ...(triple ? { net: triple[0], vat: triple[1] } : {}),
+    };
+    if (triple && !tripleOk(triple)) {
+      row.question = `Zeile "${row.text}": Netto ${triple[0].toFixed(2)} + USt ${triple[1].toFixed(2)} ≠ Brutto ${gross.toFixed(2)} € – Betrag bitte prüfen.`;
+    }
+    if (section === 'in') {
+      const vatRate = row.net && row.vat !== undefined ? row.vat / row.net : undefined;
+      row.categoryKey = vatRate !== undefined && Math.abs(vatRate - 0.19) < 0.005 ? 'daily_takings' : 'other_income_unknown';
+    } else {
+      row.categoryKey = guessExpenseCategory(row.text) || 'other_expense_unknown';
+    }
+    rows.push(row);
+  }
+
+  if (!sawHeading || rows.length < 2) return null;
+
+  for (const dir of ['in', 'out'] as const) {
+    const t = totals[dir];
+    if (t === undefined) continue;
+    const sum = round2(rows.filter((r) => r.direction === dir).reduce((s, r) => s + r.amount, 0));
+    if (Math.abs(sum - t) > 0.05) {
+      issues.push(
+        `Summenprüfung ${dir === 'in' ? 'Einnahmen' : 'Ausgaben'}: gelesene Zeilen ${sum.toFixed(2)} €, Dokument zeigt ${t.toFixed(2)} € – eine Zeile fehlt oder ist falsch gelesen.`
+      );
+    }
+  }
+  return { rows, totals, issues };
+}
+
 function detectPeriod(text: string): { month?: number; year?: number } {
   const m =
     text.match(/(?:Monat|Blatt-Nr\.?|Zeitraum|Periode)\s*:?\s*(\d{1,2})\s*[/.-]\s*(\d{4})/i) ||
     text.match(/\b(\d{1,2})\s*\/\s*(20\d{2})\b/);
-  if (!m) return {};
+  if (!m) {
+    // Month written as a word: "November 2024", "Nov. 2024", "Oktober 2024"
+    const w = text.match(/\b([A-Za-zÄÖÜäöü]{3,9})\.?\s+(20\d{2})\b/g) || [];
+    for (const hit of w) {
+      const mm = hit.match(/^([A-Za-zÄÖÜäöü]{3,9})\.?\s+(20\d{2})$/);
+      const month = mm ? MONTH_WORDS[mm[1].toLowerCase()] : undefined;
+      if (month) return { month, year: Number(mm![2]) };
+    }
+    return {};
+  }
   const month = Number(m[1]);
   const year = Number(m[2]);
   return month >= 1 && month <= 12 && year >= 2000 && year <= 2100 ? { month, year } : {};
@@ -219,9 +376,18 @@ export const kassenbuchService = {
       return null;
     }
 
+    const listed = parseSectionedList(text);
     const detected = detectPeriod(text);
-    const month = detected.month || opts.month;
-    const year = detected.year || opts.year;
+    // The document decides the month, not the month that happens to be open in the app
+    let listPeriod: { month?: number; year?: number } = {};
+    if (listed) {
+      const freq = new Map<string, number>();
+      for (const r of listed.rows) if (r.year) freq.set(`${r.year}-${r.month}`, (freq.get(`${r.year}-${r.month}`) || 0) + 1);
+      const top = [...freq.entries()].sort((a, b) => b[1] - a[1])[0];
+      if (top) listPeriod = { year: Number(top[0].split('-')[0]), month: Number(top[0].split('-')[1]) };
+    }
+    const month = detected.month || listPeriod.month || opts.month;
+    const year = detected.year || listPeriod.year || opts.year;
     if (!month || !year) {
       console.log(`[Kassenbuch] ${sourceFile}: Monat/Jahr nicht erkannt -> normale Belegerkennung`);
       return null;
@@ -233,12 +399,21 @@ export const kassenbuchService = {
     // 2. Rules: standard layout
     let rows = parseStandardTable(text);
     let source = 'rules';
+    const listIssues: string[] = [];
+
+    // 2b. Rules: income / expense list with section headings and TOTAL lines
+    if (rows.length === 0 && listed) {
+      rows = listed.rows;
+      source = 'rules-list';
+      listIssues.push(...listed.issues);
+    }
 
     // 3. Qwen: any other layout (handwritten, other software, photo)
     if (rows.length === 0) {
       try {
         const ai = await extractRowsWithQwen(text, { month, year });
-        rows = ai.rows;
+        // Sum / carry-over lines are never bookings, even when the AI returns them
+        rows = ai.rows.filter((r) => !/^\s*(total|summe|gesamt|zwischensumme|übertrag|uebertrag|endbestand|anfangsbestand)\b/i.test(r.text));
         if (opening === undefined) opening = ai.opening;
         if (closing === undefined) closing = ai.closing;
         source = 'qwen';
@@ -256,7 +431,7 @@ export const kassenbuchService = {
     resolveAccounts(rows);
 
     // 5. Validation
-    const issues: string[] = [];
+    const issues: string[] = [...listIssues];
     // Plausibility of a PRINTED BU key: never changed silently, but an unusual tax rate becomes a question
     const EXPECTED_BU: Record<string, { bu: string; why: string }> = {
       '4530': { bu: '9', why: 'Kraftstoff / Kfz-Kosten haben 19 % Vorsteuer (BU 9)' },

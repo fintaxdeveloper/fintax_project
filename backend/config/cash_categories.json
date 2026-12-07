@@ -119,6 +119,18 @@
     "label_en": "Postage",
     "label_de": "Porto"
   },
+  "other_expense_unknown": {
+    "key": "other_expense_unknown",
+    "type": "Ausgabe",
+    "is_income": false,
+    "account": "4900",
+    "account_name": "Sonstige betriebliche Aufwendungen",
+    "bu": "",
+    "needs_review": true,
+    "gmbh_needs_review": false,
+    "label_en": "Other / unknown expense",
+    "label_de": "Sonstige / unbekannte Ausgabe"
+  },
   "fines_penalties": {
     "key": "fines_penalties",
     "type": "Ausgabe",

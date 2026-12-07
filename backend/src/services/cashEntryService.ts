@@ -593,7 +593,8 @@ export const cashEntryService = {
       if (/bahn|db\b|flug|reise|taxi|uber|fahrt|ticket/.test(l)) return 'travel';
       if (/einzahlung|bank|1360/.test(l)) return 'cash_to_bank';
       if (/bußgeld|bussgeld|strafe|strafzettel|verwarnung|ordnungswidrig/.test(l)) return 'fines_penalties';
-      return 'fuel_car';
+      // Unknown expense -> review (never silently booked as fuel 4530)
+      return 'other_expense_unknown';
     };
 
     const parseAnyDate = (text: string): string => {
