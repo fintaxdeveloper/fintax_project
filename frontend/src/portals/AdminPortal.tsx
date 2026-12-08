@@ -21,7 +21,6 @@ import {
   FolderTree,
   FileText,
   CheckCircle2,
-  RefreshCw,
   Link2,
   Eye,
   Download,
@@ -153,7 +152,6 @@ export const AdminPortal: React.FC<{
   const [selectedPayrollClientId, setSelectedPayrollClientId] = useState<string | null>(null);
   const [payrollOpenBadge, setPayrollOpenBadge] = useState<number>(0);
 
-  const [loading, setLoading] = useState(true);
   const [auditFilter, setAuditFilter] = useState('ALL');
 
   // Client Document Inspection State
@@ -204,7 +202,6 @@ export const AdminPortal: React.FC<{
   const [selectedClientId, setSelectedClientId] = useState('');
 
   const fetchData = async () => {
-    setLoading(true);
     const fetchWithTimeout = async (url: string, headers: Record<string, string>) => {
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), 5000);
@@ -248,8 +245,6 @@ export const AdminPortal: React.FC<{
       }
     } catch (err) {
       console.error('Failed to load admin data:', err);
-    } finally {
-      setLoading(false);
     }
   };
 
@@ -1439,109 +1434,6 @@ export const AdminPortal: React.FC<{
   // =========================================================================
   return (
     <div className="fintax-portal-container" style={{ maxWidth: '1440px', margin: '0 auto', padding: '1.5rem', display: 'flex', flexDirection: 'column', gap: '1.5rem' }}>
-      {/* Header Banner */}
-      <div className="fintax-hero-banner" style={{
-        background: 'linear-gradient(135deg, #1d4ed8 0%, #2563eb 50%, #0f172a 100%)',
-        color: '#ffffff',
-        padding: '2rem',
-        borderRadius: '1.25rem',
-        boxShadow: '0 10px 25px -5px rgba(29, 78, 216, 0.25)',
-        display: 'flex',
-        justifyContent: 'space-between',
-        alignItems: 'center',
-        flexWrap: 'wrap',
-        gap: '1rem',
-      }}>
-        <div>
-          <div style={{ display: 'inline-block', background: 'rgba(255,255,255,0.2)', padding: '0.25rem 0.75rem', borderRadius: '9999px', fontSize: '0.75rem', fontWeight: 700, marginBottom: '0.5rem' }}>
-            🛡️ {isDe ? 'Administrator-Konsole' : 'Admin & Governance Console'}
-          </div>
-          <h1 style={{ fontSize: '1.75rem', fontWeight: 800, margin: '0 0 0.5rem 0' }}>
-            {isDe ? 'Systemsteuerung & DSGVO Governance' : 'System Control & GDPR Governance'}
-          </h1>
-          <p style={{ margin: 0, opacity: 0.9, fontSize: '0.9375rem' }}>
-            {isDe
-              ? '2-Admin Löschfreigaben (§ 147 AO), automatische Ordnerbäume (00-03) und revisionssichere Logs.'
-              : 'Two-Administrator deletion approvals (§ 147 AO), structured folder hierarchy (00-03), and immutable logs.'}
-          </p>
-        </div>
-
-        <div style={{ display: 'flex', gap: '0.75rem' }}>
-          <button
-            type="button"
-            onClick={fetchData}
-            disabled={loading}
-            style={{
-              background: 'rgba(255,255,255,0.15)',
-              color: '#ffffff',
-              border: '1px solid rgba(255,255,255,0.3)',
-              padding: '0.625rem 1.25rem',
-              borderRadius: '0.625rem',
-              fontWeight: 700,
-              fontSize: '0.875rem',
-              cursor: 'pointer',
-              display: 'flex',
-              alignItems: 'center',
-              gap: '0.5rem',
-            }}
-          >
-            <RefreshCw size={14} className={loading ? 'animate-spin' : ''} />
-            {loading ? '...' : (isDe ? 'Aktualisieren' : 'Refresh')}
-          </button>
-        </div>
-      </div>
-
-      {/* Overview Metric Cards */}
-      <div className="fintax-admin-stats" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '1rem' }}>
-        <div style={{ background: '#ffffff', padding: '1.25rem', borderRadius: '0.75rem', border: '1px solid #e2e8f0' }}>
-          <div style={{ fontSize: '0.75rem', fontWeight: 700, color: '#64748b', textTransform: 'uppercase' }}>
-            {isDe ? 'Datenbank-Status' : 'Database Status'}
-          </div>
-          <div style={{ fontSize: '1.25rem', fontWeight: 800, color: '#16a34a', marginTop: '0.25rem', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-            <span style={{ width: '10px', height: '10px', borderRadius: '50%', background: '#22c55e' }} />
-            PostgreSQL 17 LIVE
-          </div>
-          <div style={{ fontSize: '0.75rem', color: '#64748b', marginTop: '0.25rem' }}>
-            fintax_db • Encrypted Vault (Germany)
-          </div>
-        </div>
-
-        <div style={{ background: '#ffffff', padding: '1.25rem', borderRadius: '0.75rem', border: '1px solid #e2e8f0' }}>
-          <div style={{ fontSize: '0.75rem', fontWeight: 700, color: '#64748b', textTransform: 'uppercase' }}>
-            {isDe ? '🛡️ 2-Admin Löschanträge' : '🛡️ 2-Admin Deletions'}
-          </div>
-          <div style={{ fontSize: '1.5rem', fontWeight: 800, color: '#dc2626', marginTop: '0.25rem' }}>
-            {pendingDeletionsCount} {isDe ? 'Offen' : 'Pending'}
-          </div>
-          <div style={{ fontSize: '0.75rem', color: '#64748b', marginTop: '0.25rem' }}>
-            {isDe ? '§ 147 AO / GoBD Aufbewahrungsprüfung' : '§ 147 AO / GoBD Retention Check'}
-          </div>
-        </div>
-
-        <div style={{ background: '#ffffff', padding: '1.25rem', borderRadius: '0.75rem', border: '1px solid #e2e8f0' }}>
-          <div style={{ fontSize: '0.75rem', fontWeight: 700, color: '#64748b', textTransform: 'uppercase' }}>
-            {isDe ? '🗂️ Mandanten-Ordner' : '🗂️ Client Folders'}
-          </div>
-          <div style={{ fontSize: '1.5rem', fontWeight: 800, color: '#2563eb', marginTop: '0.25rem' }}>
-            {clientFolderList.length} {isDe ? 'Mandanten' : 'Clients'}
-          </div>
-          <div style={{ fontSize: '0.75rem', color: '#64748b', marginTop: '0.25rem' }}>
-            {isDe ? '00_ bis 03_ Struktur aktiv' : '00_ to 03_ Structure active'}
-          </div>
-        </div>
-
-        <div style={{ background: '#ffffff', padding: '1.25rem', borderRadius: '0.75rem', border: '1px solid #e2e8f0' }}>
-          <div style={{ fontSize: '0.75rem', fontWeight: 700, color: '#64748b', textTransform: 'uppercase' }}>
-            {isDe ? 'DSGVO Revisionsprotokolle' : 'Audit Trail Entries'}
-          </div>
-          <div style={{ fontSize: '1.5rem', fontWeight: 800, color: '#7c3aed', marginTop: '0.25rem' }}>
-            {logs.length}
-          </div>
-          <div style={{ fontSize: '0.75rem', color: '#64748b', marginTop: '0.25rem' }}>
-            {isDe ? 'Unveränderliche Historie' : 'Immutable audit trail'}
-          </div>
-        </div>
-      </div>
 
       {/* Navigation Tabs */}
       <div className="fintax-tabs-bar" style={{ display: 'flex', gap: '0.5rem', borderBottom: '2px solid #e2e8f0', paddingBottom: '0.5rem', flexWrap: 'wrap' }}>
