@@ -35,6 +35,7 @@ import { FirstLoginModal } from './components/FirstLoginModal';
 import { FileExplorer } from './components/FileExplorer';
 import { ClientPortal } from './portals/ClientPortal';
 import { AdminPortal } from './portals/AdminPortal';
+import { parseRoute, buildPath, canOpenPortal } from './utils/urlRoutes';
 import { BankReconciliationModal } from './components/BankReconciliationModal';
 import type { BankStatementItem } from './components/BankReconciliationModal';
 import { openAuthenticatedFileInNewTab, fetchAuthenticatedBlobUrl, downloadAuthenticatedFile } from './utils/authFile';
@@ -100,7 +101,7 @@ const API_BASE =
     : 'http://localhost:5000/api';
 
 function MainAppContent() {
-  const { user, activePortal } = useAuth();
+  const { user, activePortal, switchPortal } = useAuth();
   const { success, error } = useSnackbar();
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -174,6 +175,70 @@ function MainAppContent() {
   const [staffPayroll, setStaffPayroll] = useState<any[]>([]);
   const [staffPayslips, setStaffPayslips] = useState<any[]>([]);
   const [approvingPayrollId, setApprovingPayrollId] = useState<string | null>(null);
+
+  // ── URL routing: each portal tab has its own path (/admin/clients, /mandant/accounting, /kanzlei/bank …)
+  //    so refresh, browser Back/Forward and shared links work.
+  const routeAppliedForUser = useRef<string | null>(null);
+  const skipNextUrlSync = useRef(false);
+  const applyRouteFromUrl = (): boolean => {
+    const route = parseRoute(window.location.pathname);
+    if (!route || !user || !canOpenPortal(user.role, route.portal)) return false;
+    if (route.portal !== activePortal) switchPortal(route.portal);
+    if (route.clientTab) setClientNavTab(route.clientTab);
+    if (route.staffTab) setStaffTab(route.staffTab);
+    if (route.adminTab) setAdminNavTab(route.adminTab);
+    return true;
+  };
+
+  // After login / page load: open the screen from the URL (once per user).
+  useEffect(() => {
+    if (!user) {
+      routeAppliedForUser.current = null;
+      return;
+    }
+    if (routeAppliedForUser.current === user.id) return;
+    routeAppliedForUser.current = user.id;
+    // The tab states update on the next render; don't write the old screen into the URL meanwhile.
+    const route = parseRoute(window.location.pathname);
+    const before = buildPath(activePortal, { clientTab: clientNavTab, staffTab, adminTab: adminNavTab });
+    if (route && applyRouteFromUrl()) {
+      const target = buildPath(route.portal, {
+        clientTab: route.clientTab || clientNavTab,
+        staffTab: route.staffTab || staffTab,
+        adminTab: route.adminTab || adminNavTab,
+      });
+      if (target !== before) skipNextUrlSync.current = true;
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user]);
+
+  // Screen change -> URL (pushState, so Back/Forward works).
+  useEffect(() => {
+    if (!user || routeAppliedForUser.current !== user.id) return;
+    if (skipNextUrlSync.current) {
+      skipNextUrlSync.current = false;
+      return;
+    }
+    const path = buildPath(activePortal, { clientTab: clientNavTab, staffTab, adminTab: adminNavTab });
+    const current = window.location.pathname;
+    // Keep deeper paths of the same screen (e.g. /admin/clients/100).
+    if (current === path || current.startsWith(`${path}/`)) return;
+    const route = parseRoute(current);
+    if (!route) {
+      window.history.replaceState(window.history.state, '', path);
+    } else {
+      window.history.pushState(window.history.state, '', path);
+    }
+  }, [user, activePortal, clientNavTab, staffTab, adminNavTab]);
+
+  // Browser Back/Forward -> screen.
+  useEffect(() => {
+    const onPop = () => {
+      applyRouteFromUrl();
+    };
+    window.addEventListener('popstate', onPop);
+    return () => window.removeEventListener('popstate', onPop);
+  });
 
   const fetchStaffPayroll = async () => {
     try {

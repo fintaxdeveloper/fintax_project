@@ -287,6 +287,56 @@ export const AdminClientOverviewPanel: React.FC<{
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
+  // ── URL: /admin/clients/<client no.> opens a client page; Back/Forward and links work ──
+  const CLIENTS_PATH = '/admin/clients';
+  const clientNoFromUrl = (): string | null => {
+    const p = window.location.pathname;
+    if (!p.startsWith(`${CLIENTS_PATH}/`)) return null;
+    const no = decodeURIComponent(p.slice(CLIENTS_PATH.length + 1).split('/')[0] || '');
+    return no || null;
+  };
+  const pendingClientNo = useRef<string | null>(clientNoFromUrl());
+
+  // Deep link: open the client from the URL once the list is loaded.
+  useEffect(() => {
+    const no = pendingClientNo.current;
+    if (!no || loading) return;
+    const all = [...clients, ...archivedClients];
+    if (all.length === 0) return;
+    pendingClientNo.current = null;
+    const found = all.find((c) => String(c.client_number) === no);
+    if (found) openClientPage(found);
+    else window.history.replaceState(window.history.state, '', CLIENTS_PATH);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [clients, archivedClients, loading]);
+
+  // Client page opened / closed -> URL.
+  useEffect(() => {
+    if (pendingClientNo.current) return;
+    const p = window.location.pathname;
+    if (p !== CLIENTS_PATH && !p.startsWith(`${CLIENTS_PATH}/`)) return;
+    const target = selectedClient ? `${CLIENTS_PATH}/${encodeURIComponent(String(selectedClient.client_number))}` : CLIENTS_PATH;
+    if (p !== target) window.history.pushState(window.history.state, '', target);
+  }, [selectedClient?.client_id]);
+
+  // Browser Back/Forward between the list and a client page.
+  useEffect(() => {
+    const onPop = () => {
+      const p = window.location.pathname;
+      if (p !== CLIENTS_PATH && !p.startsWith(`${CLIENTS_PATH}/`)) return;
+      const no = clientNoFromUrl();
+      if (!no) {
+        setSelectedClient(null);
+        setHighlightedField(null);
+        return;
+      }
+      const found = [...clients, ...archivedClients].find((c) => String(c.client_number) === no);
+      if (found) openClientPage(found);
+    };
+    window.addEventListener('popstate', onPop);
+    return () => window.removeEventListener('popstate', onPop);
+  });
+
   const handleSortClick = (col: 'client_number' | 'name' | 'progress') => {
     if (sortBy === col) {
       setSortDir((d) => (d === 'asc' ? 'desc' : 'asc'));
