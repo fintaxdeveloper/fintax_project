@@ -928,11 +928,36 @@ class _AddCashEntryScreenState extends State<AddCashEntryScreen> {
                                                   const SizedBox(height: 4),
                                                   GestureDetector(
                                                     onTap: () async {
+                                                      // Kassenbuch: only days of the chosen month, never after today.
+                                                      final now = DateTime.now();
+                                                      final today = DateTime(now.year, now.month, now.day);
+                                                      final first = widget.month != null && widget.year != null
+                                                          ? DateTime(widget.year!, widget.month!, 1)
+                                                          : DateTime(2020);
+                                                      final monthEnd = widget.month != null && widget.year != null
+                                                          ? DateTime(widget.year!, widget.month! + 1, 0)
+                                                          : today;
+                                                      final last = monthEnd.isAfter(today) ? today : monthEnd;
+                                                      if (first.isAfter(last)) {
+                                                        ScaffoldMessenger.of(context).showSnackBar(
+                                                          SnackBar(
+                                                            content: Text(
+                                                              isDe
+                                                                  ? 'Dieser Monat liegt in der Zukunft – keine Kassenbuchung möglich.'
+                                                                  : 'This month is in the future – no cash entry possible.',
+                                                            ),
+                                                          ),
+                                                        );
+                                                        return;
+                                                      }
+                                                      final initial = row.date.isBefore(first)
+                                                          ? first
+                                                          : (row.date.isAfter(last) ? last : row.date);
                                                       final picked = await showDatePicker(
                                                         context: context,
-                                                        initialDate: row.date,
-                                                        firstDate: DateTime(2020),
-                                                        lastDate: DateTime(2030),
+                                                        initialDate: initial,
+                                                        firstDate: first,
+                                                        lastDate: last,
                                                       );
                                                       if (picked != null) {
                                                         setState(() => row.date = picked);

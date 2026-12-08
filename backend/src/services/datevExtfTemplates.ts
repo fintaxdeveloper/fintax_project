@@ -971,7 +971,13 @@ export function generateSachkontenCsvContent(
     for (const acc of [b.konto, b.gegenkonto]) {
       const cleanAcc = (acc || '').trim();
       if (cleanAcc && cleanAcc.length <= 4) {
-        const label = catalogMap.get(cleanAcc) || getAccountDescription(cleanAcc);
+        const label = (catalogMap.get(cleanAcc) || getAccountDescription(cleanAcc) || '').trim();
+        // Only real account names: a placeholder ("SKR03 Sachkonto") would overwrite the account's
+        // name in Agenda on import. Unknown accounts keep their existing Agenda label.
+        if (!label || /^SKR03 Sachkonto$/i.test(label)) {
+          console.warn(`[Sachkonten] ${cleanAcc}: no label known – not exported (Agenda keeps its own name)`);
+          continue;
+        }
         activeAccountMap.set(cleanAcc, label);
       }
     }

@@ -107,6 +107,14 @@ const List<_CashCatOption> _defaultCatOptions = [
     bu: '',
   ),
   _CashCatOption(
+    key: 'phone_internet',
+    isIncome: false,
+    enLabel: 'Phone /\ninternet / top-up',
+    deLabel: 'Telefon /\nInternet',
+    emoji: '📱',
+    bu: '9',
+  ),
+  _CashCatOption(
     key: 'cash_to_bank',
     isIncome: false,
     enLabel: 'Cash paid into\nbank',
@@ -143,6 +151,8 @@ String _emojiForCategoryKey(String key) {
       return '🏨';
     case 'postage':
       return '✉️';
+    case 'phone_internet':
+      return '📱';
     case 'fines_penalties':
       return '⚠️';
     default:
@@ -158,7 +168,8 @@ bool _categoryHasVat(bool isIncome, String categoryKey) {
   return categoryKey == 'fuel_car' ||
       categoryKey == 'meal_business' ||
       categoryKey == 'travel' ||
-      categoryKey == 'hotel_overnight';
+      categoryKey == 'hotel_overnight' ||
+      categoryKey == 'phone_internet';
 }
 
 Future<CashEntry?> showCashMoneyModal({
@@ -355,11 +366,30 @@ class _CashMoneyModalBodyState extends State<_CashMoneyModalBody> {
   }
 
   Future<void> _pickDate() async {
+    // Kassenbuch: only days of the chosen month and never after today.
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    final first = DateTime(widget.year, widget.month, 1);
+    final monthEnd = DateTime(widget.year, widget.month + 1, 0);
+    final last = monthEnd.isAfter(today) ? today : monthEnd;
+    if (first.isAfter(last)) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            Tr.currentLang == 'de'
+                ? 'Dieser Monat liegt in der Zukunft – keine Kassenbuchung möglich.'
+                : 'This month is in the future – no cash entry possible.',
+          ),
+        ),
+      );
+      return;
+    }
+    final initial = _date.isBefore(first) ? first : (_date.isAfter(last) ? last : _date);
     final picked = await showDatePicker(
       context: context,
-      initialDate: _date,
-      firstDate: DateTime(2020),
-      lastDate: DateTime(2030),
+      initialDate: initial,
+      firstDate: first,
+      lastDate: last,
     );
     if (picked != null && mounted) {
       setState(() => _date = picked);

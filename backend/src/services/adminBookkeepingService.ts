@@ -143,6 +143,8 @@ async function buildCashMonths(clientId: string): Promise<{ months: any[]; balan
     let running = Math.round((Number(openingBalance) || 0) * 100) / 100;
     let reviewCount = 0;
     let lastExport: string | null = null;
+    const nowLocal = new Date();
+    const todayStart = new Date(nowLocal.getFullYear(), nowLocal.getMonth(), nowLocal.getDate()).getTime();
     const rows = sorted
       .filter((e: any) => Number(e.amount) > 0)
       .map((e: any, idx: number) => {
@@ -156,6 +158,14 @@ async function buildCashMonths(clientId: string): Promise<{ months: any[]; balan
           : `${String(d.getDate()).padStart(2, '0')}.${String(d.getMonth() + 1).padStart(2, '0')}.`;
         const account = String(e.skr03_account || '');
         const bu = String(e.bu_code || '');
+        // Kassenbuch: no entries with a future date (more than one day ahead – time-zone tolerance).
+        const isFuture = !Number.isNaN(d.getTime()) && d.getTime() >= todayStart + 2 * 86400000;
+        if (isFuture && !e.needs_review) reviewCount++;
+        const problemReason = e.needs_review
+          ? e.review_note || 'Konto bitte prüfen'
+          : isFuture
+            ? `Datum ${dateLabel} liegt in der Zukunft – Kassenbuchung bitte korrigieren (löschen und mit richtigem Datum neu erfassen).`
+            : null;
         return {
           id: e.id,
           k_number: `K-${101 + idx}`,
@@ -163,8 +173,8 @@ async function buildCashMonths(clientId: string): Promise<{ months: any[]; balan
           text: e.title || e.description || 'Kassenbeleg',
           amount: e.is_income ? amt : -amt,
           receipt_filename: e.receipt_filename || null,
-          status: e.needs_review ? 'problem' : 'matched',
-          problem_reason: e.needs_review ? e.review_note || 'Konto bitte prüfen' : null,
+          status: e.needs_review || isFuture ? 'problem' : 'matched',
+          problem_reason: problemReason,
           skr03_suggestion: account ? `${account}${bu ? ` BU ${bu}` : ''}` : undefined,
           client_answer: null,
           workflow: null,

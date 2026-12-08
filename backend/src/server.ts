@@ -19,7 +19,7 @@ import { testDbConnection, pool } from './services/pgClient.js';
 import { authService, requireAuth, requireRole, AuthenticatedRequest } from './services/authService.js';
 import { bankStatementService } from './services/bankStatementService.js';
 import { bankAccountService } from './services/bankAccountService.js';
-import { cashEntryService, getCashCategories } from './services/cashEntryService.js';
+import { cashEntryService, getCashCategories, checkCashEntryDate } from './services/cashEntryService.js';
 import { ocrService } from './services/ocrService.js';
 import { ollamaClient } from './services/ollamaClient.js';
 import { companyMasterDataService } from './services/companyMasterDataService.js';
@@ -1407,6 +1407,14 @@ app.post('/api/cash-entries', async (req: AuthenticatedRequest, res) => {
     }
     if (!title || !Number.isFinite(amount) || amount <= 0) {
       return res.status(400).json({ error: 'Valid title and positive amount are required.' });
+    }
+    const dateError = checkCashEntryDate(
+      body.entry_date,
+      body.month !== undefined ? Number(body.month) : undefined,
+      body.year !== undefined ? Number(body.year) : undefined
+    );
+    if (dateError) {
+      return res.status(400).json({ error: dateError });
     }
 
     const entry = await cashEntryService.createEntry({

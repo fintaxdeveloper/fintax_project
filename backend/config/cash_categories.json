@@ -119,6 +119,18 @@
     "label_en": "Postage",
     "label_de": "Porto"
   },
+  "phone_internet": {
+    "key": "phone_internet",
+    "type": "Ausgabe",
+    "is_income": false,
+    "account": "4920",
+    "account_name": "Telefon",
+    "bu": "9",
+    "needs_review": false,
+    "gmbh_needs_review": false,
+    "label_en": "Phone / internet / top-up",
+    "label_de": "Telefon / Internet / Guthaben"
+  },
   "other_expense_unknown": {
     "key": "other_expense_unknown",
     "type": "Ausgabe",

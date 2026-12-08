@@ -119,8 +119,17 @@ export function mapCashEntryToSkr03(input: {
   legal_form?: string | null;
   is_gmbh?: boolean;
 }): CashSkr03Resolution {
-  const rawKey = String(input.category || '').trim().toLowerCase();
+  let rawKey = String(input.category || '').trim().toLowerCase();
   const categoriesMap = loadCashCategoriesMap();
+  // "Porto" chosen for a phone top-up / phone bill → Telefon 4920 (19 %), not Porto 4910.
+  const entryText = `${input.title || ''} ${input.description || ''}`;
+  if (
+    rawKey === 'postage' &&
+    categoriesMap['phone_internet'] &&
+    /\b(phone|handy|mobil\w*|telefon\w*|recharge|top[-\s]?up|aufladung|aufladen|guthaben|internet|sim)\b/i.test(entryText)
+  ) {
+    rawKey = 'phone_internet';
+  }
   const cat = categoriesMap[rawKey];
 
   if (!cat) {
@@ -175,6 +184,49 @@ export function mapCashEntryToSkr03(input: {
     reviewNote,
     reviewQuestion,
   };
+}
+
+/**
+ * Kassenbuch date rule for manual entries: the date must lie in the chosen month and must not be in the future.
+ * Uses the calendar day the user picked (YYYY-MM-DD part of the app's local ISO string), so time zones
+ * cannot move the day. One day of tolerance for "today" because the user may be ahead of the server time zone.
+ * Returns an error message (DE / EN) or null when the date is fine.
+ */
+export function checkCashEntryDate(
+  entryDate: string | undefined | null,
+  month?: number,
+  year?: number,
+  now: Date = new Date()
+): string | null {
+  if (!entryDate) return null;
+  const raw = String(entryDate).trim();
+  let y: number;
+  let m: number;
+  let d: number;
+  const iso = raw.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (iso) {
+    y = Number(iso[1]);
+    m = Number(iso[2]);
+    d = Number(iso[3]);
+  } else {
+    const parsed = new Date(raw);
+    if (Number.isNaN(parsed.getTime())) return 'Ungültiges Datum / invalid date.';
+    y = parsed.getFullYear();
+    m = parsed.getMonth() + 1;
+    d = parsed.getDate();
+  }
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const picked = `${y}-${pad(m)}-${pad(d)}`;
+  const tomorrow = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+  const latest = `${tomorrow.getFullYear()}-${pad(tomorrow.getMonth() + 1)}-${pad(tomorrow.getDate())}`;
+  const shown = `${pad(d)}.${pad(m)}.${y}`;
+  if (picked > latest) {
+    return `Datum ${shown} liegt in der Zukunft – Kassenbuchungen nur bis heute. / Date ${shown} is in the future – cash entries only up to today.`;
+  }
+  if (month && year && (m !== month || y !== year)) {
+    return `Datum ${shown} liegt nicht im gewählten Monat ${pad(month)}/${year}. / Date ${shown} is not in the selected month ${pad(month)}/${year}.`;
+  }
+  return null;
 }
 
 let cashTablesInitialized = false;
