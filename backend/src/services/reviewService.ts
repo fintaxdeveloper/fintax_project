@@ -1349,6 +1349,36 @@ Return ONLY JSON: { "results": [ { "id": 0, "gegenkonto": "....", "confidence": 
         }
       }
 
+      // 4b) Cash purchase above 800 € net on an expense account: fixed asset (Anlagevermögen) or expense?
+      //     Items over the GWG limit (800 € net) such as a phone or laptop must not end up on 4920 / 4930.
+      const ASSET_CANDIDATE_ACCOUNTS = ['4900', '4910', '4920', '4930', '4980', '4985', '4964', '4806'];
+      if (!flagged && isCash && sh === 'H' && ASSET_CANDIDATE_ACCOUNTS.includes(it.gegenkonto)) {
+        const bu = String(it.buCode || '');
+        const net = bu === '9' ? amt / 1.19 : bu === '8' ? amt / 1.07 : amt;
+        if (net > 800) {
+          pushIssue(it, {
+            type: 'LARGE_CASH',
+            categoryTab: 'DECISION',
+            severity: 'CRITICAL',
+            title: `Anschaffung über 800 € netto: Anlage oder Aufwand? (${amt.toFixed(2)} €)`,
+            question:
+              `"${it.buchungstext || ''}" kostet ${net.toFixed(2)} € netto (über der GWG-Grenze von 800 €). ` +
+              'Ein gekauftes Gerät (z. B. Handy, Laptop) ist Anlagevermögen und wird abgeschrieben. Bitte wählen:',
+            details: `Ausgang Kasse ${amt.toFixed(2)} € • aktuell Konto ${it.gegenkonto}`,
+            options: [
+              { gegenkonto: '0490', buCode: bu === '8' ? '8' : '9', label: '0490 Sonstige Betriebs- und Geschäftsausstattung (Anlage, 19%)', recommended: true },
+              { gegenkonto: '0420', buCode: bu === '8' ? '8' : '9', label: '0420 Büroeinrichtung (Anlage, 19%)' },
+              { gegenkonto: it.gegenkonto, buCode: bu, label: `Kein Gerätekauf → Aufwand ${it.gegenkonto} bestätigen`, action: 'ACCEPT' },
+              ...(isGmbh
+                ? [{ gegenkonto: '0730', buCode: '', label: '0730 Privat (Gesellschafter-Verrechnungskonto)' }]
+                : [{ gegenkonto: '1800', buCode: '', label: '1800 Privatentnahme' }]),
+            ],
+            suggest_upload: 'Kaufbeleg / Rechnung des Geräts hochladen.',
+          });
+          flagged = true;
+        }
+      }
+
       // 5) Large cash transaction (> 5,000 €) without an attached Kassenbeleg needs evidence confirmation
       const isMaterializedKey =
         key.startsWith('NEG_CASH:') ||
@@ -2269,6 +2299,43 @@ Return ONLY JSON: { "results": [ { "id": 0, "gegenkonto": "....", "confidence": 
       value: outOfMonth === 0 ? 'OK' : `${outOfMonth} außerhalb`,
       expected: `alle im Monat ${String(ctx.month).padStart(2, '0')}/${ctx.year}`,
     });
+
+    // The month must be over and no booking may be dated after today: a ZIP for a running month is
+    // incomplete and Agenda would get future-dated bookings. Locked (already exported) months are not touched.
+    if (!ctx.isLocked && ctx.year && ctx.month) {
+      const now = new Date();
+      const todayKey = now.getFullYear() * 10000 + (now.getMonth() + 1) * 100 + now.getDate();
+      const monthEndKey = ctx.year * 10000 + ctx.month * 100 + new Date(ctx.year, ctx.month, 0).getDate();
+      let futureCount = 0;
+      for (const it of items) {
+        const bd = String(it.belegdatum || '').replace(/\D/g, '').padStart(4, '0').slice(-4);
+        const dd = Number(bd.slice(0, 2));
+        const mm = Number(bd.slice(2, 4));
+        if (!dd || !mm) continue;
+        if (ctx.year * 10000 + mm * 100 + dd > todayKey) futureCount++;
+      }
+      const monthRunning = monthEndKey >= todayKey;
+      const pad2 = (n: number) => String(n).padStart(2, '0');
+      const monthEndFmt = `${pad2(new Date(ctx.year, ctx.month, 0).getDate())}.${pad2(ctx.month)}.${ctx.year}`;
+      const ok = !monthRunning && futureCount === 0;
+      checks.push({
+        id: 'MONTH_COMPLETE_NO_FUTURE_DATES',
+        label: 'Monat abgeschlossen, keine Buchung in der Zukunft',
+        status: ok ? 'PASS' : 'FAIL',
+        critical: true,
+        value: ok
+          ? 'OK'
+          : [monthRunning ? `Monat läuft noch (bis ${monthEndFmt})` : '', futureCount > 0 ? `${futureCount} Buchung(en) mit Datum nach heute` : '']
+            .filter(Boolean)
+            .join(' • '),
+        expected: `Export erst nach dem ${monthEndFmt}, alle Daten ≤ heute`,
+        hint: ok
+          ? undefined
+          : futureCount > 0
+            ? 'Buchungen mit Datum in der Zukunft löschen und mit dem richtigen Datum neu erfassen. Export erst nach Monatsende.'
+            : `Der Monat ist noch nicht vorbei. Export erst ab dem Tag nach dem ${monthEndFmt}.`,
+      });
+    }
 
     if (clientRulesService.getRules(ctx.clientId)?.business_type === 'restaurant') {
       // 1410 balance check across online sales (Finanzbericht) vs platform payouts & fees

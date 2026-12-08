@@ -126,7 +126,9 @@ export function mapCashEntryToSkr03(input: {
   if (
     rawKey === 'postage' &&
     categoriesMap['phone_internet'] &&
-    /\b(phone|handy|mobil\w*|telefon\w*|recharge|top[-\s]?up|aufladung|aufladen|guthaben|internet|sim)\b/i.test(entryText)
+    /\b(phone|handy|mobil\w*|telefon\w*|recharge|top[-\s]?up|aufladung|aufladen|guthaben|internet|sim)\b/i.test(entryText) &&
+    // Buying a device (new phone, smartphone, iPhone ...) is a purchase, not a phone bill: keep the chosen category.
+    !/\b(new\s+(phone|mobile|handy)|neue[sn]?\s+(handy|telefon|smartphone)|smartphone|iphone|samsung\s+galaxy|handy\s*kauf|phone\s+purchase|buy\w*\s+(a\s+)?phone)\b/i.test(entryText)
   ) {
     rawKey = 'phone_internet';
   }
