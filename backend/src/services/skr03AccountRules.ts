@@ -2,6 +2,7 @@ import fs from 'fs';
 import path from 'path';
 import { BookingItem } from '../types/document.js';
 import { clientRulesService } from './clientRulesService.js';
+import { legalFormRegistry } from './legalFormRegistry.js';
 import { OFFICIAL_SKR03_SACHKONTEN } from './datevExtfTemplates.js';
 import { getStorageDir } from './envConfig.js';
 
@@ -283,6 +284,10 @@ export const skr03AccountRules = {
     const lf = (rules?.legal_form || '').toLowerCase();
     if (lf.includes('gmbh') || lf.includes('ug')) return true;
     if (lf.includes('einzel')) return false;
+    // Legal form the client submitted in the company master data (Firmendetails)
+    const registered = legalFormRegistry.get(clientId);
+    if (registered === 'gmbh') return true;
+    if (registered === 'einzel') return false;
     const nameStr = `${clientName || ''} ${rules?.client_name || ''} ${rules?.client_settings?.company_name || ''}`;
     if (/\b(gmbh|ug)\b/i.test(nameStr)) return true;
     return false;
@@ -293,6 +298,9 @@ export const skr03AccountRules = {
     const lf = (rules?.legal_form || '').toLowerCase();
     if (lf.includes('einzel')) return true;
     if (lf.includes('gmbh') || lf.includes('ug')) return false;
+    const registered = legalFormRegistry.get(clientId);
+    if (registered === 'einzel') return true;
+    if (registered === 'gmbh') return false;
     return !this.isGmbhOrUg(clientId, clientName);
   },
 

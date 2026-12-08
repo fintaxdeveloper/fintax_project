@@ -1,4 +1,5 @@
 import { pool } from './pgClient.js';
+import { legalFormRegistry } from './legalFormRegistry.js';
 import { ocrService } from './ocrService.js';
 import { bankAccountService } from './bankAccountService.js';
 import { clientOverviewService } from './clientOverviewService.js';
@@ -284,6 +285,13 @@ export const companyMasterDataService = {
       `);
       await this.seedAdminDemoSubmissions();
       masterDataTableInitialized = true;
+      try {
+        const lfRes = await pool.query(`SELECT client_id, legal_form, status FROM company_master_data`);
+        for (const r of lfRes.rows) legalFormRegistry.set(String(r.client_id), String(r.legal_form || ''), String(r.status || ''));
+        console.log(`[LegalForm] ${legalFormRegistry.size()} client legal form(s) loaded from company details.`);
+      } catch (lfErr) {
+        console.warn('[LegalForm] could not load legal forms:', (lfErr as Error)?.message || lfErr);
+      }
       console.log('[PostgreSQL] company_master_data table initialized.');
     } catch (err) {
       console.error('[PostgreSQL] Failed to initialize company_master_data table:', err);
@@ -415,7 +423,9 @@ export const companyMasterDataService = {
         record.submitted_at,
       ]
     );
-    return this.mapRow(res.rows[0]);
+    const saved = this.mapRow(res.rows[0]);
+    legalFormRegistry.set(saved.client_id, saved.legal_form, saved.status);
+    return saved;
   },
 
   async getMasterData(clientId: string): Promise<{
@@ -1062,6 +1072,7 @@ export const companyMasterDataService = {
        WHERE client_id = $1`,
       [clientId, nextStatus, nextAssignee, nextAgenda, nextQuery, nextMasterStatus, JSON.stringify(history)]
     );
+    legalFormRegistry.set(clientId, String(row.legal_form || ''), nextMasterStatus);
 
     return { ok: true };
   },
