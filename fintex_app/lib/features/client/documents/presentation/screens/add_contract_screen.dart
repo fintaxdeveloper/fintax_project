@@ -1,7 +1,6 @@
 import 'dart:io';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
-import '../../../../../core/l10n/translations.dart';
 import '../../../../../core/theme/app_colors.dart';
 import '../../../../../core/widgets/app_snackbar.dart';
 import '../../../../../localization.dart';
@@ -19,6 +18,8 @@ class AddContractScreen extends StatefulWidget {
 class _AddContractScreenState extends State<AddContractScreen> {
   File? _selectedFile;
   bool _isProcessing = false;
+  /// Result after scan + save: the extracted data (name, start, expiry …). null = not read yet.
+  Map<String, dynamic>? _result;
 
   Future<void> _pickFile() async {
     try {
@@ -29,6 +30,7 @@ class _AddContractScreenState extends State<AddContractScreen> {
       if (res != null && res.files.single.path != null) {
         setState(() {
           _selectedFile = File(res.files.single.path!);
+          _result = null;
         });
       }
     } catch (e) {
@@ -36,13 +38,18 @@ class _AddContractScreenState extends State<AddContractScreen> {
     }
   }
 
+  /// Upload → OCR + AI read the contract → saved directly (no form). The screen then shows
+  /// the contract name, start date and expiry date that were read from the document.
   Future<void> _readContract(bool isDe) async {
     if (_selectedFile == null) {
       AppSnackbar.error(context, isDe ? 'Bitte wählen Sie zuerst eine Datei aus' : 'Please select a file first');
       return;
     }
 
-    setState(() => _isProcessing = true);
+    setState(() {
+      _isProcessing = true;
+      _result = null;
+    });
 
     try {
       final result = await ApiService.uploadAndReadContract(_selectedFile!);
@@ -50,16 +57,41 @@ class _AddContractScreenState extends State<AddContractScreen> {
         throw Exception(isDe ? 'Vertrag konnte nicht ausgelesen werden' : 'Could not read contract');
       }
 
-      final ext = result['extracted'] as Map<String, dynamic>;
+      final ext = Map<String, dynamic>.from(result['extracted'] as Map);
       final upFile = result['uploaded_file'] as Map<String, dynamic>?;
+      final fileName = _selectedFile!.path.split(RegExp(r'[/\\]')).last;
+      final title = (ext['title']?.toString().trim().isNotEmpty ?? false)
+          ? ext['title'].toString().trim()
+          : fileName.replaceAll(RegExp(r'\.[^.]+$'), '');
+      ext['title'] = title;
+
+      final amount = ext['amount'] is num
+          ? (ext['amount'] as num).toDouble()
+          : double.tryParse(ext['amount']?.toString().replaceAll(',', '.') ?? '') ?? 0.0;
+
+      final created = await ApiService.createContract(
+        clientId: widget.user.id,
+        title: title,
+        category: ext['category']?.toString() ?? 'Other',
+        amount: amount,
+        rhythm: (ext['rhythm']?.toString() ?? 'monthly').toLowerCase(),
+        startDate: ext['start_date']?.toString() ?? '',
+        runsUntil: ext['runs_until']?.toString() ?? '',
+        noticePeriod: ext['notice_period']?.toString() ?? '',
+        cancelByDate: ext['cancel_by_date']?.toString() ?? '',
+        documentFilename: upFile?['originalname']?.toString() ?? fileName,
+        documentPath: upFile?['path']?.toString(),
+      );
+      if (created == null) {
+        throw Exception(isDe ? 'Vertrag konnte nicht gespeichert werden' : 'Contract could not be saved');
+      }
 
       if (!mounted) return;
-
-      // Show review dialog to verify AI-extracted fields
-      _showConfirmDialog(isDe, ext, upFile);
+      setState(() => _result = ext);
+      AppSnackbar.success(context, isDe ? 'Vertrag gelesen und gespeichert' : 'Contract read and saved');
     } catch (e) {
       if (mounted) {
-        AppSnackbar.error(context, '$e');
+        AppSnackbar.error(context, '$e'.replaceFirst('Exception: ', ''));
       }
     } finally {
       if (mounted) {
@@ -68,136 +100,70 @@ class _AddContractScreenState extends State<AddContractScreen> {
     }
   }
 
-  void _showConfirmDialog(bool isDe, Map<String, dynamic> ext, Map<String, dynamic>? upFile) {
-    final titleController = TextEditingController(text: ext['title']?.toString() ?? 'Neuer Vertrag');
-    final categoryController = TextEditingController(text: ext['category']?.toString() ?? 'Other');
-    final amountController = TextEditingController(text: ext['amount']?.toString() ?? '0.00');
-    final rhythmController = TextEditingController(text: ext['rhythm']?.toString() ?? 'monthly');
-    final startController = TextEditingController(text: ext['start_date']?.toString() ?? '');
-    final runsUntilController = TextEditingController(text: ext['runs_until']?.toString() ?? '');
-    final noticePeriodController = TextEditingController(text: ext['notice_period']?.toString() ?? '');
-    final cancelByController = TextEditingController(text: ext['cancel_by_date']?.toString() ?? '');
+  /// Result card: contract name, start date, expiry date.
+  Widget _resultCard(bool isDe, Map<String, dynamic> ext) {
+    String fmt(String dmy) => dmy.isEmpty ? '–' : (isDe ? dmy.replaceAll('/', '.') : dmy);
+    final title = ext['title']?.toString() ?? '';
+    final start = ext['start_date']?.toString() ?? '';
+    final runsUntil = ext['runs_until']?.toString() ?? '';
+    final openEnded = ext['open_ended'] == true;
 
-    showModalBottomSheet(
-      context: context,
-      isScrollControlled: true,
-      backgroundColor: const Color(0xFF1E293B),
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
-      ),
-      builder: (ctx) {
-        return SafeArea(
-          child: Padding(
-            padding: EdgeInsets.fromLTRB(20, 20, 20, MediaQuery.of(ctx).viewInsets.bottom + 20),
-            child: SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      Row(
-                        children: [
-                          Container(
-                            padding: const EdgeInsets.all(8),
-                            decoration: BoxDecoration(
-                              color: const Color(0xFF064E3B),
-                              borderRadius: BorderRadius.circular(10),
-                            ),
-                            child: const Icon(Icons.auto_awesome_rounded, color: Color(0xFF34D399), size: 20),
-                          ),
-                          const SizedBox(width: 12),
-                          Text(
-                            isDe ? 'Vertrag erkannt' : 'Contract Details Read',
-                            style: const TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.w900),
-                          ),
-                        ],
-                      ),
-                      IconButton(
-                        icon: const Icon(Icons.close_rounded, color: Colors.white60),
-                        onPressed: () => Navigator.pop(ctx),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 6),
-                  Text(
-                    isDe
-                        ? 'Bitte prüfen Sie die ausgelesenen Daten vor dem Speichern:'
-                        : 'Please review the extracted data before saving:',
-                    style: const TextStyle(color: Colors.white70, fontSize: 12),
-                  ),
-                  const SizedBox(height: 14),
-                  _expiryBanner(isDe, ext),
-                  const SizedBox(height: 16),
-
-                  _editField(isDe ? 'Vertragspartner / Titel' : 'Vendor / Title', titleController),
-                  const SizedBox(height: 10),
-                  _editField(isDe ? 'Kategorie (Rent, Leasing, Insurance, etc.)' : 'Category', categoryController),
-                  const SizedBox(height: 10),
-                  Row(
-                    children: [
-                      Expanded(child: _editField(isDe ? 'Betrag (€)' : 'Amount (€)', amountController, isNumeric: true)),
-                      const SizedBox(width: 10),
-                      Expanded(child: _editField(isDe ? 'Rhythmus (monthly, yearly)' : 'Rhythm', rhythmController)),
-                    ],
-                  ),
-                  const SizedBox(height: 10),
-                  Row(
-                    children: [
-                      Expanded(child: _editField(isDe ? 'Beginn' : 'Start', startController)),
-                      const SizedBox(width: 10),
-                      Expanded(child: _editField(isDe ? 'Gültig bis' : 'Runs until', runsUntilController)),
-                    ],
-                  ),
-                  const SizedBox(height: 10),
-                  _editField(isDe ? 'Kündigungsfrist' : 'Notice period', noticePeriodController),
-                  const SizedBox(height: 10),
-                  _editField(isDe ? 'Kündigen bis (Datum)' : 'Cancel by date', cancelByController),
-                  const SizedBox(height: 20),
-
-                  SizedBox(
-                    width: double.infinity,
-                    height: 50,
-                    child: ElevatedButton(
-                      onPressed: () async {
-                        final created = await ApiService.createContract(
-                          clientId: widget.user.id,
-                          title: titleController.text.trim(),
-                          category: categoryController.text.trim(),
-                          amount: double.tryParse(amountController.text.trim()) ?? 0.0,
-                          rhythm: rhythmController.text.trim().toLowerCase(),
-                          startDate: startController.text.trim(),
-                          runsUntil: runsUntilController.text.trim(),
-                          noticePeriod: noticePeriodController.text.trim(),
-                          cancelByDate: cancelByController.text.trim(),
-                          documentFilename: upFile?['originalname']?.toString() ?? _selectedFile?.path.split(RegExp(r'[/\\]')).last,
-                          documentPath: upFile?['path']?.toString() ?? _selectedFile?.path,
-                        );
-
-                        Navigator.pop(ctx);
-                        if (created != null && mounted) {
-                          AppSnackbar.success(context, isDe ? 'Vertrag erfolgreich gespeichert' : 'Contract saved successfully');
-                          Navigator.pop(context, true);
-                        }
-                      },
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: const Color(0xFF10B981),
-                        foregroundColor: Colors.white,
-                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-                      ),
-                      child: Text(
-                        isDe ? 'Vertrag speichern' : 'Save contract',
-                        style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 15),
-                      ),
-                    ),
-                  ),
-                ],
+    Widget row(String label, String value, {Color? valueColor}) {
+      return Padding(
+        padding: const EdgeInsets.symmetric(vertical: 7),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            SizedBox(
+              width: 110,
+              child: Text(label, style: const TextStyle(color: AppColors.textSecondary, fontSize: 13)),
+            ),
+            Expanded(
+              child: Text(
+                value,
+                style: TextStyle(
+                  color: valueColor ?? AppColors.textPrimary,
+                  fontSize: 14.5,
+                  fontWeight: FontWeight.w800,
+                ),
               ),
             ),
+          ],
+        ),
+      );
+    }
+
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: AppColors.surface,
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: AppColors.border),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Icon(Icons.auto_awesome_rounded, color: Color(0xFF34D399), size: 20),
+              const SizedBox(width: 8),
+              Text(
+                isDe ? 'Aus dem Dokument gelesen' : 'Read from the document',
+                style: const TextStyle(color: AppColors.textPrimary, fontSize: 15, fontWeight: FontWeight.w900),
+              ),
+            ],
           ),
-        );
-      },
+          const SizedBox(height: 8),
+          row(isDe ? 'Name' : 'Name', title.isEmpty ? '–' : title),
+          row(isDe ? 'Beginn' : 'Start date', fmt(start)),
+          row(
+            isDe ? 'Ablaufdatum' : 'Expiry date',
+            openEnded && runsUntil.isEmpty ? (isDe ? 'unbefristet' : 'open-ended') : fmt(runsUntil),
+          ),
+          const SizedBox(height: 10),
+          _expiryBanner(isDe, ext),
+        ],
+      ),
     );
   }
 
@@ -300,22 +266,6 @@ class _AddContractScreenState extends State<AddContractScreen> {
             ),
           ),
         ],
-      ),
-    );
-  }
-
-  Widget _editField(String label, TextEditingController controller, {bool isNumeric = false}) {
-    return TextField(
-      controller: controller,
-      keyboardType: isNumeric ? const TextInputType.numberWithOptions(decimal: true) : TextInputType.text,
-      style: const TextStyle(color: Colors.white, fontSize: 13),
-      decoration: InputDecoration(
-        labelText: label,
-        labelStyle: const TextStyle(color: Colors.white60, fontSize: 12),
-        filled: true,
-        fillColor: const Color(0xFF0F172A),
-        contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-        border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide.none),
       ),
     );
   }
@@ -504,6 +454,11 @@ class _AddContractScreenState extends State<AddContractScreen> {
                           ),
                         ),
                       ),
+                      if (_result != null) ...[
+                        const SizedBox(height: 18),
+                        _resultCard(isDe, _result!),
+                      ],
+                      const SizedBox(height: 18),
                     ],
                   ),
                 ),
@@ -525,7 +480,11 @@ class _AddContractScreenState extends State<AddContractScreen> {
                         elevation: 0,
                         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
                       ),
-                      onPressed: _isProcessing ? null : () => _readContract(isDe),
+                      onPressed: _isProcessing
+                          ? null
+                          : _result != null
+                              ? () => Navigator.pop(context, true)
+                              : () => _readContract(isDe),
                       child: _isProcessing
                           ? Row(
                               mainAxisAlignment: MainAxisAlignment.center,
@@ -537,13 +496,15 @@ class _AddContractScreenState extends State<AddContractScreen> {
                                 ),
                                 const SizedBox(width: 12),
                                 Text(
-                                  isDe ? 'Vertrag wird gelesen...' : 'Reading contract with AI...',
+                                  isDe ? 'Wird gescannt und gelesen…' : 'Scanning and reading…',
                                   style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w800),
                                 ),
                               ],
                             )
                           : Text(
-                              isDe ? 'Vertrag auslesen' : 'Read contract',
+                              _result != null
+                                  ? (isDe ? 'Fertig' : 'Done')
+                                  : (isDe ? 'Hochladen & auslesen' : 'Upload & read'),
                               style: const TextStyle(fontSize: 15.5, fontWeight: FontWeight.w800),
                             ),
                     ),

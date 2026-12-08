@@ -1,7 +1,6 @@
 import 'package:flutter/material.dart';
 import '../../../../../core/l10n/translations.dart';
 import '../../../../../core/theme/app_colors.dart';
-import '../../../../../core/widgets/app_snackbar.dart';
 import '../../../../../localization.dart';
 import '../../../authentication/models/user_model.dart';
 import '../../models/contract_model.dart';
@@ -36,10 +35,8 @@ class _ContractsScreenState extends State<ContractsScreen> {
     });
 
     try {
-      var summary = await ApiService.getContractsSummary(clientId: widget.user.id);
-      if (summary == null || summary.activeContracts.isEmpty) {
-        summary = await ApiService.seedDemoContracts(clientId: widget.user.id);
-      }
+      // Only the client's real contracts – no demo contracts are created.
+      final summary = await ApiService.getContractsSummary(clientId: widget.user.id);
 
       if (mounted) {
         setState(() {
@@ -409,28 +406,6 @@ class _ContractsScreenState extends State<ContractsScreen> {
                                   ),
                                   const SizedBox(height: 16),
 
-                                  // Demo seed link
-                                  GestureDetector(
-                                    onTap: () async {
-                                      await ApiService.seedDemoContracts(clientId: widget.user.id);
-                                      _fetchContracts();
-                                      if (mounted) {
-                                        AppSnackbar.success(context, isDe ? 'Demo-Verträge wiederhergestellt' : 'Demo contracts restored');
-                                      }
-                                    },
-                                    child: Padding(
-                                      padding: const EdgeInsets.symmetric(vertical: 8),
-                                      child: Text(
-                                        isDe ? 'Demo: Standard-Verträge laden' : 'Demo: reload standard contracts',
-                                        style: const TextStyle(
-                                          color: Color(0xFF38BDF8),
-                                          fontSize: 13,
-                                          fontWeight: FontWeight.w700,
-                                          decoration: TextDecoration.underline,
-                                        ),
-                                      ),
-                                    ),
-                                  ),
                                   const SizedBox(height: 32),
                                 ],
                               ),
