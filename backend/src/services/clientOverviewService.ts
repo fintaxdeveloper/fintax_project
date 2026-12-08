@@ -2,7 +2,9 @@ import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
 import { pool } from './pgClient.js';
-import { getVaultDir } from './envConfig.js';
+import { getVaultDir, getStorageDir } from './envConfig.js';
+import { execFile } from 'child_process';
+import { googleDriveService } from './googleDriveService.js';
 import { clientFolderService } from './clientFolderService.js';
 import { fintaxInvoiceService } from './fintaxInvoiceService.js';
 import { dbService } from './dbService.js';
@@ -1100,6 +1102,134 @@ export const clientOverviewService = {
 
     await this.persistRecord(newRec);
     return { ok: true, client: computeOverviewView(newRec, dunningThresholdSetting) };
+  },
+
+  /**
+   * Deletes a client completely: login account, dossier, all database rows with this client_id,
+   * the server vault folder, the local Google Drive folder and the folder in Google Drive itself
+   * (rclone purge on GDRIVE_RCLONE_CLIENTS_REMOTE, e.g. "fintax_drive:_INBOX/01_Clients").
+   * The admin must type the client number to confirm. Before deleting, a backup (database rows +
+   * vault folder) is written on the server to CLIENT_DELETE_BACKUP_DIR (default <storage>/_deleted_clients).
+   */
+  async deleteClientCompletely(
+    clientId: string,
+    confirmClientNumber: string,
+    ctx: { adminId?: string; ip?: string } = {}
+  ): Promise<{ ok: boolean; error?: string; deleted?: Record<string, unknown> }> {
+    const store = await this.loadAllRecords();
+    const rec = store[clientId];
+    const userRes = await pool.query('SELECT id, role, email, name, client_number FROM users WHERE id = $1', [clientId]);
+    const user = userRes.rows[0];
+    if (!rec && !user) return { ok: false, error: 'Client not found.' };
+    if (user && String(user.role).toUpperCase() !== 'CLIENT') {
+      return { ok: false, error: 'Only client accounts can be deleted here.' };
+    }
+    const clientNo = String(rec?.client_number || user?.client_number || '').replace(/^KdNr\s*/i, '').trim();
+    const clientName = String(rec?.name || user?.name || '').trim();
+    if (!clientNo || String(confirmClientNumber || '').trim() !== clientNo) {
+      return { ok: false, error: 'Confirmation failed: please type the exact client number.' };
+    }
+
+    // Folder names this client can have (registered name + "<no>_<name>")
+    const folderNames = new Set<string>();
+    const mapped = clientFolderService.resolveClientFolderName(clientId);
+    if (mapped && mapped !== clientFolderService.sanitizeFolderName(clientId)) folderNames.add(mapped);
+    if (clientName) folderNames.add(googleDriveService.formatClientNameWithNumber(clientName, clientNo));
+    const safeNames = Array.from(folderNames).filter(
+      (n) => n && n !== '.' && n !== '..' && !/[\\/]/.test(n) && n.startsWith(`${clientNo}_`)
+    );
+
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+    const tag = `${stamp}_${clientNo}`;
+    const deleted: Record<string, unknown> = { client_id: clientId, client_number: clientNo, name: clientName };
+
+    // 1) Backup on the server (database rows + vault folder)
+    const backupDir = path.resolve(process.env.CLIENT_DELETE_BACKUP_DIR || path.join(getStorageDir(), '_deleted_clients'));
+    fs.mkdirSync(backupDir, { recursive: true });
+    const tablesRes = await pool.query(
+      `SELECT DISTINCT table_name FROM information_schema.columns
+       WHERE table_schema = 'public' AND column_name = 'client_id'`
+    );
+    const tables: string[] = tablesRes.rows.map((r: any) => String(r.table_name)).filter((t) => /^[a-z0-9_]+$/.test(t));
+    const dump: Record<string, unknown[]> = {};
+    for (const t of tables) {
+      const r = await pool.query(`SELECT * FROM "${t}" WHERE client_id = $1`, [clientId]);
+      if (r.rows.length > 0) dump[t] = r.rows;
+    }
+    if (user) dump.users = [user];
+    const docs = dbService.getAll().filter((d: any) => d.client_id === clientId);
+    dump.documents_json = docs;
+    dump.dossier = rec ? [rec] : [];
+    fs.writeFileSync(path.join(backupDir, `${tag}_data.json`), JSON.stringify(dump, null, 2), 'utf-8');
+
+    const vaultBase = clientFolderService.getBaseStorageDir();
+    const vaultFolders = safeNames.map((n) => path.join(vaultBase, n)).filter((d) => fs.existsSync(d));
+    for (const dir of vaultFolders) {
+      await new Promise<void>((resolve) => {
+        execFile('tar', ['-czf', path.join(backupDir, `${tag}_${path.basename(dir)}.tar.gz`), '-C', path.dirname(dir), path.basename(dir)], (err) => {
+          if (err) console.warn('[Client Delete] vault backup warning:', err.message);
+          resolve();
+        });
+      });
+    }
+    deleted.backup_dir = backupDir;
+
+    // 2) Database rows (every table with a client_id column), staff assignments, login account
+    let rowCount = 0;
+    for (const t of tables) {
+      const r = await pool.query(`DELETE FROM "${t}" WHERE client_id = $1`, [clientId]);
+      rowCount += r.rowCount || 0;
+    }
+    await pool.query('DELETE FROM staff_assignments WHERE client_user_id = $1', [clientId]).catch(() => undefined);
+    for (const d of docs) dbService.delete((d as any).id);
+    if (user) await adminService.deleteUser(clientId, ctx.adminId || 'user_admin_1', ctx.ip || '127.0.0.1');
+    deleted.db_rows = rowCount;
+    deleted.documents = docs.length;
+
+    // 3) Dossier (local cache)
+    const local = loadLocalStore();
+    if (local[clientId]) {
+      delete local[clientId];
+      saveLocalStore(local);
+    }
+
+    // 4) Folders: server vault + local Google Drive sync folder(s)
+    const removed: string[] = [];
+    const roots = [vaultBase, ...googleDriveService.getAllClientsRoots()];
+    for (const root of roots) {
+      for (const n of safeNames) {
+        const dir = path.resolve(root, n);
+        if (path.dirname(dir) !== path.resolve(root) || !fs.existsSync(dir)) continue;
+        fs.rmSync(dir, { recursive: true, force: true });
+        removed.push(dir);
+      }
+    }
+    deleted.folders = removed;
+
+    // 5) Google Drive itself (rclone copy never deletes, so purge the folder there)
+    const remote = String(process.env.GDRIVE_RCLONE_CLIENTS_REMOTE || '').trim().replace(/\/+$/, '');
+    const driveResults: string[] = [];
+    if (remote) {
+      const rclone = String(process.env.RCLONE_BIN || 'rclone');
+      for (const n of safeNames) {
+        const target = `${remote}/${n}`;
+        const res = await new Promise<string>((resolve) => {
+          execFile(rclone, ['purge', target], { timeout: 120000 }, (err, _out, stderr) => {
+            if (!err) return resolve(`deleted ${target}`);
+            if (/not found|doesn't exist|directory not found/i.test(String(stderr))) return resolve(`not on Drive: ${target}`);
+            resolve(`ERROR ${target}: ${String(stderr || err.message).trim().split('\n').pop()}`);
+          });
+        });
+        driveResults.push(res);
+      }
+    } else {
+      driveResults.push('GDRIVE_RCLONE_CLIENTS_REMOTE not set – folder NOT deleted in Google Drive');
+    }
+    deleted.google_drive = driveResults;
+
+    await adminService.recordAudit(ctx.adminId || 'user_admin_1', 'CLIENT_DELETED', 'CLIENTS', ctx.ip || '127.0.0.1', deleted);
+    console.log('[Client Delete]', JSON.stringify(deleted));
+    return { ok: true, deleted };
   },
 
   /**

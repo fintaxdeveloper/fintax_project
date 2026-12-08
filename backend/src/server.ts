@@ -5992,6 +5992,24 @@ app.post('/api/admin/client-overview/:clientId/upload-doc', upload.single('file'
   }
 });
 
+// DELETE /api/admin/client-overview/:clientId - delete client completely (login, data, vault + Google Drive folder)
+// Body: { confirm_client_number } must equal the client number.
+app.delete('/api/admin/client-overview/:clientId', async (req: AuthenticatedRequest, res) => {
+  try {
+    const ip = req.ip || req.socket.remoteAddress || '127.0.0.1';
+    const result = await clientOverviewService.deleteClientCompletely(
+      req.params.clientId,
+      String(req.body?.confirm_client_number || ''),
+      { adminId: req.user?.id, ip }
+    );
+    if (!result.ok) return res.status(400).json(result);
+    return res.json(result);
+  } catch (err: any) {
+    console.error('[DELETE /api/admin/client-overview/:clientId] Error:', err);
+    return res.status(500).json({ ok: false, error: err?.message || 'Failed to delete client' });
+  }
+});
+
 // POST /api/admin/client-overview/:clientId/archive - move_to_archiv / move_to_aktiv + folder move
 app.post('/api/admin/client-overview/:clientId/archive', async (req, res) => {
   try {

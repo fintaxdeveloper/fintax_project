@@ -216,6 +216,10 @@ export const AdminClientOverviewPanel: React.FC<{
   const [newPassword, setNewPassword] = useState('');
   const [showNewPassword, setShowNewPassword] = useState(false);
   const [creatingClient, setCreatingClient] = useState(false);
+  // "Delete client" confirmation dialog
+  const [deleteTarget, setDeleteTarget] = useState<ClientOverviewRow | null>(null);
+  const [deleteConfirmNo, setDeleteConfirmNo] = useState('');
+  const [deletingClient, setDeletingClient] = useState(false);
 
   const loadOverview = async () => {
     setLoading(true);
@@ -484,6 +488,52 @@ export const AdminClientOverviewPanel: React.FC<{
   // ============================================================================
   // VIEW 2: SINGLE CLIENT PAGE ("Screen: client")
   // ============================================================================
+  const handleDeleteClient = async () => {
+    if (!deleteTarget) return;
+    if (deleteConfirmNo.trim() !== String(deleteTarget.client_number).trim()) {
+      error(isDe ? 'Bitte die Mandantennummer genau eingeben.' : 'Please type the exact client number.');
+      return;
+    }
+    setDeletingClient(true);
+    try {
+      const res = await fetch(`${API_BASE}/admin/client-overview/${deleteTarget.client_id}`, {
+        method: 'DELETE',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        body: JSON.stringify({ confirm_client_number: deleteConfirmNo.trim() }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        error(data.error || 'Delete failed');
+        return;
+      }
+      const driveInfo: string[] = Array.isArray(data.deleted?.google_drive) ? data.deleted.google_drive : [];
+      const driveProblem = driveInfo.some((x) => /ERROR|not set/i.test(x));
+      if (driveProblem) {
+        error(
+          (isDe ? 'Mandant gelöscht, aber Google Drive: ' : 'Client deleted, but Google Drive: ') + driveInfo.join(' | ')
+        );
+      } else {
+        success(
+          isDe
+            ? `${deleteTarget.name} wurde gelöscht (inkl. Google-Drive-Ordner).`
+            : `${deleteTarget.name} was deleted (incl. Google Drive folder).`
+        );
+      }
+      setDeleteTarget(null);
+      setDeleteConfirmNo('');
+      setSelectedClient(null);
+      setHighlightedField(null);
+      await loadOverview();
+    } catch (e: any) {
+      error(e?.message || 'Delete failed');
+    } finally {
+      setDeletingClient(false);
+    }
+  };
+
   if (selectedClient) {
     const c = selectedClient;
     const pctColor =
@@ -491,6 +541,90 @@ export const AdminClientOverviewPanel: React.FC<{
 
     return (
       <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
+        {/* Delete client confirmation */}
+        {deleteTarget && (
+          <div
+            style={{
+              position: 'fixed',
+              inset: 0,
+              background: 'rgba(15, 23, 42, 0.55)',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              zIndex: 9999,
+            }}
+          >
+            <div
+              style={{
+                background: '#ffffff',
+                borderRadius: '1rem',
+                padding: '1.5rem',
+                width: '92%',
+                maxWidth: 460,
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '0.8rem',
+                border: '2px solid #fecaca',
+              }}
+            >
+              <h3 style={{ margin: 0, fontSize: '1.1rem', fontWeight: 900, color: '#b91c1c', display: 'flex', alignItems: 'center', gap: 8 }}>
+                <AlertTriangle size={20} />
+                {isDe ? 'Mandant wirklich löschen?' : 'Do you want to delete the client?'}
+              </h3>
+              <p style={{ margin: 0, fontSize: '0.85rem', color: '#334155', lineHeight: 1.5 }}>
+                <strong>
+                  {deleteTarget.client_number} · {deleteTarget.name}
+                </strong>
+                <br />
+                {isDe
+                  ? 'Gelöscht werden: Login, alle Daten und Dokumente, der Server-Ordner und der Ordner in Google Drive. Das kann nicht rückgängig gemacht werden.'
+                  : 'This deletes the login, all data and documents, the server folder and the Google Drive folder. This cannot be undone.'}
+              </p>
+              <label style={{ fontSize: '0.78rem', fontWeight: 700, color: '#475569' }}>
+                {isDe
+                  ? `Zur Bestätigung die Mandantennummer eingeben: ${deleteTarget.client_number}`
+                  : `Type the client number to confirm: ${deleteTarget.client_number}`}
+              </label>
+              <input
+                autoFocus
+                value={deleteConfirmNo}
+                onChange={(e) => setDeleteConfirmNo(e.target.value)}
+                placeholder={String(deleteTarget.client_number)}
+                style={{ padding: '0.5rem 0.7rem', borderRadius: 8, border: '1px solid #fca5a5', fontSize: '0.9rem' }}
+              />
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.5rem', marginTop: '0.25rem' }}>
+                <button
+                  type="button"
+                  disabled={deletingClient}
+                  onClick={() => {
+                    setDeleteTarget(null);
+                    setDeleteConfirmNo('');
+                  }}
+                  style={{ padding: '0.5rem 1rem', borderRadius: 8, border: '1px solid #cbd5e1', background: '#fff', cursor: 'pointer', fontWeight: 700 }}
+                >
+                  {isDe ? 'Abbrechen' : 'Cancel'}
+                </button>
+                <button
+                  type="button"
+                  disabled={deletingClient || deleteConfirmNo.trim() !== String(deleteTarget.client_number).trim()}
+                  onClick={handleDeleteClient}
+                  style={{
+                    padding: '0.5rem 1.15rem',
+                    borderRadius: 8,
+                    border: 'none',
+                    background: deleteConfirmNo.trim() === String(deleteTarget.client_number).trim() ? '#dc2626' : '#fca5a5',
+                    color: '#fff',
+                    fontWeight: 800,
+                    cursor: deletingClient ? 'wait' : 'pointer',
+                  }}
+                >
+                  {deletingClient ? '...' : isDe ? 'Endgültig löschen' : 'Delete permanently'}
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
         {/* Back Bar */}
         <div>
           <button
@@ -824,6 +958,25 @@ export const AdminClientOverviewPanel: React.FC<{
                   }}
                 >
                   {c.status === 'aktiv' ? (isDe ? 'Archivieren' : 'Archive') : isDe ? 'Reaktivieren' : 'Reactivate'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDeleteConfirmNo('');
+                    setDeleteTarget(c);
+                  }}
+                  style={{
+                    padding: '0.38rem 0.75rem',
+                    borderRadius: '0.5rem',
+                    border: '1px solid #fecaca',
+                    background: '#fef2f2',
+                    color: '#b91c1c',
+                    fontSize: '0.78rem',
+                    fontWeight: 800,
+                    cursor: 'pointer',
+                  }}
+                >
+                  {isDe ? 'Mandant löschen' : 'Delete client'}
                 </button>
               </div>
             </div>
