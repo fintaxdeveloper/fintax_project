@@ -73,9 +73,9 @@ class _AddContractScreenState extends State<AddContractScreen> {
     final categoryController = TextEditingController(text: ext['category']?.toString() ?? 'Other');
     final amountController = TextEditingController(text: ext['amount']?.toString() ?? '0.00');
     final rhythmController = TextEditingController(text: ext['rhythm']?.toString() ?? 'monthly');
-    final startController = TextEditingController(text: ext['start_date']?.toString() ?? '01/01/2026');
+    final startController = TextEditingController(text: ext['start_date']?.toString() ?? '');
     final runsUntilController = TextEditingController(text: ext['runs_until']?.toString() ?? '');
-    final noticePeriodController = TextEditingController(text: ext['notice_period']?.toString() ?? '3 months before expiry');
+    final noticePeriodController = TextEditingController(text: ext['notice_period']?.toString() ?? '');
     final cancelByController = TextEditingController(text: ext['cancel_by_date']?.toString() ?? '');
 
     showModalBottomSheet(
@@ -127,6 +127,8 @@ class _AddContractScreenState extends State<AddContractScreen> {
                         : 'Please review the extracted data before saving:',
                     style: const TextStyle(color: Colors.white70, fontSize: 12),
                   ),
+                  const SizedBox(height: 14),
+                  _expiryBanner(isDe, ext),
                   const SizedBox(height: 16),
 
                   _editField(isDe ? 'Vertragspartner / Titel' : 'Vendor / Title', titleController),
@@ -196,6 +198,109 @@ class _AddContractScreenState extends State<AddContractScreen> {
           ),
         );
       },
+    );
+  }
+
+  /// Shows the expiry read from the scanned document (or that none was found).
+  Widget _expiryBanner(bool isDe, Map<String, dynamic> ext) {
+    final runsUntil = ext['runs_until']?.toString() ?? '';
+    final status = ext['expiry_status']?.toString() ?? 'unknown';
+    final source = ext['expiry_source']?.toString() ?? 'not_found';
+    final evidence = ext['expiry_evidence']?.toString() ?? '';
+    final autoRenewal = ext['auto_renewal']?.toString() ?? '';
+    final cancelBy = ext['cancel_by_date']?.toString() ?? '';
+    final days = ext['days_until_expiry'] is num ? (ext['days_until_expiry'] as num).toInt() : null;
+    final scanOk = ext['scan_ok'] != false;
+
+    String fmt(String dmy) => isDe ? dmy.replaceAll('/', '.') : dmy;
+
+    Color bg;
+    Color fg;
+    IconData icon;
+    String title;
+    String subtitle;
+
+    if (!scanOk) {
+      bg = const Color(0xFF451A03);
+      fg = const Color(0xFFFBBF24);
+      icon = Icons.warning_amber_rounded;
+      title = isDe ? 'Dokument konnte nicht gelesen werden' : 'Document could not be read';
+      subtitle = isDe ? 'Bitte Ablaufdatum manuell eintragen.' : 'Please enter the expiry date manually.';
+    } else if (runsUntil.isEmpty && status == 'open_ended') {
+      bg = const Color(0xFF0C4A6E);
+      fg = const Color(0xFF7DD3FC);
+      icon = Icons.all_inclusive_rounded;
+      title = isDe ? 'Unbefristeter Vertrag' : 'Open-ended contract';
+      subtitle = isDe ? 'Kein Ablaufdatum – läuft bis zur Kündigung.' : 'No expiry date – runs until cancelled.';
+    } else if (runsUntil.isEmpty) {
+      bg = const Color(0xFF451A03);
+      fg = const Color(0xFFFBBF24);
+      icon = Icons.event_busy_rounded;
+      title = isDe ? 'Kein Ablaufdatum gefunden' : 'No expiry date found';
+      subtitle = isDe ? 'Bitte "Gültig bis" manuell eintragen.' : 'Please enter "Runs until" manually.';
+    } else {
+      final expired = status == 'expired';
+      final soon = status == 'soon';
+      bg = expired ? const Color(0xFF450A0A) : soon ? const Color(0xFF451A03) : const Color(0xFF064E3B);
+      fg = expired ? const Color(0xFFF87171) : soon ? const Color(0xFFFBBF24) : const Color(0xFF34D399);
+      icon = expired ? Icons.error_outline_rounded : Icons.event_available_rounded;
+      title = '${isDe ? 'Läuft ab am' : 'Expires on'} ${fmt(runsUntil)}';
+      if (days == null) {
+        subtitle = '';
+      } else if (expired) {
+        subtitle = isDe ? 'Bereits abgelaufen (vor ${-days} Tagen)' : 'Already expired (${-days} days ago)';
+      } else {
+        subtitle = isDe ? 'Noch $days Tage' : '$days days left';
+      }
+      if (cancelBy.isNotEmpty) {
+        subtitle += isDe ? ' · Kündigen bis ${fmt(cancelBy)}' : ' · Cancel by ${fmt(cancelBy)}';
+      }
+      if (source == 'calculated') {
+        subtitle += isDe ? '\n(berechnet aus Beginn + Laufzeit)' : '\n(calculated from start + term)';
+      }
+    }
+
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: bg,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: fg.withValues(alpha: 0.5)),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(icon, color: fg, size: 22),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(title, style: TextStyle(color: fg, fontSize: 15, fontWeight: FontWeight.w900)),
+                if (subtitle.isNotEmpty) ...[
+                  const SizedBox(height: 4),
+                  Text(subtitle, style: const TextStyle(color: Colors.white70, fontSize: 12, height: 1.35)),
+                ],
+                if (autoRenewal.isNotEmpty) ...[
+                  const SizedBox(height: 4),
+                  Text(
+                    isDe ? 'Verlängert sich automatisch, wenn nicht gekündigt' : 'Renews automatically if not cancelled',
+                    style: const TextStyle(color: Colors.white70, fontSize: 12),
+                  ),
+                ],
+                if (evidence.isNotEmpty) ...[
+                  const SizedBox(height: 6),
+                  Text(
+                    '„$evidence“',
+                    style: const TextStyle(color: Colors.white54, fontSize: 11, fontStyle: FontStyle.italic),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ],
+      ),
     );
   }
 

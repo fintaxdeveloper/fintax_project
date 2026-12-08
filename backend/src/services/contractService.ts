@@ -5,6 +5,7 @@ import path from 'path';
 import { ocrService } from './ocrService.js';
 import { ollamaClient } from './ollamaClient.js';
 import { getStorageDir } from './envConfig.js';
+import { readContractExpiry, daysUntil, parseDateToken, formatDmy } from './contractExpiry.js';
 
 export interface ClientContractRecord {
   id: string;
@@ -35,6 +36,9 @@ export interface ContractView extends ClientContractRecord {
   is_urgent_cancel: boolean; // <= 14 days
   cancel_badge_label_de?: string;
   cancel_badge_label_en?: string;
+  /** Days until the contract expires (runs_until); negative = expired; null = no expiry date. */
+  days_until_expiry: number | null;
+  expiry_status: 'expired' | 'soon' | 'ok' | 'unknown';
 }
 
 export interface ContractsSummaryView {
@@ -144,8 +148,14 @@ class ContractService {
       }
     }
 
+    const daysToExpiry = c.runs_until ? daysUntil(c.runs_until, now) : null;
+    const expiryStatus: ContractView['expiry_status'] =
+      daysToExpiry === null ? 'unknown' : daysToExpiry < 0 ? 'expired' : daysToExpiry <= 60 ? 'soon' : 'ok';
+
     return {
       ...c,
+      days_until_expiry: daysToExpiry,
+      expiry_status: expiryStatus,
       monthly_cost_equivalent: monthlyEquivalent,
       days_until_cancel: daysUntilCancel,
       notice_deadline_soon: noticeDeadlineSoon,
@@ -428,72 +438,144 @@ class ContractService {
     return this.getContractById(id);
   }
 
+  /**
+   * Scans an uploaded contract and reads its data. The expiry (runs_until) is read rule-based from the
+   * document text (explicit end date, or start + term); the AI only fills fields the rules did not find, and an
+   * AI date is only accepted if that date really appears in the document. Nothing is invented: unknown = ''.
+   */
   public async extractContractInfoFromDocument(filePath: string, originalFilename: string): Promise<any> {
+    const empty = {
+      title: originalFilename.replace(/\.[^/.]+$/, '').replace(/[_]+/g, ' ').trim() || 'Neuer Vertrag',
+      category: 'Other',
+      amount: 0,
+      currency: 'EUR',
+      rhythm: 'monthly',
+      start_date: '',
+      runs_until: '',
+      notice_period: '',
+      cancel_by_date: '',
+      document_filename: originalFilename,
+    };
     try {
-      // 1. OCR text extraction
+      // 1. OCR / digital text of all pages
       const pages = await ocrService.extractPages(filePath);
       const text = (pages || []).map((p: any) => p.text || '').join('\n');
+      if (!text || text.trim().length < 20) {
+        console.log(`[Contract Expiry] ${originalFilename}: no readable text`);
+        return { ...empty, ...this.expiryInfo('', 'not_found', '', '', false), scan_ok: false };
+      }
 
-      // 2. Local AI extraction or rule parsing
-      if (text && text.trim().length > 20) {
-        try {
-          const prompt = `Du bist ein Dokumenten-Prüfer für deutsche Verträge (Miete, Leasing, Versicherung, Telekommunikation).
-Extrahiere folgende Daten als reines JSON ohne Erklärungen:
+      // 2. Rule-based expiry (source of truth for dates)
+      const rules = readContractExpiry(text);
+
+      // 3. AI for the other fields (vendor, category, amount, rhythm); dates only if verifiable in the text
+      let ai: any = null;
+      try {
+        const prompt = `Du bist ein Dokumenten-Prüfer für deutsche Verträge (Miete, Leasing, Versicherung, Telekommunikation).
+Extrahiere folgende Daten als reines JSON ohne Erklärungen. Unbekannte Werte leer lassen, nichts erfinden:
 {
   "title": "Name des Vertragspartners / Anbieters",
   "category": "Rent | Leasing | Insurance | Phone / internet | Software / subscription | Other",
   "amount": 0.0,
   "currency": "EUR",
   "rhythm": "monthly | quarterly | yearly",
-  "start_date": "DD/MM/YYYY oder YYYY-MM-DD",
-  "runs_until": "DD/MM/YYYY oder YYYY-MM-DD",
+  "start_date": "DD/MM/YYYY",
+  "runs_until": "DD/MM/YYYY (Vertragsende / Ablaufdatum)",
   "notice_period": "z.B. 3 months before expiry",
-  "cancel_by_date": "DD/MM/YYYY oder YYYY-MM-DD"
+  "cancel_by_date": "DD/MM/YYYY"
 }
 
 Hier ist der Text des Vertrags:
-${text.substring(0, 3000)}`;
-
-          const parsed = await ollamaClient.generateJson<any>({ prompt, temperature: 0.1 });
-          if (parsed && typeof parsed === 'object') {
-            return {
-              ...parsed,
-              raw_text_snippet: text.substring(0, 300),
-              document_filename: originalFilename,
-            };
-          }
-        } catch (_) {}
+${text.substring(0, 4000)}`;
+        const parsed = await ollamaClient.generateJson<any>({ prompt, temperature: 0.1 });
+        if (parsed && typeof parsed === 'object') ai = parsed;
+      } catch (aiErr: any) {
+        console.warn('[Contract Expiry] AI not available, rules only:', aiErr?.message || aiErr);
       }
 
-      // Regex fallbacks if AI is offline
-      const vendorMatch = originalFilename.replace(/\.[^/.]+$/, '').replace(/[_.-]/g, ' ');
-      return {
-        title: vendorMatch || 'Neuer Vertrag',
-        category: /versicherung/i.test(text) ? 'Insurance' : /miete/i.test(text) ? 'Rent' : /leasing/i.test(text) ? 'Leasing' : 'Other',
-        amount: 100.0,
-        currency: 'EUR',
-        rhythm: 'monthly',
-        start_date: '01/01/2026',
-        runs_until: '31/12/2027',
-        notice_period: '3 months before expiry',
-        cancel_by_date: '30/09/2027',
-        document_filename: originalFilename,
+      const aiDate = (v: any): string => {
+        const d = v ? parseDateToken(String(v)) : null;
+        return d && this.dateAppearsInText(d, text) ? formatDmy(d) : '';
       };
+
+      let runsUntil = rules.runs_until;
+      let source: string = rules.expiry_source;
+      let evidence = rules.expiry_evidence;
+      if (!runsUntil && !rules.open_ended) {
+        const fromAi = aiDate(ai?.runs_until);
+        if (fromAi) {
+          runsUntil = fromAi;
+          source = 'document';
+          evidence = 'AI (date found in document)';
+        }
+      }
+      const startDate = rules.start_date || aiDate(ai?.start_date);
+      let cancelBy = rules.cancel_by_date;
+      if (!cancelBy && runsUntil) cancelBy = aiDate(ai?.cancel_by_date);
+
+      const amountNum = Number(String(ai?.amount ?? '').replace(',', '.'));
+      const rhythm = ['monthly', 'quarterly', 'yearly'].includes(String(ai?.rhythm || '').toLowerCase())
+        ? String(ai.rhythm).toLowerCase()
+        : 'monthly';
+
+      const result = {
+        ...empty,
+        title: (ai?.title && String(ai.title).trim()) || empty.title,
+        category: (ai?.category && String(ai.category).trim()) || (/versicherung/i.test(text) ? 'Insurance' : /miete|mietvertrag/i.test(text) ? 'Rent' : /leasing/i.test(text) ? 'Leasing' : 'Other'),
+        amount: Number.isFinite(amountNum) && amountNum > 0 ? Math.round(amountNum * 100) / 100 : 0,
+        currency: (ai?.currency && String(ai.currency).trim()) || 'EUR',
+        rhythm,
+        start_date: startDate,
+        runs_until: runsUntil,
+        notice_period: rules.notice_period || (ai?.notice_period ? String(ai.notice_period) : ''),
+        cancel_by_date: cancelBy,
+        raw_text_snippet: text.substring(0, 300),
+        scan_ok: true,
+        ...this.expiryInfo(runsUntil, source, evidence, rules.auto_renewal, rules.open_ended),
+      };
+      console.log(
+        `[Contract Expiry] ${originalFilename}: runs_until=${result.runs_until || '–'} (${result.expiry_source})` +
+          (result.days_until_expiry !== null ? ` | ${result.days_until_expiry} days` : '') +
+          (result.cancel_by_date ? ` | cancel by ${result.cancel_by_date}` : '') +
+          (evidence ? ` | "${evidence}"` : '')
+      );
+      return result;
     } catch (e: any) {
       console.error('[contractService] extractContractInfo error:', e);
-      return {
-        title: originalFilename.replace(/\.[^/.]+$/, ''),
-        category: 'Other',
-        amount: 0.0,
-        currency: 'EUR',
-        rhythm: 'monthly',
-        start_date: new Date().toLocaleDateString('de-DE'),
-        runs_until: '',
-        notice_period: '',
-        cancel_by_date: '',
-        document_filename: originalFilename,
-      };
+      return { ...empty, ...this.expiryInfo('', 'not_found', '', '', false), scan_ok: false };
     }
+  }
+
+  private expiryInfo(runsUntil: string, source: string, evidence: string, autoRenewal: string, openEnded: boolean) {
+    const days = runsUntil ? daysUntil(runsUntil) : null;
+    const status = days === null ? (openEnded ? 'open_ended' : 'unknown') : days < 0 ? 'expired' : days <= 60 ? 'soon' : 'ok';
+    return {
+      expiry_found: !!runsUntil,
+      expiry_source: source,
+      expiry_evidence: evidence,
+      auto_renewal: autoRenewal,
+      open_ended: openEnded,
+      days_until_expiry: days,
+      expiry_status: status,
+    };
+  }
+
+  /** True if the date appears in the text in a common written form (guards against invented AI dates). */
+  private dateAppearsInText(d: Date, text: string): boolean {
+    const dd = String(d.getDate()).padStart(2, '0');
+    const mm = String(d.getMonth() + 1).padStart(2, '0');
+    const y = String(d.getFullYear());
+    const variants = [
+      `${dd}.${mm}.${y}`, `${d.getDate()}.${d.getMonth() + 1}.${y}`, `${dd}.${mm}.${y.slice(2)}`,
+      `${dd}/${mm}/${y}`, `${d.getDate()}/${d.getMonth() + 1}/${y}`, `${y}-${mm}-${dd}`,
+    ];
+    const flat = text.replace(/\s+/g, '');
+    if (variants.some((v) => flat.includes(v))) return true;
+    const parsedAll = text.match(/\d{1,2}\.?\s+[A-Za-zäöÄÖ]+\.?\s+\d{4}/g) || [];
+    return parsedAll.some((t) => {
+      const p = parseDateToken(t);
+      return !!p && p.getTime() === d.getTime();
+    });
   }
 
   public buildContractDemoPdfBuffer(title: string, category: string, amount: number, rhythm: string): Buffer {

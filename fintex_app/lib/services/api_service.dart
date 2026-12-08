@@ -2030,7 +2030,8 @@ class ApiService {
 
       final sw = Stopwatch()..start();
       _logRequest('POST (MULTIPART)', uri);
-      final streamedRes = await req.send().timeout(const Duration(seconds: 45));
+      // Scan (OCR) + reading the contract can take longer than a normal upload.
+      final streamedRes = await req.send().timeout(const Duration(seconds: 120));
       final res = await http.Response.fromStream(streamedRes);
       sw.stop();
       _logResponse('POST (MULTIPART)', uri, res.statusCode, res.body, sw.elapsedMilliseconds);
@@ -2643,6 +2644,7 @@ class ApiService {
       return null;
     }
   }
+
 
   static Future<CrmClientDetailModel?> getAdminCrmDetail(String clientId) async {
     try {
