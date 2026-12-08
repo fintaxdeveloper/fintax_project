@@ -12,6 +12,7 @@ import { adminContractsQueueService } from './adminContractsQueueService.js';
 import { adminCorrespondenceQueueService } from './adminCorrespondenceQueueService.js';
 import { adminPayrollService } from './adminPayrollService.js';
 import { clientRulesService } from './clientRulesService.js';
+import { adminService } from './adminService.js';
 
 export type DocKey =
   | 'id_copy'
@@ -1003,11 +1004,20 @@ export const clientOverviewService = {
     email?: string;
     tax_office?: string;
     team_member?: string;
-  }): Promise<{ ok: boolean; error?: string; client?: ClientOverviewRowView }> {
+    password?: string;
+  }, ctx: { adminId?: string; ip?: string } = {}): Promise<{ ok: boolean; error?: string; client?: ClientOverviewRowView }> {
     const name = String(input.name || '').trim();
     const clientNo = String(input.client_number || '').replace(/^KdNr\s*/i, '').trim();
+    const email = String(input.email || '').trim().toLowerCase();
+    const password = String(input.password || '');
     if (!name || !clientNo) {
       return { ok: false, error: 'Client name and client number are required.' };
+    }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      return { ok: false, error: 'A valid email is required (client login).' };
+    }
+    if (password.trim().length < 8) {
+      return { ok: false, error: 'Password must have at least 8 characters.' };
     }
 
     const store = await this.loadAllRecords();
@@ -1017,8 +1027,25 @@ export const clientOverviewService = {
     if (duplicate) {
       return { ok: false, error: `Client number ${clientNo} already exists.` };
     }
+    const emailTaken = await pool.query('SELECT 1 FROM users WHERE LOWER(email) = $1 LIMIT 1', [email]);
+    if (emailTaken.rows.length > 0) {
+      return { ok: false, error: `Email ${email} is already used by another account.` };
+    }
 
-    const clientId = `client_${clientNo}_${Date.now().toString(36)}`;
+    // Login account first: the client logs in with this email + password, and the
+    // dossier uses the same id so app uploads and the admin overview belong together.
+    // Also creates the Google Drive folder tree (only "+ New client" does that).
+    const user = await adminService.createUser(
+      email,
+      name,
+      'CLIENT',
+      password,
+      ctx.adminId || 'user_admin_1',
+      ctx.ip || '127.0.0.1',
+      clientNo,
+      { createDriveFolder: true }
+    );
+    const clientId = user.id;
     let folderPath = '';
     try {
       folderPath = clientFolderService.ensureClientFolderTree(
@@ -1042,7 +1069,7 @@ export const clientOverviewService = {
       industry: input.industry || 'General',
       street: input.street || '',
       zip_city: input.zip_city || '',
-      email: input.email || '',
+      email,
       phone: '',
       tax_office: input.tax_office || '',
       tax_number: '',

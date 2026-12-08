@@ -5897,9 +5897,10 @@ app.get('/api/admin/client-overview', async (req, res) => {
 });
 
 // POST /api/admin/client-overview - "+ New client" (creates dossier + Vault/Drive template folders)
-app.post('/api/admin/client-overview', async (req, res) => {
+app.post('/api/admin/client-overview', async (req: AuthenticatedRequest, res) => {
   try {
-    const result = await clientOverviewService.createNewClient(req.body || {});
+    const ip = req.ip || req.socket.remoteAddress || '127.0.0.1';
+    const result = await clientOverviewService.createNewClient(req.body || {}, { adminId: req.user?.id, ip });
     if (!result.ok) {
       return res.status(400).json(result);
     }

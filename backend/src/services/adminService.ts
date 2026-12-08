@@ -90,7 +90,15 @@ export const adminService = {
           EXCEPTION
             WHEN duplicate_column THEN NULL;
           END;
+          BEGIN
+            -- Google Drive folder only for clients created via "+ New client".
+            -- Existing accounts keep their folder (TRUE when the column is first added), new accounts default to FALSE.
+            ALTER TABLE users ADD COLUMN drive_folder BOOLEAN DEFAULT TRUE;
+          EXCEPTION
+            WHEN duplicate_column THEN NULL;
+          END;
         END $$;
+        ALTER TABLE users ALTER COLUMN drive_folder SET DEFAULT FALSE;
 
         CREATE TABLE IF NOT EXISTS audit_logs (
           id VARCHAR(64) PRIMARY KEY,
@@ -294,7 +302,10 @@ export const adminService = {
     try {
       clientFolderService.ensureDemoReferenceClient();
       googleDriveService.createClientFolderTree('704_QA24 GbmH', 2024);
-      const clientRows = await pool.query("SELECT id, name, client_number FROM users WHERE role = 'CLIENT'");
+      // Only clients that have a Google Drive folder (created via "+ New client"); User Management accounts are skipped.
+      const clientRows = await pool.query(
+        "SELECT id, name, client_number FROM users WHERE role = 'CLIENT' AND drive_folder IS NOT FALSE"
+      );
       for (const c of clientRows.rows) {
         if (c.name) {
           const folderName = clientFolderService.registerClientName(c.id, c.name, c.client_number);
@@ -397,7 +408,8 @@ export const adminService = {
     plainPass: string,
     adminId = 'user_admin_1',
     ip = '127.0.0.1',
-    clientNumber?: string
+    clientNumber?: string,
+    options: { createDriveFolder?: boolean } = {}
   ): Promise<UserRecord> {
     await this.initTables();
     if (!plainPass || !plainPass.trim()) {
@@ -406,11 +418,14 @@ export const adminService = {
     const userId = `user_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
     const passHash = authService.hashPassword(plainPass.trim());
     const clientNum = clientNumber ? clientNumber.trim() : null;
+    const normalizedRole = String(role || '').trim().toUpperCase();
+    // Google Drive folder only when explicitly requested ("+ New client"), never from User Management.
+    const withDrive = normalizedRole === 'CLIENT' && options.createDriveFolder === true;
     const res = await pool.query(
-      `INSERT INTO users (id, email, password_hash, role, name, client_number, is_active)
-       VALUES ($1, $2, $3, $4, $5, $6, TRUE)
+      `INSERT INTO users (id, email, password_hash, role, name, client_number, is_active, drive_folder)
+       VALUES ($1, $2, $3, $4, $5, $6, TRUE, $7)
        RETURNING id, email, name, role, client_number, is_active, created_at`,
-      [userId, email.trim().toLowerCase(), passHash, role, name.trim(), clientNum]
+      [userId, email.trim().toLowerCase(), passHash, role, name.trim(), clientNum, withDrive]
     );
 
     // Record audit log
@@ -421,17 +436,18 @@ export const adminService = {
       name,
     });
 
-    // When a client is created, automatically generate the folder structure in:
-    // Shared with me > _INBOX > 01_Clients > <Client Name>
-    const normalizedRole = String(role || '').trim().toUpperCase();
+    // When a client is created: local storage vault always; Google Drive folder
+    // (Shared with me > _INBOX > 01_Clients > <Client Name>) only for "+ New client".
     if (normalizedRole === 'CLIENT') {
       try {
         const folderName = clientFolderService.registerClientName(userId, name, clientNum);
-        const driveResult = googleDriveService.createClientFolderTree(folderName, new Date().getFullYear(), clientNum);
+        const driveResult = withDrive
+          ? googleDriveService.createClientFolderTree(folderName, new Date().getFullYear(), clientNum)
+          : null;
         const vaultDir = clientFolderService.ensureClientFolderTree(folderName, new Date().getFullYear(), new Date().getMonth() + 1, name, clientNum);
-        console.log(`[Client Creation] Client folder created successfully for "${folderName}":`, {
+        console.log(`[Client Creation] Client folder created for "${folderName}":`, {
           storageVault: vaultDir,
-          googleDrive: driveResult?.clientDir,
+          googleDrive: withDrive ? driveResult?.clientDir : 'skipped (User Management account)',
         });
       } catch (fErr) {
         console.warn('[AdminService] Note: Client folder tree setup on drive/storage:', fErr);

@@ -212,6 +212,9 @@ export const AdminClientOverviewPanel: React.FC<{
   const [newZipCity, setNewZipCity] = useState('');
   const [newTaxOffice, setNewTaxOffice] = useState('');
   const [newTeam, setNewTeam] = useState('M. Niazi');
+  const [newEmail, setNewEmail] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [showNewPassword, setShowNewPassword] = useState(false);
   const [creatingClient, setCreatingClient] = useState(false);
 
   const loadOverview = async () => {
@@ -406,6 +409,14 @@ export const AdminClientOverviewPanel: React.FC<{
       error(isDe ? 'Name und Mandantennummer sind erforderlich.' : 'Name and client no. are required.');
       return;
     }
+    if (!newEmail.trim() || newPassword.trim().length < 8) {
+      error(
+        isDe
+          ? 'E-Mail und Passwort (mind. 8 Zeichen) für den Mandanten-Login sind erforderlich.'
+          : 'Email and password (min. 8 characters) for the client login are required.'
+      );
+      return;
+    }
     setCreatingClient(true);
     try {
       const res = await fetch(`${API_BASE}/admin/client-overview`, {
@@ -423,6 +434,8 @@ export const AdminClientOverviewPanel: React.FC<{
           zip_city: newZipCity.trim(),
           tax_office: newTaxOffice.trim(),
           team_member: newTeam,
+          email: newEmail.trim(),
+          password: newPassword,
         }),
       });
       const data = await res.json();
@@ -430,10 +443,17 @@ export const AdminClientOverviewPanel: React.FC<{
         error(data.error || 'Failed to create client');
         return;
       }
-      success(isDe ? 'Neuer Mandant & Ordnerstruktur angelegt!' : 'New client & Drive folder structure created!');
+      success(
+        isDe
+          ? `Neuer Mandant, Login (${newEmail.trim()}) & Google-Drive-Ordner angelegt!`
+          : `New client, login (${newEmail.trim()}) & Google Drive folder created!`
+      );
       setNewModalOpen(false);
       setNewName('');
       setNewClientNo('');
+      setNewEmail('');
+      setNewPassword('');
+      setShowNewPassword(false);
       setNewIndustry('');
       setNewStreet('');
       setNewZipCity('');
@@ -1739,8 +1759,8 @@ export const AdminClientOverviewPanel: React.FC<{
             </h3>
             <p style={{ margin: 0, fontSize: '0.8rem', color: '#64748b' }}>
               {isDe
-                ? 'Erstellt den Mandanteneintrag und den Google-Drive-/Vault-Ordner aus der Vorlage.'
-                : 'Creates the client record and provisions the Vault / Google Drive folder tree from template.'}
+                ? 'Erstellt den Mandanteneintrag, den Login (E-Mail + Passwort) und den Google-Drive-/Vault-Ordner aus der Vorlage.'
+                : 'Creates the client record, the client login (email + password) and the Vault / Google Drive folder tree from template.'}
             </p>
 
             <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: '0.65rem' }}>
@@ -1767,6 +1787,47 @@ export const AdminClientOverviewPanel: React.FC<{
                   placeholder="757"
                   style={{ width: '100%', padding: '0.5rem 0.7rem', borderRadius: 8, border: '1px solid #cbd5e1', fontSize: '0.85rem' }}
                 />
+              </div>
+            </div>
+
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.65rem' }}>
+              <div>
+                <label style={{ fontSize: '0.75rem', fontWeight: 700, color: '#475569' }}>
+                  {isDe ? 'E-Mail (Login) *' : 'Email (login) *'}
+                </label>
+                <input
+                  required
+                  type="email"
+                  autoComplete="off"
+                  value={newEmail}
+                  onChange={(e) => setNewEmail(e.target.value)}
+                  placeholder="mandant@firma.de"
+                  style={{ width: '100%', padding: '0.5rem 0.7rem', borderRadius: 8, border: '1px solid #cbd5e1', fontSize: '0.85rem' }}
+                />
+              </div>
+              <div>
+                <label style={{ fontSize: '0.75rem', fontWeight: 700, color: '#475569' }}>
+                  {isDe ? 'Passwort (min. 8) *' : 'Password (min. 8) *'}
+                </label>
+                <div style={{ position: 'relative' }}>
+                  <input
+                    required
+                    minLength={8}
+                    type={showNewPassword ? 'text' : 'password'}
+                    autoComplete="new-password"
+                    value={newPassword}
+                    onChange={(e) => setNewPassword(e.target.value)}
+                    style={{ width: '100%', padding: '0.5rem 2.4rem 0.5rem 0.7rem', borderRadius: 8, border: '1px solid #cbd5e1', fontSize: '0.85rem' }}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowNewPassword((v) => !v)}
+                    title={showNewPassword ? (isDe ? 'Verbergen' : 'Hide') : isDe ? 'Anzeigen' : 'Show'}
+                    style={{ position: 'absolute', right: 6, top: '50%', transform: 'translateY(-50%)', border: 'none', background: 'transparent', cursor: 'pointer', fontSize: '0.9rem' }}
+                  >
+                    {showNewPassword ? '🙈' : '👁'}
+                  </button>
+                </div>
               </div>
             </div>
 
