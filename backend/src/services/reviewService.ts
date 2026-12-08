@@ -1255,6 +1255,28 @@ Return ONLY JSON: { "results": [ { "id": 0, "gegenkonto": "....", "confidence": 
       }
 
       // 2c) Incoming bank payment with NO QA24 invoice & NO VIN -> "Beleg fehlt" question
+      if (!flagged && it.reviewHint?.type === 'MISSING_BELEG_INCOMING' && isCash && sh === 'H') {
+        // Cash book EXPENSE (Kasse 1000 Haben) with an unclear account: ask for the expense account,
+        // never show income accounts for money going out.
+        const current = it.gegenkonto ? EXPENSE_OPTIONS.find((o) => o.gegenkonto === it.gegenkonto) : undefined;
+        pushIssue(it, {
+          type: 'MISSING_BELEG_INCOMING',
+          categoryTab: 'DECISION',
+          severity: 'CRITICAL',
+          title: 'Kassenausgabe: Konto unklar',
+          question: it.reviewHint.question || 'Unklare Kassenausgabe – bitte passendes Aufwandskonto wählen:',
+          details: `Ausgang Kasse ${amt.toFixed(2)} € • vorläufig Konto ${it.gegenkonto || '4900'}`,
+          options: [
+            ...(current || !it.gegenkonto
+              ? []
+              : [{ gegenkonto: it.gegenkonto, buCode: it.buCode || '', label: `${it.gegenkonto} (vorläufig, bestätigen)`, action: 'ACCEPT' as const }]),
+            ...EXPENSE_OPTIONS,
+          ],
+          suggest_upload: 'Kassenbeleg / Quittung zu dieser Ausgabe hochladen.',
+        });
+        flagged = true;
+      }
+
       if (!flagged && it.reviewHint?.type === 'MISSING_BELEG_INCOMING') {
         const isDeposit = /\banzahlung\b/i.test(it.buchungstext || '');
         pushIssue(it, {
@@ -1833,13 +1855,19 @@ Return ONLY JSON: { "results": [ { "id": 0, "gegenkonto": "....", "confidence": 
     checks.push({
       id: 'TRANSIT_1360',
       label: 'Geldtransit 1360 = 0',
-      status: Math.abs(transitNet) < 0.05 || kasseOnly ? 'PASS' : 'FAIL',
+      // Cash-only month: 1360 can only balance once the bank statement is there → warning, not a green tick.
+      status: Math.abs(transitNet) < 0.05 ? 'PASS' : kasseOnly ? 'WARN' : 'FAIL',
       critical: !kasseOnly,
       value: kasseOnly && Math.abs(transitNet) >= 0.05
         ? `${round2(transitNet).toFixed(2)} € (Kasse ↔ Bank)`
         : `${round2(transitNet).toFixed(2)} €`,
       expected: kasseOnly ? 'Kasse ↔ Bank 1360 gebucht' : '0,00 €',
-      hint: Math.abs(transitNet) < 0.05 || kasseOnly ? undefined : 'Every bank withdrawal needs exactly one cash deposit (and vice versa).',
+      hint:
+        Math.abs(transitNet) < 0.05
+          ? undefined
+          : kasseOnly
+            ? 'Kasse ↔ Bank (1360) not balanced yet – upload the bank statement of this month so the bank side can be matched.'
+            : 'Every bank withdrawal needs exactly one cash deposit (and vice versa).',
     });
     checks.push({
       id: 'KASSE_PLAUSIBLE',
@@ -2970,7 +2998,7 @@ Return ONLY JSON: { "results": [ { "id": 0, "gegenkonto": "....", "confidence": 
     checks.push({
       id: 'CSV_TRANSIT_1360',
       label: 'CSV-Prüfung: Geldtransit 1360 = 0,00 €',
-      status: transit1360Ok ? 'PASS' : 'FAIL',
+      status: Math.abs(net1360) < 0.05 ? 'PASS' : transit1360Ok ? 'WARN' : 'FAIL',
       critical: !ctx.isKasseOnlyMonth,
       value: ctx.isKasseOnlyMonth && Math.abs(net1360) >= 0.05
         ? `${net1360.toFixed(2)} € (Kasse ↔ Bank)`

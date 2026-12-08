@@ -1016,10 +1016,10 @@ export const ReviewGateModal: React.FC<ReviewGateModalProps> = ({
                             style={{
                               fontSize: '1.2rem',
                               fontWeight: 800,
-                              color: b.sh === 'S' && b.konto === '1200' ? '#34d399' : '#f87171',
+                              color: b.sh === 'S' && (b.konto === '1200' || b.konto === '1000') ? '#34d399' : '#f87171',
                             }}
                           >
-                            {b.sh === 'S' && b.konto === '1200' ? '+' : '−'}{b.amount.toFixed(2)} €
+                            {b.sh === 'S' && (b.konto === '1200' || b.konto === '1000') ? '+' : '−'}{b.amount.toFixed(2)} €
                           </div>
                           <div style={{ fontSize: '0.78rem', color: '#94a3b8' }}>
                             {b.date} • {b.konto === '1200' ? 'Bank 1200' : qIsDe ? 'Kasse 1000' : 'Cash 1000'}

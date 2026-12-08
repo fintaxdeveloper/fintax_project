@@ -153,7 +153,7 @@ async function buildCashMonths(clientId: string): Promise<{ months: any[]; balan
         const d = new Date(e.entry_date || e.created_at);
         const dateLabel = Number.isNaN(d.getTime())
           ? ''
-          : `${String(d.getUTCDate()).padStart(2, '0')}.${String(d.getUTCMonth() + 1).padStart(2, '0')}.`;
+          : `${String(d.getDate()).padStart(2, '0')}.${String(d.getMonth() + 1).padStart(2, '0')}.`;
         const account = String(e.skr03_account || '');
         const bu = String(e.bu_code || '');
         return {
