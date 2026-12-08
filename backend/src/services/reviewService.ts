@@ -1259,14 +1259,26 @@ Return ONLY JSON: { "results": [ { "id": 0, "gegenkonto": "....", "confidence": 
         // Cash book EXPENSE (Kasse 1000 Haben) with an unclear account: ask for the expense account,
         // never show income accounts for money going out.
         const current = it.gegenkonto ? EXPENSE_OPTIONS.find((o) => o.gegenkonto === it.gegenkonto) : undefined;
+        // Over 800 € net (GWG limit) a purchased device is a fixed asset: offer the asset accounts first.
+        const cashBu = String(it.buCode || '');
+        const cashNet = cashBu === '9' ? amt / 1.19 : cashBu === '8' ? amt / 1.07 : amt;
+        const overGwg = cashNet > 800;
         pushIssue(it, {
           type: 'MISSING_BELEG_INCOMING',
           categoryTab: 'DECISION',
           severity: 'CRITICAL',
-          title: 'Kassenausgabe: Konto unklar',
-          question: it.reviewHint.question || 'Unklare Kassenausgabe – bitte passendes Aufwandskonto wählen:',
+          title: overGwg ? 'Kassenausgabe über 800 € netto: Anlage oder Aufwand?' : 'Kassenausgabe: Konto unklar',
+          question: overGwg
+            ? `${it.reviewHint.question || 'Unklare Kassenausgabe.'} Über 800 € netto: ein gekauftes Gerät (z. B. Handy, Laptop) ist Anlagevermögen (0490 / 0420).`
+            : it.reviewHint.question || 'Unklare Kassenausgabe – bitte passendes Aufwandskonto wählen:',
           details: `Ausgang Kasse ${amt.toFixed(2)} € • vorläufig Konto ${it.gegenkonto || '4900'}`,
           options: [
+            ...(overGwg
+              ? [
+                { gegenkonto: '0490', buCode: '9', label: '0490 Sonstige Betriebs- und Geschäftsausstattung (Anlage, 19%)' },
+                { gegenkonto: '0420', buCode: '9', label: '0420 Büroeinrichtung (Anlage, 19%)' },
+              ]
+              : []),
             ...(current || !it.gegenkonto
               ? []
               : [{ gegenkonto: it.gegenkonto, buCode: it.buCode || '', label: `${it.gegenkonto} (vorläufig, bestätigen)`, action: 'ACCEPT' as const }]),
