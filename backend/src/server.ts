@@ -5998,7 +5998,7 @@ app.delete('/api/admin/client-overview/:clientId', async (req: AuthenticatedRequ
   try {
     const ip = req.ip || req.socket.remoteAddress || '127.0.0.1';
     const result = await clientOverviewService.deleteClientCompletely(
-      req.params.clientId,
+      String(req.params.clientId),
       String(req.body?.confirm_client_number || ''),
       { adminId: req.user?.id, ip }
     );

@@ -1150,7 +1150,7 @@ export const clientOverviewService = {
       `SELECT DISTINCT table_name FROM information_schema.columns
        WHERE table_schema = 'public' AND column_name = 'client_id'`
     );
-    const tables: string[] = tablesRes.rows.map((r: any) => String(r.table_name)).filter((t) => /^[a-z0-9_]+$/.test(t));
+    const tables: string[] = tablesRes.rows.map((r: any) => String(r.table_name)).filter((t: string) => /^[a-z0-9_]+$/.test(t));
     const dump: Record<string, unknown[]> = {};
     for (const t of tables) {
       const r = await pool.query(`SELECT * FROM "${t}" WHERE client_id = $1`, [clientId]);
