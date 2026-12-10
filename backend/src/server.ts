@@ -6315,6 +6315,25 @@ app.get('/api/admin/contracts-queue', async (req, res) => {
   }
 });
 
+// GET /api/admin/contracts-queue/:id/document?ref=contract:<id>|reply:<n> – open the uploaded contract / answer file
+app.get('/api/admin/contracts-queue/:id/document', async (req, res) => {
+  try {
+    const ref = String(req.query.ref || '');
+    const found = await adminContractsQueueService.resolveDocumentPath(String(req.params.id || ''), ref);
+    if (!found) return res.status(404).json({ error: 'Document not found.' });
+    const resolved = path.resolve(found.path);
+    // only files inside the vault are served
+    if (!resolved.startsWith(path.resolve(vaultDir) + path.sep)) {
+      return res.status(403).json({ error: 'Access denied.' });
+    }
+    res.setHeader('Content-Disposition', `inline; filename="${encodeURIComponent(found.filename)}"`);
+    return res.sendFile(resolved);
+  } catch (err: any) {
+    console.error('[GET /api/admin/contracts-queue/:id/document] Error:', err);
+    return res.status(500).json({ error: err?.message || 'Failed to open document' });
+  }
+});
+
 app.patch('/api/admin/contracts-queue/:id', async (req, res) => {
   try {
     const result = await adminContractsQueueService.updateItem(String(req.params.id || ''), req.body || {});
@@ -7462,6 +7481,47 @@ app.get('/api/contracts', async (req, res) => {
   }
 });
 
+// GET /api/contracts/queries – open questions from FinTax about the client's contracts (app)
+app.get('/api/contracts/queries', async (req: AuthenticatedRequest, res) => {
+  try {
+    const requested = String(req.query.client_id || '').trim();
+    const clientId = req.user?.role === 'CLIENT' ? req.user.id : requested;
+    if (!clientId || !canAccessClient(req, clientId)) {
+      return res.status(403).json({ success: false, error: 'Access denied.' });
+    }
+    const queries = await adminContractsQueueService.listQueriesForClient(clientId);
+    return res.json({ success: true, queries });
+  } catch (err: any) {
+    console.error('[GET /api/contracts/queries] Error:', err);
+    return res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// POST /api/contracts/queries/:id/answer – client answers (text + optional file "file")
+app.post('/api/contracts/queries/:id/answer', upload.single('file'), async (req: AuthenticatedRequest, res) => {
+  try {
+    const requested = String(req.body?.client_id || '').trim();
+    const clientId = req.user?.role === 'CLIENT' ? req.user.id : requested;
+    if (!clientId || !canAccessClient(req, clientId)) {
+      if (req.file?.path) { try { fs.unlinkSync(req.file.path); } catch {} }
+      return res.status(403).json({ success: false, error: 'Access denied.' });
+    }
+    const result = await adminContractsQueueService.answerQuery(String(req.params.id || ''), clientId, {
+      text: String(req.body?.answer || ''),
+      filename: req.file?.originalname || null,
+      filePath: req.file?.path || null,
+    });
+    if (!result.ok) {
+      if (req.file?.path) { try { fs.unlinkSync(req.file.path); } catch {} }
+      return res.status(400).json({ success: false, error: result.error });
+    }
+    return res.json({ success: true });
+  } catch (err: any) {
+    console.error('[POST /api/contracts/queries/:id/answer] Error:', err);
+    return res.status(500).json({ success: false, error: err.message });
+  }
+});
+
 app.get('/api/contracts/:id', async (req, res) => {
   try {
     const contract = await contractService.getContractById(req.params.id);
@@ -7499,7 +7559,15 @@ app.post('/api/contracts/upload-read', upload.single('contract_file'), async (re
 app.post('/api/contracts', async (req, res) => {
   try {
     const clientId = req.body?.client_id || (req.headers['x-client-id'] as string) || 'user_1795200870309_dbp9';
-    const contract = await contractService.createContract(clientId, req.body);
+    // Only accept a document path that the upload step stored in the vault (never a path from elsewhere).
+    const body = { ...(req.body || {}) };
+    if (body.document_path) {
+      const resolvedDoc = path.resolve(String(body.document_path));
+      if (!resolvedDoc.startsWith(path.resolve(vaultDir) + path.sep) || !fs.existsSync(resolvedDoc)) {
+        body.document_path = null;
+      }
+    }
+    const contract = await contractService.createContract(clientId, body);
     res.status(201).json({ success: true, contract });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err.message });

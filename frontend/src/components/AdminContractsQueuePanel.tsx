@@ -9,6 +9,7 @@ import {
 import { useAuth } from '../context/AuthContext';
 import { useSnackbar } from '../context/SnackbarContext';
 import type { Language } from '../translations';
+import { openAuthenticatedFileInNewTab } from '../utils/authFile';
 
 const API_BASE =
   typeof window !== 'undefined' &&
@@ -38,6 +39,7 @@ interface AdminContractQueueItem {
   query_message: string;
   client_app_status_text: string;
   history: Array<{ timestamp: string; action: string; actor: string }>;
+  client_replies?: Array<{ at: string; text: string; filename?: string | null }>;
 }
 
 const SKR03_OPTIONS = [
@@ -402,7 +404,20 @@ export const AdminContractsQueuePanel: React.FC<{
                     <button
                       key={idx}
                       type="button"
-                      onClick={() => info(`Opening ${doc.filename} from Drive / Vault`)}
+                      title={isDe ? 'Dokument öffnen' : 'Open document'}
+                      onClick={async () => {
+                        if (!doc.document_id) {
+                          info(isDe ? `Keine Datei hinterlegt: ${doc.filename}` : `No file stored: ${doc.filename}`);
+                          return;
+                        }
+                        try {
+                          await openAuthenticatedFileInNewTab(
+                            `${API_BASE}/admin/contracts-queue/${encodeURIComponent(selected.id)}/document?ref=${encodeURIComponent(doc.document_id)}`
+                          );
+                        } catch (e: any) {
+                          error(e?.message || (isDe ? 'Dokument konnte nicht geöffnet werden' : 'Could not open document'));
+                        }
+                      }}
                       style={{
                         display: 'inline-flex',
                         alignItems: 'center',
@@ -420,6 +435,43 @@ export const AdminContractsQueuePanel: React.FC<{
                       <FileText size={14} />
                       <span>{doc.filename}</span>
                     </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* Answers from the client app */}
+            {(selected.client_replies || []).length > 0 && (
+              <div>
+                <div style={{ fontSize: '0.76rem', fontWeight: 800, color: '#64748b', marginBottom: 6 }}>
+                  {isDe ? 'Antworten des Mandanten (App)' : 'Answers from the client (app)'}
+                </div>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                  {(selected.client_replies || []).map((r, idx) => (
+                    <div key={idx} style={{ padding: '0.65rem 0.9rem', borderRadius: 10, background: '#ecfdf5', border: '1px solid #a7f3d0', fontSize: '0.82rem', color: '#064e3b' }}>
+                      <div style={{ fontSize: '0.72rem', fontWeight: 700, color: '#047857', marginBottom: 4 }}>
+                        {new Date(r.at).toLocaleString(isDe ? 'de-DE' : 'en-GB')}
+                      </div>
+                      {r.text && <div style={{ fontWeight: 700, whiteSpace: 'pre-wrap' }}>{r.text}</div>}
+                      {r.filename && (
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            try {
+                              await openAuthenticatedFileInNewTab(
+                                `${API_BASE}/admin/contracts-queue/${encodeURIComponent(selected.id)}/document?ref=${encodeURIComponent(`reply:${idx}`)}`
+                              );
+                            } catch (e: any) {
+                              error(e?.message || (isDe ? 'Datei konnte nicht geöffnet werden' : 'Could not open file'));
+                            }
+                          }}
+                          style={{ marginTop: 6, display: 'inline-flex', alignItems: 'center', gap: 6, padding: '0.3rem 0.7rem', borderRadius: 7, border: '1px solid #6ee7b7', background: '#ffffff', color: '#047857', fontSize: '0.76rem', fontWeight: 800, cursor: 'pointer' }}
+                        >
+                          <FileText size={13} />
+                          {r.filename}
+                        </button>
+                      )}
+                    </div>
                   ))}
                 </div>
               </div>

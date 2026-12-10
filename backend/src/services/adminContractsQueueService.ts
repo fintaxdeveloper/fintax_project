@@ -25,6 +25,52 @@ export interface AdminContractQueueItem {
   client_app_status_text: string;
   history: Array<{ timestamp: string; action: string; actor: string }>;
   linked_contract_id?: string | null;
+  /** When the current query was sent (for the app notification). */
+  query_at?: string | null;
+  query_by?: string | null;
+  /** Answers from the client app (text and optional file). */
+  client_replies?: Array<{ at: string; text: string; filename?: string | null; file_path?: string | null }>;
+}
+
+/** Client-safe view of an open question (no server paths). */
+export interface ClientContractQuery {
+  queue_id: string;
+  contract_id: string | null;
+  contract_title: string;
+  message: string;
+  asked_at: string;
+  asked_by: string;
+}
+
+function fmtMoney(v: any): string {
+  const n = Number(v || 0);
+  return `€${n.toFixed(2)}`;
+}
+
+/** Data the OCR / AI read from the uploaded contract (stored on client_contracts). */
+function buildSubmittedData(row: any): Array<{ label: string; value: string }> {
+  const out: Array<{ label: string; value: string }> = [];
+  const add = (label: string, value: any) => {
+    const v = String(value ?? '').trim();
+    if (v) out.push({ label, value: v });
+  };
+  add('Contract partner', row.title);
+  add('Type', row.category || 'Other');
+  out.push({ label: 'Amount', value: `${fmtMoney(row.amount)} ${row.rhythm || 'monthly'}` });
+  add('Start', row.start_date);
+  add('Runs until', row.runs_until);
+  add('Notice period', row.notice_period);
+  add('Cancel by', row.cancel_by_date);
+  add('Notes', row.notes);
+  if (row.document_filename) add('Read from', `${row.document_filename} (OCR + AI)`);
+  return out;
+}
+
+/** Only a document that the client really uploaded and that still exists is listed. */
+function buildDocuments(row: any): Array<{ filename: string; document_id?: string | null }> {
+  const p = row.document_path ? String(row.document_path) : '';
+  if (!row.document_filename || !p || !fs.existsSync(p)) return [];
+  return [{ filename: String(row.document_filename), document_id: `contract:${row.id}` }];
 }
 
 let tableInitialized = false;
@@ -168,7 +214,22 @@ export const adminContractsQueueService = {
         let changed = false;
         for (const row of ccRes.rows) {
           const qId = `cq_cc_${row.id}`;
-          if (list.some((x) => x.id === qId || x.linked_contract_id === row.id)) continue;
+          const existing = list.find((x) => x.id === qId || x.linked_contract_id === row.id);
+          if (existing) {
+            // keep the admin view in sync with what the app / OCR stored
+            const freshData = buildSubmittedData(row);
+            const freshDocs = buildDocuments(row);
+            if (
+              JSON.stringify(freshData) !== JSON.stringify(existing.submitted_data) ||
+              JSON.stringify(freshDocs) !== JSON.stringify(existing.documents)
+            ) {
+              existing.submitted_data = freshData;
+              existing.documents = freshDocs;
+              await this.persistItem(existing);
+              changed = true;
+            }
+            continue;
+          }
           const recAt = row.created_at ? new Date(row.created_at) : new Date();
           const dueAt = new Date(recAt.getTime() + 5 * 24 * 3600000);
           const newItem: AdminContractQueueItem = {
@@ -183,14 +244,8 @@ export const adminContractsQueueService = {
             urgency: 'grey',
             status: 'new',
             assignee: 'M. Niazi',
-            submitted_data: [
-              { label: 'Type', value: String(row.category || 'Other') },
-              { label: 'Start', value: String(row.start_date || '—') },
-              { label: 'Amount', value: `€${Number(row.amount || 0).toFixed(2)} ${row.rhythm || 'monthly'}` },
-            ],
-            documents: row.document_filename
-              ? [{ filename: String(row.document_filename), document_id: null }]
-              : [],
+            submitted_data: buildSubmittedData(row),
+            documents: buildDocuments(row),
             skr03_account: '',
             recurring_from: '',
             query_message: '',
@@ -272,6 +327,82 @@ export const adminContractsQueueService = {
     return { ok: true, open_count: openCount, items: filtered };
   },
 
+  /** Open questions from FinTax for one client (shown in the app). */
+  async listQueriesForClient(clientId: string): Promise<ClientContractQuery[]> {
+    const all = await this.loadAllItems();
+    return all
+      .filter((x) => x.client_id === clientId && x.status === 'query' && String(x.query_message || '').trim())
+      .map((x) => {
+        const askEntry = (x.history || []).find((h) => String(h.action || '').startsWith('Query sent to client'));
+        return {
+          queue_id: x.id,
+          contract_id: x.linked_contract_id || null,
+          contract_title: String(x.title || '').split(' – ')[0] || x.title,
+          message: x.query_message,
+          asked_at: x.query_at || askEntry?.timestamp || new Date().toISOString(),
+          asked_by: x.query_by || askEntry?.actor || 'FinTax',
+        };
+      })
+      .sort((a, b) => b.asked_at.localeCompare(a.asked_at));
+  },
+
+  /** Client answers a question (text and/or file). Back to FinTax as "in progress". */
+  async answerQuery(
+    id: string,
+    clientId: string,
+    answer: { text: string; filename?: string | null; filePath?: string | null }
+  ): Promise<{ ok: boolean; error?: string }> {
+    const all = await this.loadAllItems();
+    const existing = all.find((x) => x.id === id);
+    if (!existing || existing.client_id !== clientId) return { ok: false, error: 'Query not found' };
+    if (existing.status !== 'query') return { ok: false, error: 'This query is already answered.' };
+    const text = String(answer.text || '').trim();
+    if (!text && !answer.filePath) return { ok: false, error: 'Please write an answer or attach a file.' };
+    const now = new Date().toISOString();
+    existing.client_replies = [
+      ...(existing.client_replies || []),
+      { at: now, text, filename: answer.filename || null, file_path: answer.filePath || null },
+    ];
+    if (answer.filename && answer.filePath) {
+      existing.documents = [
+        ...(existing.documents || []),
+        { filename: answer.filename, document_id: `reply:${existing.client_replies.length - 1}` },
+      ];
+    }
+    existing.status = 'in_progress';
+    existing.history.unshift({
+      timestamp: now,
+      action: `Client answered${text ? `: "${text}"` : ''}${answer.filename ? ` (file: ${answer.filename})` : ''}`,
+      actor: 'Client App',
+    });
+    await this.persistItem(existing);
+    return { ok: true };
+  },
+
+  /** Server path of a contract document or a reply file (admin view). */
+  async resolveDocumentPath(id: string, docRef: string): Promise<{ path: string; filename: string } | null> {
+    const all = await this.loadAllItems();
+    const item = all.find((x) => x.id === id);
+    if (!item) return null;
+    if (docRef.startsWith('reply:')) {
+      const idx = Number(docRef.slice('reply:'.length));
+      const r = (item.client_replies || [])[idx];
+      if (r?.file_path && fs.existsSync(r.file_path)) return { path: r.file_path, filename: r.filename || 'answer' };
+      return null;
+    }
+    if (docRef.startsWith('contract:') && item.linked_contract_id) {
+      const res: any = await pool.query(
+        `SELECT document_filename, document_path FROM client_contracts WHERE id = $1`,
+        [item.linked_contract_id]
+      );
+      const row = res?.rows?.[0];
+      if (row?.document_path && fs.existsSync(row.document_path)) {
+        return { path: String(row.document_path), filename: String(row.document_filename || 'contract') };
+      }
+    }
+    return null;
+  },
+
   async updateItem(
     id: string,
     payload: {
@@ -305,6 +436,8 @@ export const adminContractsQueueService = {
       }
       existing.status = 'query';
       existing.query_message = payload.query_message.trim();
+      existing.query_at = now;
+      existing.query_by = actor;
       existing.history.unshift({
         timestamp: now,
         action: `Query sent to client: "${existing.query_message}"`,
