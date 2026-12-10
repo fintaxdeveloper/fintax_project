@@ -426,7 +426,12 @@ export const clientOverviewService = {
     try {
       const [usersRes, masterRes]: any = await Promise.allSettled([
         Promise.race([
-          pool.query(`SELECT id, name, email, client_number, is_active, created_at FROM users WHERE role = 'CLIENT'`),
+          // Only clients created via "+ New client" (or existing ones). Logins created in
+          // User Management stay in the user list only and are not added to the client overview.
+          pool.query(
+            `SELECT id, name, email, client_number, is_active, created_at FROM users
+             WHERE role = 'CLIENT' AND drive_folder IS NOT FALSE`
+          ),
           new Promise((_, reject) => setTimeout(() => reject(new Error('Users read timeout')), 1500)),
         ]),
         Promise.race([

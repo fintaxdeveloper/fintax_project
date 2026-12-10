@@ -18,10 +18,8 @@ import { openAuthenticatedFileInNewTab, downloadAuthenticatedFile, fetchAuthenti
 import {
   ShieldCheck,
   Users,
-  FolderTree,
   FileText,
   CheckCircle2,
-  Link2,
   Eye,
   Download,
   Search,
@@ -139,18 +137,18 @@ export const AdminPortal: React.FC<{
   const [clientFolderList, setClientFolderList] = useState<string[]>([]);
   const [selectedClientForTree, setSelectedClientForTree] = useState<string>('ALL');
   const [selectedTodoClientId, setSelectedTodoClientId] = useState<string | null>(null);
-  const [overdueTodosBadge, setOverdueTodosBadge] = useState<number>(0);
+  const [, setOverdueTodosBadge] = useState<number>(0);
   const [selectedCrmClientId, setSelectedCrmClientId] = useState<string | null>(null);
-  const [crmDueBadge, setCrmDueBadge] = useState<number>(0);
-  const [calendarTodayBadge, setCalendarTodayBadge] = useState<number>(0);
+  const [, setCrmDueBadge] = useState<number>(0);
+  const [, setCalendarTodayBadge] = useState<number>(0);
   const [selectedContractClientId, setSelectedContractClientId] = useState<string | null>(null);
-  const [contractsOpenBadge, setContractsOpenBadge] = useState<number>(0);
+  const [, setContractsOpenBadge] = useState<number>(0);
   const [selectedCorrClientId, setSelectedCorrClientId] = useState<string | null>(null);
-  const [corrOpenBadge, setCorrOpenBadge] = useState<number>(0);
+  const [, setCorrOpenBadge] = useState<number>(0);
   const [selectedFibuClientId, setSelectedFibuClientId] = useState<string | null>(null);
-  const [fibuOpenBadge, setFibuOpenBadge] = useState<number>(0);
+  const [, setFibuOpenBadge] = useState<number>(0);
   const [selectedPayrollClientId, setSelectedPayrollClientId] = useState<string | null>(null);
-  const [payrollOpenBadge, setPayrollOpenBadge] = useState<number>(0);
+  const [, setPayrollOpenBadge] = useState<number>(0);
 
   const [auditFilter, setAuditFilter] = useState('ALL');
 
@@ -572,7 +570,6 @@ export const AdminPortal: React.FC<{
     }
   };
 
-  const pendingDeletionsCount = deletionRequests.filter(d => d.status !== 'APPROVED_AND_DELETED' && d.status !== 'REJECTED').length;
 
   // =========================================================================
   // VIEW MODE A: DEDICATED FULL-PAGE CLIENT DOCUMENTS EXPLORER
@@ -1434,339 +1431,6 @@ export const AdminPortal: React.FC<{
   // =========================================================================
   return (
     <div className="fintax-portal-container" style={{ maxWidth: '1440px', margin: '0 auto', padding: '1.5rem', display: 'flex', flexDirection: 'column', gap: '1.5rem' }}>
-
-      {/* Navigation Tabs */}
-      <div className="fintax-tabs-bar" style={{ display: 'flex', gap: '0.5rem', borderBottom: '2px solid #e2e8f0', paddingBottom: '0.5rem', flexWrap: 'wrap' }}>
-        <button
-          type="button"
-          onClick={() => setActiveTab('CLIENT_OVERVIEW')}
-          style={{
-            background: activeTab === 'CLIENT_OVERVIEW' ? '#0f766e' : '#f0fdfa',
-            color: activeTab === 'CLIENT_OVERVIEW' ? '#ffffff' : '#0f766e',
-            border: '1px solid #99f6e4',
-            padding: '0.625rem 1.25rem',
-            borderRadius: '0.5rem',
-            fontWeight: 700,
-            fontSize: '0.875rem',
-            cursor: 'pointer',
-            display: 'flex',
-            alignItems: 'center',
-            gap: '0.5rem',
-          }}
-        >
-          <Users size={16} />
-          {isDe ? '📊 Mandantenübersicht' : '📊 Client overview'}
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setActiveTab('TODOS')}
-          style={{
-            background: activeTab === 'TODOS' ? '#7c3aed' : '#f5f3ff',
-            color: activeTab === 'TODOS' ? '#ffffff' : '#6d28d9',
-            border: '1px solid #ddd6fe',
-            padding: '0.625rem 1.25rem',
-            borderRadius: '0.5rem',
-            fontWeight: 700,
-            fontSize: '0.875rem',
-            cursor: 'pointer',
-            display: 'flex',
-            alignItems: 'center',
-            gap: '0.5rem',
-          }}
-        >
-          <Clock size={16} />
-          {isDe ? 'To-dos & Fristen' : 'To-dos & deadlines'}
-          {overdueTodosBadge > 0 && (
-            <span style={{ background: '#dc2626', color: '#ffffff', padding: '0.08rem 0.45rem', borderRadius: '9999px', fontSize: '0.72rem', fontWeight: 800 }}>
-              {overdueTodosBadge}
-            </span>
-          )}
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setActiveTab('CRM')}
-          style={{
-            background: activeTab === 'CRM' ? '#0284c7' : '#f0f9ff',
-            color: activeTab === 'CRM' ? '#ffffff' : '#0369a1',
-            border: '1px solid #bae6fd',
-            padding: '0.625rem 1.25rem',
-            borderRadius: '0.5rem',
-            fontWeight: 700,
-            fontSize: '0.875rem',
-            cursor: 'pointer',
-            display: 'flex',
-            alignItems: 'center',
-            gap: '0.5rem',
-          }}
-        >
-          <span>💬 CRM</span>
-          {crmDueBadge > 0 && (
-            <span style={{ background: '#dc2626', color: '#ffffff', padding: '0.08rem 0.45rem', borderRadius: '9999px', fontSize: '0.72rem', fontWeight: 800 }}>
-              {crmDueBadge}
-            </span>
-          )}
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setActiveTab('CALENDAR')}
-          style={{
-            background: activeTab === 'CALENDAR' ? '#2563eb' : '#eff6ff',
-            color: activeTab === 'CALENDAR' ? '#ffffff' : '#1d4ed8',
-            border: '1px solid #bfdbfe',
-            padding: '0.625rem 1.25rem',
-            borderRadius: '0.5rem',
-            fontWeight: 700,
-            fontSize: '0.875rem',
-            cursor: 'pointer',
-            display: 'flex',
-            alignItems: 'center',
-            gap: '0.5rem',
-          }}
-        >
-          <span>📅 {isDe ? 'Kalender' : 'Calendar'}</span>
-          {calendarTodayBadge > 0 && (
-            <span style={{ background: '#1d4ed8', color: '#ffffff', padding: '0.08rem 0.45rem', borderRadius: '9999px', fontSize: '0.72rem', fontWeight: 800 }}>
-              {calendarTodayBadge}
-            </span>
-          )}
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setActiveTab('USERS')}
-          style={{
-            background: activeTab === 'USERS' ? '#2563eb' : '#eff6ff',
-            color: activeTab === 'USERS' ? '#ffffff' : '#1d4ed8',
-            border: 'none',
-            padding: '0.625rem 1.25rem',
-            borderRadius: '0.5rem',
-            fontWeight: 700,
-            fontSize: '0.875rem',
-            cursor: 'pointer',
-            display: 'flex',
-            alignItems: 'center',
-            gap: '0.5rem',
-          }}
-        >
-          <Users size={16} />
-          {isDe ? 'Benutzer & Rollen' : 'Users & Roles'}
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setActiveTab('ASSIGNMENTS')}
-          style={{
-            background: activeTab === 'ASSIGNMENTS' ? '#2563eb' : '#eff6ff',
-            color: activeTab === 'ASSIGNMENTS' ? '#ffffff' : '#1d4ed8',
-            border: 'none',
-            padding: '0.625rem 1.25rem',
-            borderRadius: '0.5rem',
-            fontWeight: 700,
-            fontSize: '0.875rem',
-            cursor: 'pointer',
-            display: 'flex',
-            alignItems: 'center',
-            gap: '0.5rem',
-          }}
-        >
-          <Link2 size={16} />
-          {isDe ? 'Zuweisungen' : 'Assignments'}
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setActiveTab('DELETIONS')}
-          style={{
-            background: activeTab === 'DELETIONS' ? '#b91c1c' : '#fef2f2',
-            color: activeTab === 'DELETIONS' ? '#ffffff' : '#b91c1c',
-            border: '1px solid #fecaca',
-            padding: '0.625rem 1.25rem',
-            borderRadius: '0.5rem',
-            fontWeight: 700,
-            fontSize: '0.875rem',
-            cursor: 'pointer',
-            display: 'flex',
-            alignItems: 'center',
-            gap: '0.5rem',
-          }}
-        >
-          <ShieldCheck size={16} />
-          {isDe ? '🛡️ 2-Admin Löschanträge' : '🛡️ 2-Admin Deletions'}
-          {pendingDeletionsCount > 0 && (
-            <span style={{ background: '#ffffff', color: '#b91c1c', padding: '0.1rem 0.5rem', borderRadius: '9999px', fontSize: '0.75rem', fontWeight: 800 }}>
-              {pendingDeletionsCount}
-            </span>
-          )}
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setActiveTab('FOLDERS')}
-          style={{
-            background: activeTab === 'FOLDERS' ? '#1d4ed8' : '#eff6ff',
-            color: activeTab === 'FOLDERS' ? '#ffffff' : '#1d4ed8',
-            border: '1px solid #bfdbfe',
-            padding: '0.625rem 1.25rem',
-            borderRadius: '0.5rem',
-            fontWeight: 700,
-            fontSize: '0.875rem',
-            cursor: 'pointer',
-            display: 'flex',
-            alignItems: 'center',
-            gap: '0.5rem',
-          }}
-        >
-          <FolderTree size={16} />
-          {isDe ? '🗂️ Mandanten-Ordnerbaum (00-03)' : '🗂️ Client Folder Tree (00-03)'}
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setActiveTab('COMPANY_DETAILS')}
-          style={{
-            background: activeTab === 'COMPANY_DETAILS' ? '#059669' : '#ecfdf5',
-            color: activeTab === 'COMPANY_DETAILS' ? '#ffffff' : '#059669',
-            border: 'none',
-            padding: '0.625rem 1.25rem',
-            borderRadius: '0.5rem',
-            fontWeight: 700,
-            fontSize: '0.875rem',
-            cursor: 'pointer',
-            display: 'flex',
-            alignItems: 'center',
-            gap: '0.5rem',
-          }}
-        >
-          <FileText size={16} />
-          {isDe ? '🏢 Unternehmensdetails' : '🏢 Company details'}
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setActiveTab('CONTRACTS')}
-          style={{
-            background: activeTab === 'CONTRACTS' ? '#0f766e' : '#f0fdfa',
-            color: activeTab === 'CONTRACTS' ? '#ffffff' : '#0f766e',
-            border: '1px solid #99f6e4',
-            padding: '0.625rem 1.25rem',
-            borderRadius: '0.5rem',
-            fontWeight: 700,
-            fontSize: '0.875rem',
-            cursor: 'pointer',
-            display: 'flex',
-            alignItems: 'center',
-            gap: '0.5rem',
-          }}
-        >
-          <FileText size={16} />
-          {isDe ? '📄 Verträge' : '📄 Contracts'}
-          {contractsOpenBadge > 0 && (
-            <span style={{ background: '#0284c7', color: '#ffffff', padding: '0.08rem 0.45rem', borderRadius: '9999px', fontSize: '0.72rem', fontWeight: 800 }}>
-              {contractsOpenBadge}
-            </span>
-          )}
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setActiveTab('CORRESPONDENCE')}
-          style={{
-            background: activeTab === 'CORRESPONDENCE' ? '#be185d' : '#fdf2f8',
-            color: activeTab === 'CORRESPONDENCE' ? '#ffffff' : '#be185d',
-            border: '1px solid #fbcfe8',
-            padding: '0.625rem 1.25rem',
-            borderRadius: '0.5rem',
-            fontWeight: 700,
-            fontSize: '0.875rem',
-            cursor: 'pointer',
-            display: 'flex',
-            alignItems: 'center',
-            gap: '0.5rem',
-          }}
-        >
-          <FileText size={16} />
-          {isDe ? '✉️ Korrespondenz' : '✉️ Correspondence'}
-          {corrOpenBadge > 0 && (
-            <span style={{ background: '#dc2626', color: '#ffffff', padding: '0.08rem 0.45rem', borderRadius: '9999px', fontSize: '0.72rem', fontWeight: 800 }}>
-              {corrOpenBadge}
-            </span>
-          )}
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setActiveTab('BOOKKEEPING')}
-          style={{
-            background: activeTab === 'BOOKKEEPING' ? '#b45309' : '#fffbeb',
-            color: activeTab === 'BOOKKEEPING' ? '#ffffff' : '#b45309',
-            border: '1px solid #fde68a',
-            padding: '0.625rem 1.25rem',
-            borderRadius: '0.5rem',
-            fontWeight: 700,
-            fontSize: '0.875rem',
-            cursor: 'pointer',
-            display: 'flex',
-            alignItems: 'center',
-            gap: '0.5rem',
-          }}
-        >
-          <span>📒 {isDe ? 'Buchhaltung' : 'Bookkeeping'}</span>
-          {fibuOpenBadge > 0 && (
-            <span style={{ background: '#dc2626', color: '#ffffff', padding: '0.08rem 0.45rem', borderRadius: '9999px', fontSize: '0.72rem', fontWeight: 800 }}>
-              {fibuOpenBadge}
-            </span>
-          )}
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setActiveTab('PAYROLL')}
-          style={{
-            background: activeTab === 'PAYROLL' ? '#7c3aed' : '#f5f3ff',
-            color: activeTab === 'PAYROLL' ? '#ffffff' : '#6d28d9',
-            border: '1px solid #ddd6fe',
-            padding: '0.625rem 1.25rem',
-            borderRadius: '0.5rem',
-            fontWeight: 700,
-            fontSize: '0.875rem',
-            cursor: 'pointer',
-            display: 'flex',
-            alignItems: 'center',
-            gap: '0.5rem',
-          }}
-        >
-          <span>👥 {isDe ? 'Lohn' : 'Payroll'}</span>
-          {payrollOpenBadge > 0 && (
-            <span style={{ background: '#dc2626', color: '#ffffff', padding: '0.08rem 0.45rem', borderRadius: '9999px', fontSize: '0.72rem', fontWeight: 800 }}>
-              {payrollOpenBadge}
-            </span>
-          )}
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setActiveTab('AUDIT')}
-          style={{
-            background: activeTab === 'AUDIT' ? '#2563eb' : '#eff6ff',
-            color: activeTab === 'AUDIT' ? '#ffffff' : '#1d4ed8',
-            border: 'none',
-            padding: '0.625rem 1.25rem',
-            borderRadius: '0.5rem',
-            fontWeight: 700,
-            fontSize: '0.875rem',
-            cursor: 'pointer',
-            display: 'flex',
-            alignItems: 'center',
-            gap: '0.5rem',
-          }}
-        >
-          <FileText size={16} />
-          {isDe ? 'DSGVO Audit-Logs' : 'Compliance Audit Logs'}
-        </button>
-      </div>
 
       {/* TAB: CLIENT OVERVIEW (Mandantenübersicht + Single Client Page) */}
       {activeTab === 'CLIENT_OVERVIEW' && (
