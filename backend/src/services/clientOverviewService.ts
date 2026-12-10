@@ -1050,7 +1050,7 @@ export const clientOverviewService = {
       ctx.adminId || 'user_admin_1',
       ctx.ip || '127.0.0.1',
       clientNo,
-      { createDriveFolder: true }
+      { createDriveFolder: true, createdVia: 'NEW_CLIENT' }
     );
     const clientId = user.id;
     let folderPath = '';

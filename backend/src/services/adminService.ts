@@ -16,6 +16,8 @@ export interface UserRecord {
   first_login_done?: boolean;
   privacy_accepted_at?: string;
   created_at: string;
+  /** 'NEW_CLIENT' = created via "+ New client" (shown in the client list, not in User Management) */
+  created_via?: string | null;
 }
 
 export interface AuditRecord {
@@ -99,6 +101,7 @@ export const adminService = {
           END;
         END $$;
         ALTER TABLE users ALTER COLUMN drive_folder SET DEFAULT FALSE;
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS created_via VARCHAR(20);
 
         CREATE TABLE IF NOT EXISTS audit_logs (
           id VARCHAR(64) PRIMARY KEY,
@@ -324,7 +327,7 @@ export const adminService = {
       await Promise.race([this.initTables(), new Promise((r) => setTimeout(r, 2000))]);
       const res: any = await Promise.race([
         pool.query(
-          'SELECT id, email, name, role, client_number, is_active, first_login_done, privacy_accepted_at, created_at FROM users ORDER BY created_at DESC'
+          'SELECT id, email, name, role, client_number, is_active, first_login_done, privacy_accepted_at, created_at, created_via FROM users ORDER BY created_at DESC'
         ),
         new Promise((_, reject) => setTimeout(() => reject(new Error('DB timeout')), 2500)),
       ]);
@@ -409,7 +412,7 @@ export const adminService = {
     adminId = 'user_admin_1',
     ip = '127.0.0.1',
     clientNumber?: string,
-    options: { createDriveFolder?: boolean } = {}
+    options: { createDriveFolder?: boolean; createdVia?: string } = {}
   ): Promise<UserRecord> {
     await this.initTables();
     if (!plainPass || !plainPass.trim()) {
@@ -422,10 +425,10 @@ export const adminService = {
     // Google Drive folder only when explicitly requested ("+ New client"), never from User Management.
     const withDrive = normalizedRole === 'CLIENT' && options.createDriveFolder === true;
     const res = await pool.query(
-      `INSERT INTO users (id, email, password_hash, role, name, client_number, is_active, drive_folder)
-       VALUES ($1, $2, $3, $4, $5, $6, TRUE, $7)
+      `INSERT INTO users (id, email, password_hash, role, name, client_number, is_active, drive_folder, created_via)
+       VALUES ($1, $2, $3, $4, $5, $6, TRUE, $7, $8)
        RETURNING id, email, name, role, client_number, is_active, created_at`,
-      [userId, email.trim().toLowerCase(), passHash, role, name.trim(), clientNum, withDrive]
+      [userId, email.trim().toLowerCase(), passHash, role, name.trim(), clientNum, withDrive, options.createdVia || null]
     );
 
     // Record audit log

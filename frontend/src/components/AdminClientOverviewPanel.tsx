@@ -212,6 +212,28 @@ export const AdminClientOverviewPanel: React.FC<{
   const [newZipCity, setNewZipCity] = useState('');
   const [newTaxOffice, setNewTaxOffice] = useState('');
   const [newTeam, setNewTeam] = useState('M. Niazi');
+  // Team dropdown: staff/admin users from User Management
+  const [teamUsers, setTeamUsers] = useState<{ id: string; name: string; role: string }[]>([]);
+  useEffect(() => {
+    if (!newModalOpen) return;
+    (async () => {
+      try {
+        const res = await fetch(`${API_BASE}/admin/users`, {
+          headers: token ? { Authorization: `Bearer ${token}` } : {},
+        });
+        if (!res.ok) return;
+        const list = await res.json();
+        const team = (Array.isArray(list) ? list : [])
+          .filter((u: any) => u && u.role !== 'CLIENT' && u.is_active !== false && String(u.name || '').trim())
+          .map((u: any) => ({ id: String(u.id), name: String(u.name).trim(), role: String(u.role) }));
+        setTeamUsers(team);
+        if (team.length > 0 && !team.some((t) => t.name === newTeam)) setNewTeam(team[0].name);
+      } catch {
+        /* keep the current list */
+      }
+    })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [newModalOpen]);
   const [newEmail, setNewEmail] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [showNewPassword, setShowNewPassword] = useState(false);
@@ -2090,9 +2112,15 @@ export const AdminClientOverviewPanel: React.FC<{
                 onChange={(e) => setNewTeam(e.target.value)}
                 style={{ padding: '0.5rem 0.7rem', borderRadius: 8, border: '1px solid #cbd5e1', fontSize: '0.84rem' }}
               >
-                <option value="M. Niazi">Team: M. Niazi</option>
-                <option value="Mustafa">Team: Mustafa</option>
-                <option value="Team Dubai">Team: Team Dubai</option>
+                {teamUsers.length > 0 ? (
+                  teamUsers.map((t) => (
+                    <option key={t.id} value={t.name}>
+                      Team: {t.name} ({t.role === 'ADMIN' ? 'Admin' : 'Staff'})
+                    </option>
+                  ))
+                ) : (
+                  <option value={newTeam}>Team: {newTeam}</option>
+                )}
               </select>
             </div>
 

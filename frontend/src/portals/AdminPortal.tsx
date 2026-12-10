@@ -51,6 +51,8 @@ interface UserItem {
   client_number?: string;
   is_active: boolean;
   created_at: string;
+  /** 'NEW_CLIENT' = created via "+ New client": belongs to the client list, not User Management */
+  created_via?: string | null;
 }
 
 interface ClientDocItem {
@@ -129,6 +131,8 @@ export const AdminPortal: React.FC<{
   };
 
   const [users, setUsers] = useState<UserItem[]>([]);
+  // User Management shows only accounts created here (clients from "+ New client" live in the client list).
+  const managedUsers = users.filter((u) => u.created_via !== 'NEW_CLIENT');
   const [allDocuments, setAllDocuments] = useState<ClientDocItem[]>([]);
   const [logs, setLogs] = useState<AuditItem[]>([]);
   const [assignments, setAssignments] = useState<StaffAssignment[]>([]);
@@ -477,6 +481,35 @@ export const AdminPortal: React.FC<{
       }
     } catch (err) {
       console.error('Toggle status error:', err);
+    }
+  };
+
+  // Delete a user account (login) after confirmation
+  const handleDeleteUser = async (userItem: UserItem) => {
+    if (currentAdmin && userItem.id === currentAdmin.id) {
+      error(isDe ? 'Sie können Ihr eigenes Konto nicht löschen.' : 'You cannot delete your own account.');
+      return;
+    }
+    const ok = window.confirm(
+      isDe
+        ? `Benutzer "${userItem.name}" (${userItem.email}) wirklich löschen? Der Login wird entfernt und kann nicht wiederhergestellt werden.`
+        : `Do you want to delete the user "${userItem.name}" (${userItem.email})? The login is removed and cannot be restored.`
+    );
+    if (!ok) return;
+    try {
+      const res = await fetch(`${API_BASE}/admin/users/${userItem.id}`, {
+        method: 'DELETE',
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        error(data.error || (isDe ? 'Löschen fehlgeschlagen.' : 'Delete failed.'));
+        return;
+      }
+      success(isDe ? `${userItem.name} wurde gelöscht.` : `${userItem.name} was deleted.`);
+      await fetchData();
+    } catch (err: any) {
+      error(err?.message || (isDe ? 'Löschen fehlgeschlagen.' : 'Delete failed.'));
     }
   };
 
@@ -1595,7 +1628,7 @@ export const AdminPortal: React.FC<{
                 </tr>
               </thead>
               <tbody>
-                {users.map((u) => {
+                {managedUsers.map((u) => {
                   const clientDocs = getClientDocs(u);
                   const docCount = clientDocs.length;
                   const resolvedNum = getClientNumber(u);
@@ -1724,6 +1757,26 @@ export const AdminPortal: React.FC<{
                           >
                             {u.is_active ? (isDe ? 'Deaktivieren' : 'Deactivate') : (isDe ? 'Aktivieren' : 'Activate')}
                           </button>
+
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleDeleteUser(u);
+                            }}
+                            style={{
+                              background: '#fef2f2',
+                              border: '1px solid #fecaca',
+                              padding: '0.35rem 0.6rem',
+                              borderRadius: '0.375rem',
+                              fontSize: '0.75rem',
+                              cursor: 'pointer',
+                              color: '#b91c1c',
+                              fontWeight: 700,
+                            }}
+                          >
+                            {isDe ? 'Löschen' : 'Delete'}
+                          </button>
                         </div>
                       </td>
                     </tr>
@@ -1735,7 +1788,7 @@ export const AdminPortal: React.FC<{
 
           {/* Mobile & Tablet Native Card List for Users / Employees */}
           <div className="fintax-mobile-cards" style={{ display: 'none', flexDirection: 'column', gap: '0.75rem' }}>
-            {users.map((u) => {
+            {managedUsers.map((u) => {
               const clientDocs = getClientDocs(u);
               const docCount = clientDocs.length;
               const resolvedNum = getClientNumber(u);
@@ -1889,6 +1942,25 @@ export const AdminPortal: React.FC<{
                       }}
                     >
                       {u.is_active ? (isDe ? 'Deaktivieren' : 'Deactivate') : (isDe ? 'Aktivieren' : 'Activate')}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleDeleteUser(u);
+                      }}
+                      style={{
+                        background: '#fef2f2',
+                        border: '1px solid #fecaca',
+                        padding: '8px 10px',
+                        borderRadius: '8px',
+                        fontSize: '0.78rem',
+                        cursor: 'pointer',
+                        color: '#b91c1c',
+                        fontWeight: 700,
+                      }}
+                    >
+                      {isDe ? 'Löschen' : 'Delete'}
                     </button>
                   </div>
                 </div>
