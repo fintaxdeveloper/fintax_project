@@ -2338,6 +2338,31 @@ app.put('/api/master-data/draft', handleSaveMasterDataDraft);
 app.post('/api/master-data/draft', handleSaveMasterDataDraft);
 
 // POST /api/master-data/submit - Validate all required items & submit master data to FinTax
+// POST /api/master-data/query-answer – client answers FinTax's question about the company details (text + optional "file")
+app.post('/api/master-data/query-answer', upload.single('file'), async (req: AuthenticatedRequest, res) => {
+  try {
+    const requestedClientId = String(req.body?.client_id || '').trim();
+    const clientId = resolveMasterDataClientId(req, requestedClientId);
+    if (!clientId || (requestedClientId && !canAccessClient(req, requestedClientId))) {
+      if (req.file?.path) { try { fs.unlinkSync(req.file.path); } catch {} }
+      return res.status(403).json({ success: false, error: 'Access denied.' });
+    }
+    const result = await companyMasterDataService.answerQuery(clientId, {
+      text: String(req.body?.answer || ''),
+      filename: req.file?.originalname || null,
+      filePath: req.file?.path || null,
+    });
+    if (!result.ok) {
+      if (req.file?.path) { try { fs.unlinkSync(req.file.path); } catch {} }
+      return res.status(400).json({ success: false, error: result.error });
+    }
+    return res.json({ success: true });
+  } catch (err: any) {
+    console.error('[POST /api/master-data/query-answer] Error:', err);
+    return res.status(500).json({ success: false, error: err.message });
+  }
+});
+
 app.post('/api/master-data/submit', async (req: AuthenticatedRequest, res) => {
   try {
     const body = req.body || {};
@@ -7025,6 +7050,23 @@ app.get('/api/admin/clients/:clientId/file', (req: AuthenticatedRequest, res) =>
   } catch (err: any) {
     console.error('[GET /api/admin/clients/:clientId/file] Error:', err);
     return res.status(500).json({ error: err?.message || 'Failed to open document' });
+  }
+});
+
+// GET /api/admin/company-details/:clientId/reply-file?idx=<n> – file the client attached to an answer
+app.get('/api/admin/company-details/:clientId/reply-file', async (req, res) => {
+  try {
+    const found = await companyMasterDataService.getReplyFile(String(req.params.clientId || ''), Number(req.query.idx));
+    if (!found) return res.status(404).json({ error: 'File not found.' });
+    const resolved = path.resolve(found.path);
+    if (!resolved.startsWith(path.resolve(vaultDir) + path.sep) || !fs.existsSync(resolved)) {
+      return res.status(404).json({ error: 'File not found.' });
+    }
+    res.setHeader('Content-Disposition', `inline; filename="${encodeURIComponent(found.filename)}"`);
+    return res.sendFile(resolved);
+  } catch (err: any) {
+    console.error('[GET /api/admin/company-details/:clientId/reply-file] Error:', err);
+    return res.status(500).json({ error: err?.message || 'Failed to open file' });
   }
 });
 

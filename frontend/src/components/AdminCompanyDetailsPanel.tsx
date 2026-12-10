@@ -28,6 +28,7 @@ export interface AdminCompanyDetailItem {
   query_message: string;
   client_app_status_text: string;
   app_status?: 'DRAFT' | 'SUBMITTED' | 'VERIFIED';
+  client_replies?: Array<{ at: string; text: string; filename?: string | null }>;
   progress_done?: number;
   progress_total?: number;
   documents_count?: number;
@@ -677,6 +678,43 @@ export const AdminCompanyDetailsPanel: React.FC<{ lang: Language; clientId?: str
                         </button>
                       );
                     })}
+                  </div>
+                </div>
+              )}
+
+              {/* Answers from the client app */}
+              {(selectedItem.client_replies || []).length > 0 && (
+                <div>
+                  <div style={{ fontSize: '0.82rem', fontWeight: 800, color: '#0f172a', marginBottom: '0.5rem' }}>
+                    {isDe ? 'Antworten des Mandanten (App)' : 'Answers from the client (app)'}
+                  </div>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
+                    {(selectedItem.client_replies || []).map((r, idx) => (
+                      <div key={idx} style={{ padding: '0.65rem 0.9rem', borderRadius: 10, background: '#ecfdf5', border: '1px solid #a7f3d0', fontSize: '0.82rem', color: '#064e3b' }}>
+                        <div style={{ fontSize: '0.72rem', fontWeight: 700, color: '#047857', marginBottom: 4 }}>
+                          {r.at ? new Date(r.at).toLocaleString(isDe ? 'de-DE' : 'en-GB') : ''}
+                        </div>
+                        {r.text && <div style={{ fontWeight: 700, whiteSpace: 'pre-wrap' }}>{r.text}</div>}
+                        {r.filename && (
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              try {
+                                await openAuthenticatedFileInNewTab(
+                                  `${API_BASE}/admin/company-details/${encodeURIComponent(selectedItem.client_id)}/reply-file?idx=${idx}`
+                                );
+                              } catch (e: any) {
+                                error(e?.message || (isDe ? 'Datei konnte nicht geöffnet werden' : 'Could not open file'));
+                              }
+                            }}
+                            style={{ marginTop: 6, display: 'inline-flex', alignItems: 'center', gap: 6, padding: '0.3rem 0.7rem', borderRadius: 7, border: '1px solid #6ee7b7', background: '#ffffff', color: '#047857', fontSize: '0.76rem', fontWeight: 800, cursor: 'pointer' }}
+                          >
+                            <FileText size={13} />
+                            {r.filename}
+                          </button>
+                        )}
+                      </div>
+                    ))}
                   </div>
                 </div>
               )}

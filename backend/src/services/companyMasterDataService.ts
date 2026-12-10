@@ -281,7 +281,8 @@ export const companyMasterDataService = {
           ADD COLUMN IF NOT EXISTS deadline_at TIMESTAMP WITH TIME ZONE,
           ADD COLUMN IF NOT EXISTS agenda_checked BOOLEAN NOT NULL DEFAULT FALSE,
           ADD COLUMN IF NOT EXISTS query_message TEXT,
-          ADD COLUMN IF NOT EXISTS admin_history JSONB NOT NULL DEFAULT '[]'::jsonb;
+          ADD COLUMN IF NOT EXISTS admin_history JSONB NOT NULL DEFAULT '[]'::jsonb,
+          ADD COLUMN IF NOT EXISTS client_replies JSONB NOT NULL DEFAULT '[]'::jsonb;
       `);
       // Demo submissions are no longer seeded (real data only).
       masterDataTableInitialized = true;
@@ -976,6 +977,12 @@ export const companyMasterDataService = {
         documents,
         checklist,
         history,
+        // Answers from the app (text and optional file; no server paths)
+        client_replies: (Array.isArray(row.client_replies) ? row.client_replies : []).map((r: any) => ({
+          at: String(r?.at || ''),
+          text: String(r?.text || ''),
+          filename: r?.filename ? String(r.filename) : null,
+        })),
       };
     });
 
@@ -990,6 +997,48 @@ export const companyMasterDataService = {
       }
       return true;
     });
+  },
+
+  /** Client answers the open FinTax question (text and/or file). Back to FinTax as "in progress". */
+  async answerQuery(
+    clientId: string,
+    answer: { text: string; filename?: string | null; filePath?: string | null }
+  ): Promise<{ ok: boolean; error?: string }> {
+    await this.initTables();
+    const res = await pool.query(`SELECT * FROM company_master_data WHERE client_id = $1`, [clientId]);
+    const row = res.rows[0];
+    if (!row) return { ok: false, error: 'No company details found.' };
+    if (String(row.admin_status || '').toLowerCase() !== 'query') {
+      return { ok: false, error: 'There is no open question from FinTax.' };
+    }
+    const text = String(answer.text || '').trim();
+    if (!text && !answer.filePath) return { ok: false, error: 'Please write an answer or attach a file.' };
+    const now = new Date().toISOString();
+    const replies: any[] = Array.isArray(row.client_replies) ? [...row.client_replies] : [];
+    replies.push({ at: now, text, filename: answer.filename || null, file_path: answer.filePath || null, question: row.query_message || '' });
+    const history: any[] = Array.isArray(row.admin_history) ? [...row.admin_history] : [];
+    history.unshift({
+      timestamp: now,
+      action: `Client answered${text ? `: "${text}"` : ''}${answer.filename ? ` (file: ${answer.filename})` : ''}`,
+      actor: 'Client App',
+    });
+    await pool.query(
+      `UPDATE company_master_data
+         SET client_replies = $2::jsonb, admin_history = $3::jsonb, admin_status = 'in_progress', updated_at = CURRENT_TIMESTAMP
+       WHERE client_id = $1`,
+      [clientId, JSON.stringify(replies), JSON.stringify(history)]
+    );
+    return { ok: true };
+  },
+
+  /** Stored file of an answer (admin view). */
+  async getReplyFile(clientId: string, idx: number): Promise<{ path: string; filename: string } | null> {
+    await this.initTables();
+    const res = await pool.query(`SELECT client_replies FROM company_master_data WHERE client_id = $1`, [clientId]);
+    const replies: any[] = Array.isArray(res.rows[0]?.client_replies) ? res.rows[0].client_replies : [];
+    const r = replies[idx];
+    if (!r?.file_path) return null;
+    return { path: String(r.file_path), filename: String(r.filename || 'answer') };
   },
 
   async updateAdminSubmission(
