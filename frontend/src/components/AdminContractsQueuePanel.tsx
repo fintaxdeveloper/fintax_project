@@ -80,6 +80,27 @@ export const AdminContractsQueuePanel: React.FC<{
   const [recurringDraft, setRecurringDraft] = useState('');
   const [askModalOpen, setAskModalOpen] = useState(false);
   const [queryText, setQueryText] = useState('');
+  const [rereading, setRereading] = useState(false);
+
+  /** Read the uploaded contract again with OCR + AI (Qwen) and refresh all fields. */
+  const rereadDocument = async () => {
+    if (!selected) return;
+    setRereading(true);
+    try {
+      const res = await fetch(`${API_BASE}/admin/contracts-queue/${encodeURIComponent(selected.id)}/reread`, {
+        method: 'POST',
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.ok) throw new Error(data.error || 'Reading failed');
+      success(isDe ? 'Dokument neu gelesen' : 'Document read again');
+      await loadQueue();
+    } catch (e: any) {
+      error(e?.message || 'Reading failed');
+    } finally {
+      setRereading(false);
+    }
+  };
 
   const loadQueue = async (selectClientFilter?: string | null) => {
     setLoading(true);
@@ -396,8 +417,24 @@ export const AdminContractsQueuePanel: React.FC<{
             {/* Documents */}
             {selected.documents.length > 0 && (
               <div>
-                <div style={{ fontSize: '0.76rem', fontWeight: 800, color: '#64748b', marginBottom: 6 }}>
-                  {isDe ? 'Dokumente' : 'Documents'}
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginBottom: 6 }}>
+                  <div style={{ fontSize: '0.76rem', fontWeight: 800, color: '#64748b' }}>
+                    {isDe ? 'Dokumente' : 'Documents'}
+                  </div>
+                  {selected.documents.some((d) => String(d.document_id || '').startsWith('contract:')) && (
+                    <button
+                      type="button"
+                      disabled={rereading}
+                      onClick={rereadDocument}
+                      title={isDe ? 'Vertrag erneut mit OCR + KI lesen' : 'Read the contract again with OCR + AI'}
+                      style={{ display: 'inline-flex', alignItems: 'center', gap: 5, padding: '0.3rem 0.7rem', borderRadius: 7, border: '1px solid #cbd5e1', background: '#ffffff', color: '#0f172a', fontSize: '0.74rem', fontWeight: 800, cursor: rereading ? 'wait' : 'pointer' }}
+                    >
+                      <RefreshCw size={12} />
+                      {rereading
+                        ? (isDe ? 'Wird gelesen…' : 'Reading…')
+                        : (isDe ? 'Neu lesen (OCR + KI)' : 'Read again (OCR + AI)')}
+                    </button>
+                  )}
                 </div>
                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
                   {selected.documents.map((doc, idx) => (

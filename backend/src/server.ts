@@ -6359,6 +6359,18 @@ app.get('/api/admin/contracts-queue/:id/document', async (req, res) => {
   }
 });
 
+// POST /api/admin/contracts-queue/:id/reread – read the uploaded contract again (OCR + AI)
+app.post('/api/admin/contracts-queue/:id/reread', async (req: AuthenticatedRequest, res) => {
+  try {
+    const result = await adminContractsQueueService.rereadDocument(String(req.params.id || ''), req.user?.name || 'Admin');
+    if (!result.ok) return res.status(400).json(result);
+    return res.json(result);
+  } catch (err: any) {
+    console.error('[POST /api/admin/contracts-queue/:id/reread] Error:', err);
+    return res.status(500).json({ ok: false, error: err?.message || 'Failed to read document' });
+  }
+});
+
 app.patch('/api/admin/contracts-queue/:id', async (req, res) => {
   try {
     const result = await adminContractsQueueService.updateItem(String(req.params.id || ''), req.body || {});

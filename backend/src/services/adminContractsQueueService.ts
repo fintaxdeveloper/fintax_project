@@ -2,6 +2,7 @@ import fs from 'fs';
 import path from 'path';
 import { pool } from './pgClient.js';
 import { getVaultDir } from './envConfig.js';
+import { contractService } from './contractService.js';
 
 export type ContractQueueStatus = 'new' | 'in_progress' | 'query' | 'done';
 
@@ -54,15 +55,35 @@ function buildSubmittedData(row: any): Array<{ label: string; value: string }> {
     const v = String(value ?? '').trim();
     if (v) out.push({ label, value: v });
   };
-  add('Contract partner', row.title);
+  let x: Record<string, any> = {};
+  try {
+    x = typeof row.extracted_data === 'string' ? JSON.parse(row.extracted_data) : row.extracted_data || {};
+  } catch {
+    x = {};
+  }
+  const amount = Number(row.amount || 0);
+  const amountText =
+    amount > 0
+      ? `${fmtMoney(amount)} ${row.rhythm || 'monthly'}${x.amount_is_net ? ` (${x.amount_is_net}${x.vat_rate ? `, VAT ${x.vat_rate}%` : ''})` : ''}`
+      : 'not found in document';
+  add('Contract partner', x.contract_partner || row.title);
+  add('Customer', x.customer);
+  add('Contract number', x.contract_number);
+  add('Subject', x.subject);
   add('Type', row.category || 'Other');
-  out.push({ label: 'Amount', value: `${fmtMoney(row.amount)} ${row.rhythm || 'monthly'}` });
+  out.push({ label: 'Amount', value: amountText });
+  add('One-time fees', x.one_time_fees);
+  add('Payment method', x.payment_method);
+  add('IBAN', x.iban);
+  add('Signed on', x.signing_date);
   add('Start', row.start_date);
   add('Runs until', row.runs_until);
+  add('Minimum term', x.minimum_term);
   add('Notice period', row.notice_period);
   add('Cancel by', row.cancel_by_date);
+  add('Auto renewal', x.auto_renewal);
   add('Notes', row.notes);
-  if (row.document_filename) add('Read from', `${row.document_filename} (OCR + AI)`);
+  if (row.document_filename) add('Read from', `${row.document_filename} (${x.read_by || 'OCR + AI'})`);
   return out;
 }
 
@@ -218,13 +239,17 @@ export const adminContractsQueueService = {
           if (existing) {
             // keep the admin view in sync with what the app / OCR stored
             const freshData = buildSubmittedData(row);
-            const freshDocs = buildDocuments(row);
+            const freshDocs = [
+              ...buildDocuments(row),
+              ...(existing.documents || []).filter((d) => String(d.document_id || '').startsWith('reply:')),
+            ];
             if (
               JSON.stringify(freshData) !== JSON.stringify(existing.submitted_data) ||
               JSON.stringify(freshDocs) !== JSON.stringify(existing.documents)
             ) {
               existing.submitted_data = freshData;
               existing.documents = freshDocs;
+              existing.title = `${row.title} – €${Number(row.amount || 0).toFixed(2)} ${row.rhythm || 'monthly'}`;
               await this.persistItem(existing);
               changed = true;
             }
@@ -376,6 +401,49 @@ export const adminContractsQueueService = {
       actor: 'Client App',
     });
     await this.persistItem(existing);
+    return { ok: true };
+  },
+
+  /** Admin: read the uploaded contract again with OCR + AI and update all fields. */
+  async rereadDocument(id: string, actor = 'Admin'): Promise<{ ok: boolean; error?: string }> {
+    const all = await this.loadAllItems();
+    const item = all.find((x) => x.id === id);
+    if (!item?.linked_contract_id) return { ok: false, error: 'This item has no uploaded contract.' };
+    const res: any = await pool.query(`SELECT * FROM client_contracts WHERE id = $1`, [item.linked_contract_id]);
+    const row = res?.rows?.[0];
+    const docPath = row?.document_path ? String(row.document_path) : '';
+    const vault = path.resolve(getVaultDir()) + path.sep;
+    if (!docPath || !path.resolve(docPath).startsWith(vault) || !fs.existsSync(docPath)) {
+      return { ok: false, error: 'Document file not found.' };
+    }
+    const ext = await contractService.extractContractInfoFromDocument(docPath, String(row.document_filename || 'contract'));
+    if (!ext?.scan_ok) return { ok: false, error: 'The document could not be read (no text found).' };
+    const keep = (v: any, old: any) => (String(v ?? '').trim() ? v : old);
+    await pool.query(
+      `UPDATE client_contracts
+          SET title = $2, category = $3, amount = $4, rhythm = $5, start_date = $6, runs_until = $7,
+              notice_period = $8, cancel_by_date = $9, extracted_data = $10::jsonb, updated_at = NOW()
+        WHERE id = $1`,
+      [
+        row.id,
+        keep(ext.title, row.title),
+        keep(ext.category, row.category),
+        Number(ext.amount) > 0 ? Number(ext.amount) : Number(row.amount || 0),
+        keep(ext.rhythm, row.rhythm),
+        keep(ext.start_date, row.start_date),
+        keep(ext.runs_until, row.runs_until),
+        keep(ext.notice_period, row.notice_period),
+        keep(ext.cancel_by_date, row.cancel_by_date),
+        JSON.stringify(ext.details || null),
+      ]
+    );
+    const fresh: any = await pool.query(`SELECT * FROM client_contracts WHERE id = $1`, [row.id]);
+    const r2 = fresh?.rows?.[0] || row;
+    item.submitted_data = buildSubmittedData(r2);
+    item.documents = [...buildDocuments(r2), ...(item.documents || []).filter((d) => String(d.document_id || '').startsWith('reply:'))];
+    item.title = `${r2.title} – €${Number(r2.amount || 0).toFixed(2)} ${r2.rhythm || 'monthly'}`;
+    item.history.unshift({ timestamp: new Date().toISOString(), action: `Document read again (${ext.details?.read_by || 'OCR'})`, actor });
+    await this.persistItem(item);
     return { ok: true };
   },
 

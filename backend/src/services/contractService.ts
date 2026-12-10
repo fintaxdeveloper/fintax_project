@@ -6,6 +6,7 @@ import { ocrService } from './ocrService.js';
 import { ollamaClient } from './ollamaClient.js';
 import { getStorageDir } from './envConfig.js';
 import { readContractExpiry, daysUntil, parseDateToken, formatDmy } from './contractExpiry.js';
+import { readContractFields, amountAppearsInText, parseMoney, detectCategory } from './contractFields.js';
 
 export interface ClientContractRecord {
   id: string;
@@ -25,6 +26,8 @@ export interface ClientContractRecord {
   document_filename?: string | null;
   document_path?: string | null;
   notes?: string | null;
+  /** Everything OCR + AI read from the uploaded document (partner, number, IBAN, …). */
+  extracted_data?: Record<string, any> | null;
   created_at: string;
   updated_at: string;
 }
@@ -90,6 +93,7 @@ class ContractService {
         );
         CREATE INDEX IF NOT EXISTS idx_client_contracts_cid ON client_contracts(client_id);
         CREATE INDEX IF NOT EXISTS idx_client_contracts_status ON client_contracts(status);
+        ALTER TABLE client_contracts ADD COLUMN IF NOT EXISTS extracted_data JSONB;
       `);
       console.log(' client_contracts table ready in PostgreSQL');
     } catch (err: any) {
@@ -385,8 +389,8 @@ class ContractService {
       `INSERT INTO client_contracts (
         id, client_id, title, category, amount, currency, rhythm,
         start_date, runs_until, notice_period, cancel_by_date,
-        status, bookkeeping_status, document_filename, document_path, notes
-      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)`,
+        status, bookkeeping_status, document_filename, document_path, notes, extracted_data
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17::jsonb)`,
       [
         id,
         clientId,
@@ -404,6 +408,7 @@ class ContractService {
         data.document_filename || null,
         data.document_path || null,
         data.notes || null,
+        JSON.stringify(this.readExtractionSidecar(data.document_path) || null),
       ]
     );
     return this.getContractById(id);
@@ -438,6 +443,31 @@ class ContractService {
     return this.getContractById(id);
   }
 
+  private sidecarPath(filePath: string): string {
+    return `${filePath}.extract.json`;
+  }
+
+  private writeExtractionSidecar(filePath: string, details: Record<string, any>): void {
+    try {
+      fs.writeFileSync(this.sidecarPath(filePath), JSON.stringify(details, null, 2), 'utf-8');
+    } catch (e: any) {
+      console.warn('[Contract Read] could not store reading:', e?.message || e);
+    }
+  }
+
+  /** Reading stored by the upload step (only for files that exist). */
+  public readExtractionSidecar(filePath?: string | null): Record<string, any> | null {
+    if (!filePath) return null;
+    try {
+      const p = this.sidecarPath(String(filePath));
+      if (!fs.existsSync(p)) return null;
+      const parsed = JSON.parse(fs.readFileSync(p, 'utf-8'));
+      return parsed && typeof parsed === 'object' ? parsed : null;
+    } catch {
+      return null;
+    }
+  }
+
   /**
    * Scans an uploaded contract and reads its data. The expiry (runs_until) is read rule-based from the
    * document text (explicit end date, or start + term); the AI only fills fields the rules did not find, and an
@@ -468,35 +498,62 @@ class ContractService {
       // 2. Rule-based expiry (source of truth for dates)
       const rules = readContractExpiry(text);
 
-      // 3. AI for the other fields (vendor, category, amount, rhythm); dates only if verifiable in the text
+      // 3. Rule-based fields (amount, rhythm, parties, contract no., IBAN, …) – work without AI
+      const fields = readContractFields(text);
+
+      // 4. AI (Qwen) reads ALL fields; values are only accepted if they can be found in the document
       let ai: any = null;
+      let aiUsed = false;
       try {
-        const prompt = `Du bist ein Dokumenten-Prüfer für deutsche Verträge (Miete, Leasing, Versicherung, Telekommunikation).
-Extrahiere folgende Daten als reines JSON ohne Erklärungen. Unbekannte Werte leer lassen, nichts erfinden:
+        const prompt = `Du bist ein Dokumenten-Prüfer für Verträge (Miete, Leasing, Versicherung, Telekommunikation, Software, Dienstleistung).
+Lies den GESAMTEN Vertrag und extrahiere ALLE folgenden Daten als reines JSON ohne Erklärungen.
+Unbekannte Werte leer lassen ("" bzw. 0), nichts erfinden. Beträge als Zahl (z.B. 429.00).
 {
-  "title": "Name des Vertragspartners / Anbieters",
+  "contract_partner": "Firma / Anbieter / Vermieter / Leasinggeber (Vertragspartner des Kunden)",
+  "customer": "Kunde / Mieter / Leasingnehmer / Auftraggeber (Firmenname)",
+  "contract_number": "Vertragsnummer / Kundennummer / Policennummer",
+  "subject": "Gegenstand des Vertrags in wenigen Worten (z.B. Büromiete Musterstr. 1, VW Golf Leasing, Betriebshaftpflicht)",
   "category": "Rent | Leasing | Insurance | Phone / internet | Software / subscription | Other",
   "amount": 0.0,
+  "amount_is_net": "net | gross | ''",
+  "vat_rate": "z.B. 19 oder ''",
   "currency": "EUR",
   "rhythm": "monthly | quarterly | yearly",
+  "one_time_fees": "einmalige Kosten / Kaution mit Betrag, sonst ''",
+  "payment_method": "SEPA direct debit | Bank transfer | Standing order | Credit card | ''",
+  "iban": "IBAN für Zahlungen, sonst ''",
+  "signing_date": "DD/MM/YYYY (Datum der Unterschrift / des Vertragsschlusses)",
   "start_date": "DD/MM/YYYY",
   "runs_until": "DD/MM/YYYY (Vertragsende / Ablaufdatum)",
-  "notice_period": "z.B. 3 months before expiry",
+  "minimum_term": "Mindestlaufzeit, z.B. 24 months",
+  "notice_period": "Kündigungsfrist, z.B. 3 months before expiry",
   "cancel_by_date": "DD/MM/YYYY"
 }
 
 Hier ist der Text des Vertrags:
-${text.substring(0, 4000)}`;
+${text.substring(0, 8000)}`;
         const parsed = await ollamaClient.generateJson<any>({ prompt, temperature: 0.1 });
-        if (parsed && typeof parsed === 'object') ai = parsed;
+        if (parsed && typeof parsed === 'object') {
+          ai = parsed;
+          aiUsed = true;
+        }
       } catch (aiErr: any) {
-        console.warn('[Contract Expiry] AI not available, rules only:', aiErr?.message || aiErr);
+        console.warn('[Contract Read] AI (Qwen) not available, rules only:', aiErr?.message || aiErr);
       }
 
       const aiDate = (v: any): string => {
         const d = v ? parseDateToken(String(v)) : null;
         return d && this.dateAppearsInText(d, text) ? formatDmy(d) : '';
       };
+      const flatLower = text.replace(/\s+/g, ' ').toLowerCase();
+      // AI text is accepted only if (a good part of) it appears in the document
+      const aiText = (v: any): string => {
+        const t = String(v ?? '').replace(/\s+/g, ' ').trim();
+        if (!t) return '';
+        const probe = t.toLowerCase().slice(0, 25);
+        return flatLower.includes(probe) ? t.slice(0, 160) : '';
+      };
+      const aiFree = (v: any): string => String(v ?? '').replace(/\s+/g, ' ').trim().slice(0, 200);
 
       let runsUntil = rules.runs_until;
       let source: string = rules.expiry_source;
@@ -513,26 +570,79 @@ ${text.substring(0, 4000)}`;
       let cancelBy = rules.cancel_by_date;
       if (!cancelBy && runsUntil) cancelBy = aiDate(ai?.cancel_by_date);
 
-      const amountNum = Number(String(ai?.amount ?? '').replace(',', '.'));
-      const rhythm = ['monthly', 'quarterly', 'yearly'].includes(String(ai?.rhythm || '').toLowerCase())
-        ? String(ai.rhythm).toLowerCase()
-        : 'monthly';
+      // Amount: AI value if it is in the document, otherwise the rule-based value
+      const aiAmount = typeof ai?.amount === 'number' ? ai.amount : parseMoney(String(ai?.amount ?? ''));
+      let amount = 0;
+      let amountSource = '';
+      if (Number.isFinite(aiAmount) && aiAmount > 0 && amountAppearsInText(aiAmount, text)) {
+        amount = Math.round(aiAmount * 100) / 100;
+        amountSource = 'AI (amount found in document)';
+      } else if (fields.amount > 0) {
+        amount = fields.amount;
+        amountSource = `rules: "${fields.amount_evidence}"`;
+      }
+
+      const aiRhythm = String(ai?.rhythm || '').toLowerCase();
+      const rhythm = ['monthly', 'quarterly', 'yearly'].includes(aiRhythm)
+        ? aiRhythm
+        : fields.rhythm || 'monthly';
+
+      const validCategories = ['Rent', 'Leasing', 'Insurance', 'Phone / internet', 'Software / subscription', 'Other'];
+      const aiCategory = validCategories.find((c) => c.toLowerCase() === String(ai?.category || '').trim().toLowerCase());
+      const category = aiCategory && aiCategory !== 'Other' ? aiCategory : fields.category || detectCategory(text);
+
+      const partner = aiText(ai?.contract_partner) || aiText(ai?.title) || fields.contract_partner;
+      const customer = aiText(ai?.customer) || fields.customer;
+      const contractNumber = aiText(ai?.contract_number) || fields.contract_number;
+      const iban = (aiText(ai?.iban) || fields.iban).replace(/\s+/g, ' ');
+      const signingDate = aiDate(ai?.signing_date) || fields.signing_date;
+
+      const details: Record<string, any> = {
+        contract_partner: partner,
+        customer,
+        contract_number: contractNumber,
+        subject: aiFree(ai?.subject) || fields.subject,
+        amount,
+        amount_source: amountSource,
+        amount_is_net: ['net', 'gross'].includes(String(ai?.amount_is_net || '').toLowerCase()) ? String(ai.amount_is_net).toLowerCase() : '',
+        vat_rate: aiFree(ai?.vat_rate),
+        currency: (ai?.currency && String(ai.currency).trim()) || fields.currency || 'EUR',
+        rhythm,
+        one_time_fees: aiFree(ai?.one_time_fees),
+        payment_method: aiFree(ai?.payment_method) || fields.payment_method,
+        iban,
+        signing_date: signingDate,
+        start_date: startDate,
+        runs_until: runsUntil,
+        minimum_term: aiFree(ai?.minimum_term),
+        notice_period: rules.notice_period || (ai?.notice_period ? String(ai.notice_period) : ''),
+        cancel_by_date: cancelBy,
+        auto_renewal: rules.auto_renewal || '',
+        read_by: aiUsed ? 'OCR + AI (Qwen)' : 'OCR + rules (AI not available)',
+        read_at: new Date().toISOString(),
+      };
+      // remember the reading next to the stored file, so the contract keeps all fields when it is saved
+      this.writeExtractionSidecar(filePath, details);
 
       const result = {
         ...empty,
-        title: (ai?.title && String(ai.title).trim()) || empty.title,
-        category: (ai?.category && String(ai.category).trim()) || (/versicherung/i.test(text) ? 'Insurance' : /miete|mietvertrag/i.test(text) ? 'Rent' : /leasing/i.test(text) ? 'Leasing' : 'Other'),
-        amount: Number.isFinite(amountNum) && amountNum > 0 ? Math.round(amountNum * 100) / 100 : 0,
-        currency: (ai?.currency && String(ai.currency).trim()) || 'EUR',
+        title: partner || empty.title,
+        category,
+        amount,
+        currency: details.currency,
         rhythm,
         start_date: startDate,
         runs_until: runsUntil,
-        notice_period: rules.notice_period || (ai?.notice_period ? String(ai.notice_period) : ''),
+        notice_period: details.notice_period,
         cancel_by_date: cancelBy,
+        details,
         raw_text_snippet: text.substring(0, 300),
         scan_ok: true,
         ...this.expiryInfo(runsUntil, source, evidence, rules.auto_renewal, rules.open_ended),
       };
+      console.log(
+        `[Contract Read] ${originalFilename}: ${details.read_by} | partner=${partner || '–'} | amount=${amount || '–'} ${rhythm} (${amountSource || 'not found'}) | no=${contractNumber || '–'}`
+      );
       console.log(
         `[Contract Expiry] ${originalFilename}: runs_until=${result.runs_until || '–'} (${result.expiry_source})` +
           (result.days_until_expiry !== null ? ` | ${result.days_until_expiry} days` : '') +
