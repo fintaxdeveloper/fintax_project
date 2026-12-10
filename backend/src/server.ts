@@ -6972,6 +6972,43 @@ app.get('/api/admin/company-details/:clientId/document', async (req: Authenticat
   }
 });
 
+// GET /api/admin/clients/:clientId/file?filename=<name>
+// Opens a client's document by its file name (bank statements, receipts in Bookkeeping).
+// Searches only this client's documents; newest upload wins if the name exists twice.
+app.get('/api/admin/clients/:clientId/file', (req: AuthenticatedRequest, res) => {
+  try {
+    const clientId = String(req.params.clientId || '');
+    const filename = String(req.query.filename || '').trim();
+    const directId = String(req.query.document_id || '').trim();
+    let docId = '';
+    if (directId) {
+      const d = dbService.getById(directId);
+      if (d && d.client_id === clientId) docId = d.id;
+    }
+    if (!docId && filename) {
+      const lower = filename.toLowerCase();
+      const candidates = dbService
+        .getAll()
+        .filter(
+          (d) =>
+            d.client_id === clientId &&
+            (String(d.original_filename || '').toLowerCase() === lower ||
+              String(d.stored_filename || '').toLowerCase() === lower)
+        )
+        .sort((a, b) => String(b.uploaded_at || '').localeCompare(String(a.uploaded_at || '')));
+      if (candidates[0]) docId = candidates[0].id;
+    }
+    if (!docId) {
+      return res.status(404).json({ error: `Document "${filename}" not found for this client.` });
+    }
+    req.params.id = docId;
+    return handleServeDocumentFile(req, res);
+  } catch (err: any) {
+    console.error('[GET /api/admin/clients/:clientId/file] Error:', err);
+    return res.status(500).json({ error: err?.message || 'Failed to open document' });
+  }
+});
+
 // PATCH /api/admin/company-details/:clientId - Admin actions (start_working, done, ask_client, assign, toggle_agenda)
 app.patch('/api/admin/company-details/:clientId', async (req, res) => {
   try {

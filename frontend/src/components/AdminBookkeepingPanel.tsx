@@ -127,6 +127,20 @@ export const AdminBookkeepingPanel: React.FC<{
   const { token } = useAuth();
   const { success, error, info } = useSnackbar();
 
+  /** Open a client document (statement / receipt) by file name in a new tab. */
+  const openClientFile = async (filename: string | null | undefined, documentId?: string | null) => {
+    if (!selectedRecord || !filename) return;
+    const params = new URLSearchParams({ filename });
+    if (documentId) params.set('document_id', documentId);
+    try {
+      await openAuthenticatedFileInNewTab(
+        `${API_BASE}/admin/clients/${encodeURIComponent(selectedRecord.client_id)}/file?${params.toString()}`
+      );
+    } catch (e: any) {
+      error(e?.message || (lang === 'de' ? 'Dokument konnte nicht geöffnet werden' : 'Could not open document'));
+    }
+  };
+
   const [clients, setClients] = useState<BookkeepingClientSummary[]>([]);
   const [search, setSearch] = useState('');
   const [loading, setLoading] = useState(true);
@@ -559,7 +573,8 @@ export const AdminBookkeepingPanel: React.FC<{
                       </span>
                       <button
                         type="button"
-                        onClick={() => info(`Opening ${month.statement_pdf} from Drive / Vault`)}
+                        title={isDe ? 'Kontoauszug öffnen' : 'Open statement'}
+                        onClick={() => openClientFile(month.statement_pdf)}
                         style={{ display: 'inline-flex', alignItems: 'center', gap: 5, padding: '3px 9px', borderRadius: 6, border: '1px solid #bfdbfe', background: '#eff6ff', color: '#1d4ed8', fontSize: '0.76rem', fontWeight: 700, cursor: 'pointer' }}
                       >
                         <FileText size={13} />
@@ -632,7 +647,7 @@ export const AdminBookkeepingPanel: React.FC<{
                                             setHighlightedReceiptId(r.id);
                                             setSubTab('receipts');
                                           } else {
-                                            info(`Preview: ${ent.receipt_filename}`);
+                                            openClientFile(ent.receipt_filename);
                                           }
                                         }}
                                         style={{
@@ -790,7 +805,15 @@ export const AdminBookkeepingPanel: React.FC<{
                             >
                               <div>
                                 <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                                  <span style={{ fontWeight: 800, fontSize: '0.82rem', color: '#0f172a' }}>{rec.filename}</span>
+                                  <button
+                                    type="button"
+                                    title={isDe ? 'Beleg öffnen' : 'Open receipt'}
+                                    onClick={() => openClientFile(rec.filename)}
+                                    style={{ display: 'inline-flex', alignItems: 'center', gap: 4, padding: 0, border: 'none', background: 'transparent', fontWeight: 800, fontSize: '0.82rem', color: '#1d4ed8', cursor: 'pointer', textDecoration: 'underline' }}
+                                  >
+                                    <FileText size={13} />
+                                    {rec.filename}
+                                  </button>
                                   <span style={{ padding: '1px 7px', borderRadius: 5, background: '#ffffff', color: '#475569', fontSize: '0.7rem', fontWeight: 700 }}>
                                     {rec.ai_type}
                                   </span>
