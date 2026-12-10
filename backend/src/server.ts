@@ -6325,6 +6325,84 @@ app.post('/api/admin/calendar/:id/respond', async (req, res) => {
 });
 
 // ==========================================
+// --- CLIENT APP APPOINTMENTS ---
+// ==========================================
+async function resolveAppointmentClient(req: AuthenticatedRequest, requested: string): Promise<{
+  ref: { client_id: string; client_number: string | null; client_name: string };
+  teamMember: string | null;
+} | null> {
+  const clientId = req.user?.role === 'CLIENT' ? req.user.id : String(requested || '').trim();
+  if (!clientId || !canAccessClient(req, clientId)) return null;
+  let name = '';
+  let number: string | null = null;
+  try {
+    const uRes = await pool.query('SELECT name, client_number FROM users WHERE id = $1 LIMIT 1', [clientId]);
+    if (uRes.rows[0]) {
+      name = String(uRes.rows[0].name || '').trim();
+      number = uRes.rows[0].client_number ? String(uRes.rows[0].client_number) : null;
+    }
+  } catch (err: any) {
+    console.warn('[appointments] client lookup failed:', err?.message || err);
+  }
+  let teamMember: string | null = null;
+  try {
+    const dossier: any = await clientOverviewService.getClientDossier(clientId);
+    if (dossier) {
+      teamMember = String(dossier.team_member || '').trim() || null;
+      if (!name) name = String(dossier.name || dossier.company_name || '').trim();
+      if (!number && dossier.client_number) number = String(dossier.client_number);
+    }
+  } catch {}
+  return { ref: { client_id: clientId, client_number: number, client_name: name || clientId }, teamMember };
+}
+
+// GET /api/appointments – the client's own appointments (upcoming / past / next)
+app.get('/api/appointments', async (req: AuthenticatedRequest, res) => {
+  try {
+    const who = await resolveAppointmentClient(req, String(req.query.client_id || ''));
+    if (!who) return res.status(403).json({ success: false, error: 'Access denied.' });
+    const data = await clientCalendarService.listForClient(who.ref);
+    return res.json({ success: true, time_zone: 'Europe/Berlin', ...data });
+  } catch (err: any) {
+    console.error('[GET /api/appointments] Error:', err);
+    return res.status(500).json({ success: false, error: err?.message || 'Failed to load appointments' });
+  }
+});
+
+// GET /api/appointments/slots – free times for the next working days
+app.get('/api/appointments/slots', async (req: AuthenticatedRequest, res) => {
+  try {
+    const who = await resolveAppointmentClient(req, String(req.query.client_id || ''));
+    if (!who) return res.status(403).json({ success: false, error: 'Access denied.' });
+    const days = await clientCalendarService.getFreeSlots({ teamMember: who.teamMember });
+    return res.json({ success: true, time_zone: 'Europe/Berlin', days });
+  } catch (err: any) {
+    console.error('[GET /api/appointments/slots] Error:', err);
+    return res.status(500).json({ success: false, error: err?.message || 'Failed to load free times' });
+  }
+});
+
+// POST /api/appointments/book – booking request; FinTax confirms it in the admin calendar
+app.post('/api/appointments/book', async (req: AuthenticatedRequest, res) => {
+  try {
+    const who = await resolveAppointmentClient(req, String(req.body?.client_id || ''));
+    if (!who) return res.status(403).json({ success: false, error: 'Access denied.' });
+    const result = await clientCalendarService.bookForClient(who.ref, {
+      topic: req.body?.topic,
+      meeting_type: req.body?.meeting_type,
+      start_utc: req.body?.start_utc,
+      message: req.body?.message,
+      teamMember: who.teamMember,
+    });
+    if (!result.ok) return res.status(400).json({ success: false, error: result.error });
+    return res.status(201).json({ success: true, appointment: result.appointment });
+  } catch (err: any) {
+    console.error('[POST /api/appointments/book] Error:', err);
+    return res.status(500).json({ success: false, error: err?.message || 'Booking failed' });
+  }
+});
+
+// ==========================================
 // --- ADMIN CONTRACTS QUEUE ("Screen: a_vert") ---
 // ==========================================
 app.get('/api/admin/contracts-queue', async (req, res) => {

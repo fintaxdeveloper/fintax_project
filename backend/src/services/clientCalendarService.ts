@@ -313,6 +313,7 @@ export const clientCalendarService = {
     note?: string;
     is_private?: boolean;
     created_by?: CalendarPersonId;
+    status?: CalendarRequestStatus;
   }): Promise<{ ok: boolean; error?: string; event?: CalendarEventRecord }> {
     if (!input.title?.trim() || !input.start_utc || !input.end_utc) {
       return { ok: false, error: 'Title, start time, and end time are required.' };
@@ -334,7 +335,7 @@ export const clientCalendarService = {
       clients: cleanClients(input.clients),
       note: (input.note || '').trim(),
       is_private: isPrivate,
-      status: 'confirmed',
+      status: input.status === 'requested' ? 'requested' : 'confirmed',
       created_by: input.created_by || 'M. Niazi',
       created_at: now,
       updated_at: now,
@@ -398,4 +399,254 @@ export const clientCalendarService = {
     await this.persistEvent(existing);
     return { ok: true, event: existing };
   },
+
+  // ------------------------------------------------------------------
+  // Client app: own appointments, free times, booking requests
+  // ------------------------------------------------------------------
+
+  /** Events of one client (matched via clients[], client_id, client number or name).
+   *  "Private" only hides details from other staff – a client attached to the appointment still sees it. */
+  async listForClient(ref: ClientAppointmentRef): Promise<{
+    upcoming: ClientAppointmentView[];
+    past: ClientAppointmentView[];
+    next: ClientAppointmentView | null;
+  }> {
+    const all = await this.loadAllEvents();
+    const mine = all.filter((ev) => eventMatchesClient(ev, ref));
+    const nowMs = Date.now();
+    const upcoming: ClientAppointmentView[] = [];
+    const past: ClientAppointmentView[] = [];
+    for (const ev of mine) {
+      const endMs = new Date(ev.end_utc || ev.start_utc).getTime();
+      if (isNaN(endMs)) continue;
+      (endMs >= nowMs ? upcoming : past).push(toClientView(ev));
+    }
+    upcoming.sort((a, b) => a.start_utc.localeCompare(b.start_utc));
+    past.sort((a, b) => b.start_utc.localeCompare(a.start_utc));
+    return { upcoming, past: past.slice(0, 50), next: upcoming[0] || null };
+  },
+
+  /** Free times for the next working days (Europe/Berlin), minus times already taken in the calendar. */
+  async getFreeSlots(opts: { teamMember?: string | null; days?: number } = {}): Promise<AppointmentSlotDay[]> {
+    const wantDays = Math.min(Math.max(opts.days || APPOINTMENT_DAYS, 1), 14);
+    const all = await this.loadAllEvents();
+    const busy = all
+      .filter((ev) => {
+        if (!ev.start_utc || !ev.end_utc) return false;
+        // only times of the client's FinTax contact block a slot; without a contact every event blocks
+        if (opts.teamMember) return (ev.people || []).includes(opts.teamMember);
+        return true;
+      })
+      .map((ev) => [new Date(ev.start_utc).getTime(), new Date(ev.end_utc).getTime()] as [number, number])
+      .filter(([a, b]) => !isNaN(a) && !isNaN(b));
+
+    const earliest = Date.now() + APPOINTMENT_MIN_LEAD_MINUTES * 60_000;
+    const out: AppointmentSlotDay[] = [];
+    const today = berlinDateParts(new Date());
+    for (let i = 0; i < 30 && out.length < wantDays; i++) {
+      const dayUtcNoon = new Date(Date.UTC(today.y, today.m - 1, today.d + i, 12, 0));
+      const y = dayUtcNoon.getUTCFullYear();
+      const m = dayUtcNoon.getUTCMonth() + 1;
+      const d = dayUtcNoon.getUTCDate();
+      const weekday = dayUtcNoon.getUTCDay();
+      if (weekday === 0 || weekday === 6) continue;
+      const date = `${y}-${pad2(m)}-${pad2(d)}`;
+      const slots: AppointmentSlot[] = [];
+      for (const hm of APPOINTMENT_SLOT_TIMES) {
+        const [hh, mm] = hm.split(':').map((x) => parseInt(x, 10));
+        const startMs = berlinLocalToUtcMs(y, m, d, hh, mm);
+        const endMs = startMs + APPOINTMENT_DURATION_MINUTES * 60_000;
+        if (startMs < earliest) continue;
+        if (busy.some(([a, b]) => a < endMs && b > startMs)) continue;
+        slots.push({
+          start_utc: new Date(startMs).toISOString(),
+          end_utc: new Date(endMs).toISOString(),
+          time_berlin: `${pad2(hh)}:${pad2(mm)}`,
+        });
+      }
+      if (slots.length > 0) out.push({ date, weekday, slots });
+    }
+    return out;
+  },
+
+  /** Client books a time -> appointment request (status 'requested'), FinTax confirms it in the admin calendar. */
+  async bookForClient(
+    ref: ClientAppointmentRef,
+    input: { topic?: string; meeting_type?: string; start_utc?: string; message?: string; teamMember?: string | null }
+  ): Promise<{ ok: boolean; error?: string; appointment?: ClientAppointmentView }> {
+    const topic = String(input.topic || '').trim().slice(0, 120);
+    if (!topic) return { ok: false, error: 'Please choose what the appointment is about.' };
+    const type = MEETING_TYPE_MAP[String(input.meeting_type || '').trim()];
+    if (!type) return { ok: false, error: 'Please choose how you would like to meet.' };
+    const startMs = new Date(String(input.start_utc || '')).getTime();
+    if (isNaN(startMs)) return { ok: false, error: 'Please choose a time.' };
+
+    const open = (await this.listForClient(ref)).upcoming.filter((a) => a.status === 'requested');
+    if (open.length >= APPOINTMENT_MAX_OPEN_REQUESTS) {
+      return { ok: false, error: 'You already have open appointment requests. FinTax will confirm them shortly.' };
+    }
+
+    const days = await this.getFreeSlots({ teamMember: input.teamMember || null });
+    const slot = days.flatMap((d) => d.slots).find((s) => new Date(s.start_utc).getTime() === startMs);
+    if (!slot) return { ok: false, error: 'This time is no longer free. Please choose another time.' };
+
+    const res = await this.createEvent({
+      title: topic,
+      start_utc: slot.start_utc,
+      end_utc: slot.end_utc,
+      type,
+      people: input.teamMember ? [input.teamMember] : undefined,
+      location_or_link: type === 'At the office' ? APPOINTMENT_OFFICE_LABEL : '',
+      client_id: ref.client_id,
+      client_number: ref.client_number || null,
+      client_name: ref.client_name,
+      clients: [{ client_id: ref.client_id, client_number: ref.client_number || null, client_name: ref.client_name }],
+      note: String(input.message || '').trim().slice(0, 2000),
+      is_private: false,
+      created_by: `Client: ${ref.client_name}`,
+      status: 'requested',
+    });
+    if (!res.ok || !res.event) return { ok: false, error: res.error || 'Booking failed.' };
+    return { ok: true, appointment: toClientView(res.event) };
+  },
 };
+
+// ---------------- client appointment helpers ----------------
+
+export interface ClientAppointmentRef {
+  client_id: string;
+  client_number?: string | null;
+  client_name: string;
+}
+
+export interface ClientAppointmentView {
+  id: string;
+  title: string;
+  start_utc: string;
+  end_utc: string;
+  /** local time in Germany, e.g. "2026-12-11 09:30" */
+  start_berlin: string;
+  end_berlin: string;
+  type: CalendarEventType;
+  people: string[];
+  location_or_link: string;
+  status: CalendarRequestStatus;
+  note: string;
+}
+
+export interface AppointmentSlot {
+  start_utc: string;
+  end_utc: string;
+  time_berlin: string;
+}
+
+export interface AppointmentSlotDay {
+  /** YYYY-MM-DD (Germany) */
+  date: string;
+  /** 0 = Sunday … 6 = Saturday */
+  weekday: number;
+  slots: AppointmentSlot[];
+}
+
+function envList(name: string, fallback: string[]): string[] {
+  const raw = String(process.env[name] || '').trim();
+  if (!raw) return fallback;
+  const list = raw.split(',').map((x) => x.trim()).filter((x) => /^\d{1,2}:\d{2}$/.test(x));
+  return list.length > 0 ? list : fallback;
+}
+function envInt(name: string, fallback: number): number {
+  const n = parseInt(String(process.env[name] || ''), 10);
+  return Number.isFinite(n) && n > 0 ? n : fallback;
+}
+
+// Defaults can be changed in backend/.env without a code change.
+const APPOINTMENT_SLOT_TIMES = envList('APPOINTMENT_SLOT_TIMES', ['09:30', '11:00', '14:00', '15:30']);
+const APPOINTMENT_DURATION_MINUTES = envInt('APPOINTMENT_DURATION_MINUTES', 60);
+const APPOINTMENT_DAYS = envInt('APPOINTMENT_DAYS', 5);
+const APPOINTMENT_MIN_LEAD_MINUTES = envInt('APPOINTMENT_MIN_LEAD_MINUTES', 120);
+const APPOINTMENT_MAX_OPEN_REQUESTS = envInt('APPOINTMENT_MAX_OPEN_REQUESTS', 3);
+const APPOINTMENT_OFFICE_LABEL = String(process.env.APPOINTMENT_OFFICE_LABEL || 'FinTax office Hanau').trim();
+
+const MEETING_TYPE_MAP: Record<string, CalendarEventType> = {
+  office: 'At the office',
+  video: 'Video',
+  phone: 'Phone',
+};
+
+function pad2(n: number): string {
+  return String(n).padStart(2, '0');
+}
+
+const berlinFmt = new Intl.DateTimeFormat('en-GB', {
+  timeZone: 'Europe/Berlin',
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+  hour: '2-digit',
+  minute: '2-digit',
+  hourCycle: 'h23',
+});
+
+function berlinDateParts(d: Date): { y: number; m: number; d: number; hh: number; mm: number } {
+  const parts: Record<string, string> = {};
+  for (const p of berlinFmt.formatToParts(d)) parts[p.type] = p.value;
+  return {
+    y: parseInt(parts.year, 10),
+    m: parseInt(parts.month, 10),
+    d: parseInt(parts.day, 10),
+    hh: parseInt(parts.hour, 10) % 24,
+    mm: parseInt(parts.minute, 10),
+  };
+}
+
+/** Berlin offset (ms) at a given UTC instant. */
+function berlinOffsetMs(utcMs: number): number {
+  const p = berlinDateParts(new Date(utcMs));
+  return Date.UTC(p.y, p.m - 1, p.d, p.hh, p.mm) - Math.floor(utcMs / 60_000) * 60_000;
+}
+
+function berlinLocalToUtcMs(y: number, m: number, d: number, hh: number, mm: number): number {
+  const asUtc = Date.UTC(y, m - 1, d, hh, mm);
+  let utc = asUtc - berlinOffsetMs(asUtc);
+  utc = asUtc - berlinOffsetMs(utc); // second pass for DST change days
+  return utc;
+}
+
+function berlinLabel(iso: string): string {
+  const t = new Date(iso);
+  if (isNaN(t.getTime())) return '';
+  const p = berlinDateParts(t);
+  return `${p.y}-${pad2(p.m)}-${pad2(p.d)} ${pad2(p.hh)}:${pad2(p.mm)}`;
+}
+
+function eventMatchesClient(ev: CalendarEventRecord, ref: ClientAppointmentRef): boolean {
+  const id = String(ref.client_id || '');
+  const num = String(ref.client_number || '').trim();
+  const nameLc = String(ref.client_name || '').trim().toLowerCase();
+  const refs: CalendarClientRef[] = [
+    ...(Array.isArray(ev.clients) ? ev.clients : []),
+    { client_id: ev.client_id || null, client_number: ev.client_number || null, client_name: ev.client_name || '' },
+  ];
+  return refs.some((c) => {
+    if (c.client_id && id && c.client_id === id) return true;
+    if (c.client_number && num && String(c.client_number).trim() === num) return true;
+    if (!c.client_id && nameLc && String(c.client_name || '').trim().toLowerCase() === nameLc) return true;
+    return false;
+  });
+}
+
+function toClientView(ev: CalendarEventRecord): ClientAppointmentView {
+  return {
+    id: ev.id,
+    title: ev.title,
+    start_utc: ev.start_utc,
+    end_utc: ev.end_utc,
+    start_berlin: berlinLabel(ev.start_utc),
+    end_berlin: berlinLabel(ev.end_utc),
+    type: ev.type,
+    people: Array.isArray(ev.people) ? ev.people : [],
+    location_or_link: ev.location_or_link || '',
+    status: ev.status,
+    note: ev.note || '',
+  };
+}
