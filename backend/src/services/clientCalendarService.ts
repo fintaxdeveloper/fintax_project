@@ -9,6 +9,32 @@ export type CalendarEventType = 'At the office' | 'Video' | 'Phone' | 'Internal'
 export type CalendarPersonId = string;
 export type CalendarRequestStatus = 'confirmed' | 'requested' | 'proposed';
 
+export interface CalendarClientRef {
+  client_id: string | null;
+  client_number?: string | null;
+  client_name: string;
+  /** typed by hand ("Other") – not a client in the system */
+  is_prospect?: boolean;
+}
+
+function cleanClients(raw: unknown): CalendarClientRef[] {
+  if (!Array.isArray(raw)) return [];
+  const out: CalendarClientRef[] = [];
+  for (const c of raw) {
+    const name = String((c as any)?.client_name || '').trim();
+    const id = (c as any)?.client_id ? String((c as any).client_id) : null;
+    if (!name && !id) continue;
+    if (out.some((o) => (id && o.client_id === id) || (!id && !o.client_id && o.client_name.toLowerCase() === name.toLowerCase()))) continue;
+    out.push({
+      client_id: id,
+      client_number: (c as any)?.client_number ? String((c as any).client_number) : null,
+      client_name: name || id || '',
+      is_prospect: Boolean((c as any)?.is_prospect) || !id,
+    });
+  }
+  return out.slice(0, 30);
+}
+
 export interface CalendarEventRecord {
   id: string;
   title: string;
@@ -21,6 +47,8 @@ export interface CalendarEventRecord {
   client_number?: string | null;
   client_name?: string | null;
   is_prospect?: boolean;
+  /** All clients of the appointment (several can be chosen); client_id/… above = the first one. */
+  clients?: CalendarClientRef[];
   note: string;
   is_private: boolean;
   status: CalendarRequestStatus;
@@ -227,6 +255,7 @@ export const clientCalendarService = {
           client_id: null,
           client_number: null,
           client_name: null,
+          clients: [],
           note: '',
           masked_busy: true,
           primary_person: primary,
@@ -280,6 +309,7 @@ export const clientCalendarService = {
     client_number?: string | null;
     client_name?: string | null;
     is_prospect?: boolean;
+    clients?: CalendarClientRef[];
     note?: string;
     is_private?: boolean;
     created_by?: CalendarPersonId;
@@ -301,6 +331,7 @@ export const clientCalendarService = {
       client_number: input.client_number || null,
       client_name: input.client_name || null,
       is_prospect: Boolean(input.is_prospect),
+      clients: cleanClients(input.clients),
       note: (input.note || '').trim(),
       is_private: isPrivate,
       status: 'confirmed',
@@ -331,6 +362,8 @@ export const clientCalendarService = {
       ...(patch.client_id !== undefined ? { client_id: patch.client_id } : {}),
       ...(patch.client_number !== undefined ? { client_number: patch.client_number } : {}),
       ...(patch.client_name !== undefined ? { client_name: patch.client_name } : {}),
+      ...(patch.is_prospect !== undefined ? { is_prospect: Boolean(patch.is_prospect) } : {}),
+      ...(patch.clients !== undefined ? { clients: cleanClients(patch.clients) } : {}),
       ...(patch.note !== undefined ? { note: patch.note } : {}),
       ...(patch.is_private !== undefined ? { is_private: Boolean(patch.is_private) } : {}),
       ...(patch.status !== undefined ? { status: patch.status } : {}),

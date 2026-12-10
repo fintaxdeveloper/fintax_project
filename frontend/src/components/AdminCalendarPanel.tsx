@@ -34,6 +34,7 @@ interface CalendarEventView {
   client_number?: string | null;
   client_name?: string | null;
   is_prospect?: boolean;
+  clients?: Array<{ client_id: string | null; client_number?: string | null; client_name: string; is_prospect?: boolean }>;
   note: string;
   is_private: boolean;
   status: 'confirmed' | 'requested' | 'proposed';
@@ -179,8 +180,9 @@ export const AdminCalendarPanel: React.FC<{
   const [modalOpen, setModalOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [formTitle, setFormTitle] = useState('');
-  // Client field: '' = no client, '__other__' = name typed by hand, otherwise a client_id
-  const [formClientId, setFormClientId] = useState('');
+  // Client field: several clients can be ticked; "Other" = names typed by hand (comma separated)
+  const [formClientIds, setFormClientIds] = useState<string[]>([]);
+  const [formOtherOn, setFormOtherOn] = useState(false);
   const [formOtherName, setFormOtherName] = useState('');
   const [clientPickerOpen, setClientPickerOpen] = useState(false);
   const [clientSearch, setClientSearch] = useState('');
@@ -302,7 +304,8 @@ export const AdminCalendarPanel: React.FC<{
   const openNewModal = (defaultDate?: string, defaultHour?: number) => {
     setEditingId(null);
     setFormTitle('');
-    setFormClientId('');
+    setFormClientIds([]);
+    setFormOtherOn(false);
     setFormOtherName('');
     setClientSearch('');
     setClientPickerOpen(false);
@@ -322,21 +325,26 @@ export const AdminCalendarPanel: React.FC<{
     setEditingId(ev.id);
     setFormTitle(ev.title);
     {
-      const match = clientOptions.find(
-        (c) =>
-          (ev.client_id && c.client_id === ev.client_id) ||
-          (ev.client_number && c.client_number && c.client_number === String(ev.client_number))
-      );
-      if (match) {
-        setFormClientId(match.client_id);
-        setFormOtherName('');
-      } else if (ev.client_name) {
-        setFormClientId('__other__');
-        setFormOtherName(ev.client_name);
-      } else {
-        setFormClientId('');
-        setFormOtherName('');
+      const refs =
+        ev.clients && ev.clients.length > 0
+          ? ev.clients
+          : ev.client_name || ev.client_id
+            ? [{ client_id: ev.client_id || null, client_number: ev.client_number || null, client_name: ev.client_name || '', is_prospect: ev.is_prospect }]
+            : [];
+      const ids: string[] = [];
+      const others: string[] = [];
+      for (const r of refs) {
+        const match = clientOptions.find(
+          (c) =>
+            (r.client_id && c.client_id === r.client_id) ||
+            (r.client_number && c.client_number && c.client_number === String(r.client_number))
+        );
+        if (match) ids.push(match.client_id);
+        else if (r.client_name) others.push(r.client_name);
       }
+      setFormClientIds(Array.from(new Set(ids)));
+      setFormOtherOn(others.length > 0);
+      setFormOtherName(others.join(', '));
       setClientSearch('');
       setClientPickerOpen(false);
     }
@@ -365,13 +373,20 @@ export const AdminCalendarPanel: React.FC<{
     try {
       const startUtc = toUtcIso(formDate, formFrom);
       const endUtc = toUtcIso(formDate, formTo);
-      const picked = clientOptions.find((c) => c.client_id === formClientId) || null;
-      const isOther = formClientId === '__other__';
-      if (isOther && !formOtherName.trim()) {
+      const pickedList = clientOptions.filter((c) => formClientIds.includes(c.client_id));
+      const otherNames = formOtherOn
+        ? formOtherName.split(',').map((x) => x.trim()).filter(Boolean)
+        : [];
+      if (formOtherOn && otherNames.length === 0) {
         error(isDe ? 'Bitte Namen eingeben' : 'Please enter the name');
         setSaving(false);
         return;
       }
+      const clientsPayload = [
+        ...pickedList.map((c) => ({ client_id: c.client_id, client_number: c.client_number || null, client_name: c.name, is_prospect: false })),
+        ...otherNames.map((n) => ({ client_id: null, client_number: null, client_name: n, is_prospect: true })),
+      ];
+      const first = clientsPayload[0] || null;
 
       const payload = {
         title: formTitle.trim(),
@@ -380,10 +395,11 @@ export const AdminCalendarPanel: React.FC<{
         type: formPrivate ? 'Private' : formType,
         people: formPeople.length > 0 ? formPeople : [signedInAs],
         location_or_link: formLocation.trim(),
-        client_id: picked ? picked.client_id : null,
-        client_number: picked ? picked.client_number || null : null,
-        client_name: picked ? picked.name : isOther ? formOtherName.trim() : null,
-        is_prospect: isOther,
+        client_id: first ? first.client_id : null,
+        client_number: first ? first.client_number : null,
+        client_name: first ? first.client_name : null,
+        is_prospect: first ? first.is_prospect : false,
+        clients: clientsPayload,
         note: formNote.trim(),
         is_private: formPrivate || formType === 'Private',
         created_by: signedInAs,
@@ -748,9 +764,13 @@ export const AdminCalendarPanel: React.FC<{
 
               <div style={{ color: '#64748b', fontWeight: 700 }}>{isDe ? 'Mandant' : 'Client (optional)'}</div>
               <div style={{ color: '#0f172a', fontWeight: 800 }}>
-                {selectedEvent.client_number && selectedEvent.client_name
-                  ? `${selectedEvent.client_number} ${selectedEvent.client_name}`
-                  : selectedEvent.client_name || '–'}
+                {selectedEvent.clients && selectedEvent.clients.length > 0
+                  ? selectedEvent.clients
+                      .map((r) => `${r.client_number ? `${r.client_number} ` : ''}${r.client_name}${r.is_prospect ? ' (other)' : ''}`)
+                      .join(', ')
+                  : selectedEvent.client_number && selectedEvent.client_name
+                    ? `${selectedEvent.client_number} ${selectedEvent.client_name}`
+                    : selectedEvent.client_name || '–'}
               </div>
 
               <div style={{ color: '#64748b', fontWeight: 700 }}>{isDe ? 'Notiz' : 'Note'}</div>
@@ -964,7 +984,12 @@ export const AdminCalendarPanel: React.FC<{
                   <div style={{ fontSize: '0.74rem', color: '#64748b', marginTop: 2 }}>
                     <Clock size={12} style={{ display: 'inline', marginRight: 4 }} />
                     {formatDayDateInZone(ev.start_utc, viewerTz)} · {formatTimeInZone(ev.start_utc, viewerTz)}–{formatTimeInZone(ev.end_utc, viewerTz)} · {ev.people.join(', ')}
-                    {ev.client_name ? ` · ${ev.client_number ? `${ev.client_number} ` : ''}${ev.client_name}${ev.is_prospect ? ' (other)' : ''}` : ''}
+                    {(() => {
+                      const refs = ev.clients && ev.clients.length > 0 ? ev.clients : ev.client_name ? [{ client_id: ev.client_id || null, client_number: ev.client_number, client_name: ev.client_name, is_prospect: ev.is_prospect }] : [];
+                      return refs.length
+                        ? ` · ${refs.map((r) => `${r.client_number ? `${r.client_number} ` : ''}${r.client_name}${r.is_prospect ? ' (other)' : ''}`).join(', ')}`
+                        : '';
+                    })()}
                   </div>
                 </div>
                 <span style={{ padding: '2px 8px', borderRadius: 6, background: '#e2e8f0', fontSize: '0.72rem', fontWeight: 700 }}>
@@ -1013,16 +1038,22 @@ export const AdminCalendarPanel: React.FC<{
                   {isDe ? 'Mandant (optional)' : 'Client (optional)'}
                 </label>
                 {(() => {
-                  const picked = clientOptions.find((c) => c.client_id === formClientId);
-                  const label = picked
-                    ? `${picked.client_number ? `${picked.client_number} · ` : ''}${picked.name}`
-                    : formClientId === '__other__'
-                      ? (isDe ? 'Andere (Name eingeben)' : 'Other (enter name)')
-                      : (isDe ? '— Kein Mandant —' : '— No client —');
+                  const pickedList = clientOptions.filter((c) => formClientIds.includes(c.client_id));
+                  const parts = [
+                    ...pickedList.map((c) => `${c.client_number ? `${c.client_number} · ` : ''}${c.name}`),
+                    ...(formOtherOn ? [formOtherName.trim() || (isDe ? 'Andere' : 'Other')] : []),
+                  ];
+                  const label = parts.length === 0
+                    ? (isDe ? '— Kein Mandant —' : '— No client —')
+                    : parts.length <= 2
+                      ? parts.join(', ')
+                      : `${parts.slice(0, 2).join(', ')} +${parts.length - 2}`;
                   const q = clientSearch.trim().toLowerCase();
                   const shown = clientOptions.filter(
                     (c) => !q || c.name.toLowerCase().includes(q) || c.client_number.toLowerCase().includes(q)
                   );
+                  const toggle = (id: string) =>
+                    setFormClientIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
                   const row = (key: string, text: string, onPick: () => void, checked: boolean) => (
                     <label
                       key={key}
@@ -1037,10 +1068,10 @@ export const AdminCalendarPanel: React.FC<{
                       <button
                         type="button"
                         onClick={() => setClientPickerOpen((o) => !o)}
-                        style={{ width: '100%', display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '0.52rem 0.75rem', borderRadius: 8, border: '1px solid #cbd5e1', background: '#ffffff', fontSize: '0.84rem', color: formClientId ? '#0f172a' : '#94a3b8', cursor: 'pointer', textAlign: 'left' }}
+                        style={{ width: '100%', display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '0.52rem 0.75rem', borderRadius: 8, border: '1px solid #cbd5e1', background: '#ffffff', fontSize: '0.84rem', color: parts.length ? '#0f172a' : '#94a3b8', cursor: 'pointer', textAlign: 'left' }}
                       >
-                        <span>{label}</span>
-                        <span style={{ color: '#64748b' }}>▾</span>
+                        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{label}</span>
+                        <span style={{ color: '#64748b', marginLeft: 8 }}>▾</span>
                       </button>
                       {clientPickerOpen && (
                         <div style={{ position: 'absolute', zIndex: 10, top: '105%', left: 0, right: 0, background: '#ffffff', border: '1px solid #e2e8f0', borderRadius: 10, boxShadow: '0 10px 24px rgba(15,23,42,0.14)', padding: '0.45rem' }}>
@@ -1052,13 +1083,12 @@ export const AdminCalendarPanel: React.FC<{
                             style={{ width: '100%', padding: '0.42rem 0.6rem', borderRadius: 7, border: '1px solid #cbd5e1', fontSize: '0.8rem', boxSizing: 'border-box', marginBottom: 6 }}
                           />
                           <div style={{ maxHeight: 220, overflowY: 'auto' }}>
-                            {row('none', isDe ? '— Kein Mandant —' : '— No client —', () => { setFormClientId(''); setClientPickerOpen(false); }, formClientId === '')}
                             {shown.map((c) =>
                               row(
                                 c.client_id,
                                 `${c.client_number ? `${c.client_number} · ` : ''}${c.name}`,
-                                () => { setFormClientId(c.client_id); setClientPickerOpen(false); },
-                                formClientId === c.client_id
+                                () => toggle(c.client_id),
+                                formClientIds.includes(c.client_id)
                               )
                             )}
                             {shown.length === 0 && (
@@ -1066,16 +1096,31 @@ export const AdminCalendarPanel: React.FC<{
                                 {isDe ? 'Kein Mandant gefunden' : 'No client found'}
                               </div>
                             )}
-                            {row('other', isDe ? 'Andere (Name eingeben)' : 'Other (enter name)', () => { setFormClientId('__other__'); setClientPickerOpen(false); }, formClientId === '__other__')}
+                            {row('other', isDe ? 'Andere (Name eingeben)' : 'Other (enter name)', () => setFormOtherOn((o) => !o), formOtherOn)}
+                          </div>
+                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderTop: '1px solid #f1f5f9', marginTop: 6, paddingTop: 6 }}>
+                            <button
+                              type="button"
+                              onClick={() => { setFormClientIds([]); setFormOtherOn(false); setFormOtherName(''); }}
+                              style={{ border: 'none', background: 'transparent', color: '#64748b', fontSize: '0.76rem', fontWeight: 700, cursor: 'pointer' }}
+                            >
+                              {isDe ? 'Auswahl löschen' : 'Clear'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setClientPickerOpen(false)}
+                              style={{ border: 'none', background: '#0f172a', color: '#ffffff', borderRadius: 7, padding: '0.32rem 0.8rem', fontSize: '0.76rem', fontWeight: 800, cursor: 'pointer' }}
+                            >
+                              {isDe ? `Fertig (${parts.length})` : `Done (${parts.length})`}
+                            </button>
                           </div>
                         </div>
                       )}
-                      {formClientId === '__other__' && (
+                      {formOtherOn && (
                         <input
-                          required
                           value={formOtherName}
                           onChange={(e) => setFormOtherName(e.target.value)}
-                          placeholder={isDe ? 'Name (z. B. Interessent)' : 'Name (e.g. prospect)'}
+                          placeholder={isDe ? 'Name(n), mit Komma getrennt' : 'Name(s), separated by comma'}
                           style={{ width: '100%', marginTop: 6, padding: '0.52rem 0.75rem', borderRadius: 8, border: '1px solid #cbd5e1', fontSize: '0.84rem', boxSizing: 'border-box' }}
                         />
                       )}

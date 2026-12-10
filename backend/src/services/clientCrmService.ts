@@ -407,10 +407,16 @@ export const clientCrmService = {
       const events = await clientCalendarService.loadAllEvents();
       const nameLc = String(client.name || '').trim().toLowerCase();
       for (const ev of events) {
-        const matches =
-          (ev.client_id && ev.client_id === client.client_id) ||
-          (ev.client_number && String(ev.client_number) === String(client.client_number)) ||
-          (!ev.client_id && ev.client_name && nameLc && String(ev.client_name).trim().toLowerCase() === nameLc);
+        const refs = [
+          { client_id: ev.client_id || null, client_number: ev.client_number || null, client_name: ev.client_name || '' },
+          ...(Array.isArray(ev.clients) ? ev.clients : []),
+        ];
+        const matches = refs.some(
+          (r) =>
+            (r.client_id && r.client_id === client.client_id) ||
+            (r.client_number && String(r.client_number) === String(client.client_number)) ||
+            (!r.client_id && r.client_name && nameLc && String(r.client_name).trim().toLowerCase() === nameLc)
+        );
         if (!matches) continue;
         allAppointments.push({
           id: `cal_${ev.id}`,
