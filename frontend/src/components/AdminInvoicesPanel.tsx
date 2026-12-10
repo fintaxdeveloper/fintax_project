@@ -1,0 +1,621 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import { Search, ChevronDown, ChevronRight, Send, FileText, RotateCcw } from 'lucide-react';
+import type { Language } from '../translations';
+import { useAuth } from '../context/AuthContext';
+import { useSnackbar } from '../context/SnackbarContext';
+
+const API_BASE =
+  typeof window !== 'undefined' &&
+  window.location.hostname !== 'localhost' &&
+  window.location.hostname !== '127.0.0.1'
+    ? '/api'
+    : 'http://localhost:5000/api';
+
+type AdminStatus = 'DRAFT' | 'OPEN' | 'OVERDUE' | 'DUNNING' | 'PAID' | 'CREDITED' | 'CANCELLED' | 'OFFSET';
+type TabKey = 'ALL' | AdminStatus;
+type DunningSub = 'ALL' | 1 | 2 | 3 | 4 | 5;
+
+interface AdminInvoice {
+  id: string;
+  client_id: string;
+  invoice_number: string;
+  title: string;
+  amount: number;
+  currency: string;
+  invoice_date: string;
+  due_date: string;
+  admin_status: AdminStatus;
+  dunning_stage: number;
+  days_overdue: number;
+  next_stage: number | null;
+  next_stage_day: number | null;
+  next_stage_due: boolean;
+  client_name?: string;
+  client_number?: string;
+}
+
+interface ClientOption {
+  id: string;
+  name: string;
+  client_number?: string;
+  role: string;
+  is_active?: boolean;
+}
+
+const STAGE_LABEL: Record<number, { en: string; de: string }> = {
+  1: { en: 'Payment reminder', de: 'Zahlungserinnerung' },
+  2: { en: 'Dunning 1', de: 'Mahnung 1' },
+  3: { en: 'Dunning 2', de: 'Mahnung 2' },
+  4: { en: 'Dunning 3', de: 'Mahnung 3' },
+  5: { en: 'Sent to collection', de: 'Inkasso' },
+};
+
+const STATUS_LABEL: Record<AdminStatus, { en: string; de: string }> = {
+  DRAFT: { en: 'Draft', de: 'Entwurf' },
+  OPEN: { en: 'Open', de: 'Offen' },
+  OVERDUE: { en: 'Overdue', de: 'Überfällig' },
+  DUNNING: { en: 'Dunning', de: 'Mahnwesen' },
+  PAID: { en: 'Paid', de: 'Bezahlt' },
+  CREDITED: { en: 'Credited', de: 'Gutgeschrieben' },
+  CANCELLED: { en: 'Cancelled', de: 'Storniert' },
+  OFFSET: { en: 'Offset', de: 'Verrechnet' },
+};
+
+const STATUS_COLOR: Record<AdminStatus, { bg: string; fg: string; border: string }> = {
+  DRAFT: { bg: '#f1f5f9', fg: '#475569', border: '#cbd5e1' },
+  OPEN: { bg: '#eff6ff', fg: '#1d4ed8', border: '#bfdbfe' },
+  OVERDUE: { bg: '#fffbeb', fg: '#b45309', border: '#fde68a' },
+  DUNNING: { bg: '#fef2f2', fg: '#b91c1c', border: '#fecaca' },
+  PAID: { bg: '#f0fdf4', fg: '#15803d', border: '#bbf7d0' },
+  CREDITED: { bg: '#f8fafc', fg: '#64748b', border: '#e2e8f0' },
+  CANCELLED: { bg: '#f8fafc', fg: '#64748b', border: '#e2e8f0' },
+  OFFSET: { bg: '#f8fafc', fg: '#64748b', border: '#e2e8f0' },
+};
+
+/** Severity for sorting clients (most critical first) */
+function severity(inv: AdminInvoice): number {
+  if (inv.admin_status === 'DUNNING') return 10 + inv.dunning_stage;
+  if (inv.admin_status === 'OVERDUE') return 5;
+  if (inv.admin_status === 'OPEN') return 2;
+  if (inv.admin_status === 'DRAFT') return 1;
+  return 0;
+}
+
+const isOpenStatus = (s: AdminStatus) => s === 'OPEN' || s === 'OVERDUE' || s === 'DUNNING';
+
+function formatDate(iso: string): string {
+  const m = String(iso || '').match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  return m ? `${m[3]}.${m[2]}.${m[1]}` : iso;
+}
+
+export const AdminInvoicesPanel: React.FC<{
+  lang: Language;
+  initialClientId?: string | null;
+  onClearInitialClient?: () => void;
+}> = ({ lang, initialClientId, onClearInitialClient }) => {
+  const isDe = lang === 'de';
+  const { token } = useAuth();
+  const { success, error } = useSnackbar();
+
+  const [invoices, setInvoices] = useState<AdminInvoice[]>([]);
+  const [flagCount, setFlagCount] = useState(2);
+  const [stageDays, setStageDays] = useState<number[]>([7, 14, 28, 42, 56]);
+  const [loading, setLoading] = useState(false);
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [tab, setTab] = useState<TabKey>('ALL');
+  const [dunningSub, setDunningSub] = useState<DunningSub>('ALL');
+  const [search, setSearch] = useState('');
+  const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
+  const [moreOpenId, setMoreOpenId] = useState<string | null>(null);
+
+  const [clients, setClients] = useState<ClientOption[]>([]);
+  const [formClient, setFormClient] = useState('');
+  const [formService, setFormService] = useState('');
+  const [formAmount, setFormAmount] = useState('');
+  const [formDue, setFormDue] = useState('');
+  const [saving, setSaving] = useState(false);
+
+  const headers = useMemo(
+    () => ({
+      'Content-Type': 'application/json',
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    }),
+    [token]
+  );
+
+  const load = async () => {
+    setLoading(true);
+    try {
+      const res = await fetch(`${API_BASE}/admin/invoices`, { headers });
+      const data = await res.json();
+      if (!res.ok || !data.success) throw new Error(data.error || 'Load failed');
+      setInvoices(Array.isArray(data.invoices) ? data.invoices : []);
+      if (data.settings?.flag_overdue_count) setFlagCount(Number(data.settings.flag_overdue_count));
+      if (data.settings?.stage_days) setStageDays([1, 2, 3, 4, 5].map((k) => Number(data.settings.stage_days[k])));
+    } catch (e: any) {
+      error(e.message || 'Load failed');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const loadClients = async () => {
+    try {
+      const res = await fetch(`${API_BASE}/admin/users`, { headers });
+      if (!res.ok) return;
+      const data = await res.json();
+      const list: ClientOption[] = (Array.isArray(data) ? data : []).filter(
+        (u: ClientOption) => u.role === 'CLIENT' && u.is_active !== false
+      );
+      list.sort((a, b) => String(a.client_number || '').localeCompare(String(b.client_number || '')) || a.name.localeCompare(b.name));
+      setClients(list);
+    } catch {
+      // client list is optional for viewing
+    }
+  };
+
+  useEffect(() => {
+    load();
+    loadClients();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [token]);
+
+  // Opened from a client page: preselect that client in search and form
+  useEffect(() => {
+    if (!initialClientId) return;
+    setFormClient(initialClientId);
+    const c = clients.find((x) => x.id === initialClientId);
+    const inv = invoices.find((x) => x.client_id === initialClientId);
+    const num = c?.client_number || inv?.client_number;
+    if (num) setSearch(num);
+    else if (c?.name || inv?.client_name) setSearch(String(c?.name || inv?.client_name));
+    if (c || inv) onClearInitialClient?.();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialClientId, clients, invoices]);
+
+  const post = async (url: string, body: any, okMsg: string) => {
+    try {
+      const res = await fetch(`${API_BASE}${url}`, { method: 'POST', headers, body: JSON.stringify(body || {}) });
+      const data = await res.json();
+      if (!res.ok || !data.success) throw new Error(data.error || 'Action failed');
+      success(okMsg);
+      await load();
+      return true;
+    } catch (e: any) {
+      error(e.message || 'Action failed');
+      return false;
+    }
+  };
+
+  const act = async (inv: AdminInvoice, kind: 'send' | 'next' | 'PAID' | 'CREDITED' | 'CANCELLED' | 'OFFSET' | 'REOPEN') => {
+    setBusyId(inv.id);
+    setMoreOpenId(null);
+    if (kind === 'send') {
+      await post(`/admin/invoices/${encodeURIComponent(inv.id)}/send`, {}, isDe ? 'Rechnung an Mandant gesendet' : 'Invoice sent to client');
+    } else if (kind === 'next') {
+      const label = inv.next_stage ? STAGE_LABEL[inv.next_stage][isDe ? 'de' : 'en'] : '';
+      await post(`/admin/invoices/${encodeURIComponent(inv.id)}/next-stage`, {}, `${inv.invoice_number}: ${label}`);
+    } else {
+      const label =
+        kind === 'REOPEN'
+          ? isDe ? 'Wieder geöffnet' : 'Reopened'
+          : STATUS_LABEL[kind as AdminStatus][isDe ? 'de' : 'en'];
+      await post(`/admin/invoices/${encodeURIComponent(inv.id)}/status`, { status: kind }, `${inv.invoice_number}: ${label}`);
+    }
+    setBusyId(null);
+  };
+
+  const submitNew = async (send: boolean) => {
+    if (!formClient || !formService.trim() || !formAmount || !formDue) {
+      error(isDe ? 'Bitte alle Felder ausfüllen.' : 'Please fill in all fields.');
+      return;
+    }
+    setSaving(true);
+    try {
+      const res = await fetch(`${API_BASE}/admin/invoices`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ client_id: formClient, service: formService.trim(), amount: formAmount, due_date: formDue, send }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) throw new Error(data.error || 'Create failed');
+      success(
+        send
+          ? `${data.invoice?.invoice_number || ''} ${isDe ? 'an Mandant gesendet' : 'sent to client'}`
+          : `${data.invoice?.invoice_number || ''} ${isDe ? 'als Entwurf gespeichert' : 'saved as draft'}`
+      );
+      setFormService('');
+      setFormAmount('');
+      setFormDue('');
+      await load();
+    } catch (e: any) {
+      error(e.message || 'Create failed');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  // ── filtering ──
+  const searched = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q) return invoices;
+    return invoices.filter(
+      (i) =>
+        String(i.client_name || '').toLowerCase().includes(q) ||
+        String(i.client_number || '').toLowerCase().includes(q) ||
+        String(i.invoice_number || '').toLowerCase().includes(q)
+    );
+  }, [invoices, search]);
+
+  const counts = useMemo(() => {
+    const c: Record<string, number> = { ALL: searched.length };
+    for (const s of Object.keys(STATUS_LABEL)) c[s] = 0;
+    for (let st = 1; st <= 5; st++) c[`D${st}`] = 0;
+    for (const i of searched) {
+      c[i.admin_status] = (c[i.admin_status] || 0) + 1;
+      if (i.admin_status === 'DUNNING') c[`D${i.dunning_stage}`] = (c[`D${i.dunning_stage}`] || 0) + 1;
+    }
+    return c;
+  }, [searched]);
+
+  const visible = useMemo(() => {
+    return searched.filter((i) => {
+      if (tab === 'ALL') return true;
+      if (i.admin_status !== tab) return false;
+      if (tab === 'DUNNING' && dunningSub !== 'ALL') return i.dunning_stage === dunningSub;
+      return true;
+    });
+  }, [searched, tab, dunningSub]);
+
+  const groups = useMemo(() => {
+    const map = new Map<string, { client_id: string; name: string; number: string; all: AdminInvoice[]; shown: AdminInvoice[] }>();
+    for (const i of searched) {
+      if (!map.has(i.client_id)) {
+        map.set(i.client_id, { client_id: i.client_id, name: i.client_name || i.client_id, number: i.client_number || '', all: [], shown: [] });
+      }
+      map.get(i.client_id)!.all.push(i);
+    }
+    for (const i of visible) map.get(i.client_id)?.shown.push(i);
+    const arr = Array.from(map.values())
+      .filter((g) => g.shown.length > 0)
+      .map((g) => {
+        const openAmount = g.all.filter((i) => isOpenStatus(i.admin_status)).reduce((s, i) => s + i.amount, 0);
+        const worst = g.all.reduce<AdminInvoice | null>((w, i) => (!w || severity(i) > severity(w) ? i : w), null);
+        const overdueCount = g.all.filter((i) => i.admin_status === 'OVERDUE' || i.admin_status === 'DUNNING').length;
+        const maxDays = Math.max(0, ...g.all.map((i) => i.days_overdue));
+        g.shown.sort((a, b) => severity(b) - severity(a) || a.due_date.localeCompare(b.due_date));
+        return { ...g, openAmount, worst, overdueCount, maxDays };
+      });
+    arr.sort(
+      (a, b) =>
+        (b.worst ? severity(b.worst) : 0) - (a.worst ? severity(a.worst) : 0) ||
+        b.maxDays - a.maxDays ||
+        b.openAmount - a.openAmount ||
+        a.number.localeCompare(b.number)
+    );
+    return arr;
+  }, [searched, visible]);
+
+  const money = (n: number) =>
+    new Intl.NumberFormat(isDe ? 'de-DE' : 'en-GB', { style: 'currency', currency: 'EUR' }).format(n || 0);
+
+  const statusText = (i: AdminInvoice) => {
+    if (i.admin_status === 'DUNNING') return STAGE_LABEL[i.dunning_stage]?.[isDe ? 'de' : 'en'] || STATUS_LABEL.DUNNING[isDe ? 'de' : 'en'];
+    return STATUS_LABEL[i.admin_status][isDe ? 'de' : 'en'];
+  };
+
+  /** What the client sees in the app */
+  const appText = (i: AdminInvoice): string => {
+    const t = (en: string, de: string) => (isDe ? de : en);
+    switch (i.admin_status) {
+      case 'DRAFT':
+        return t('not visible', 'nicht sichtbar');
+      case 'OPEN':
+        return t('Open', 'Offen');
+      case 'OVERDUE':
+        return t('Overdue', 'Überfällig');
+      case 'DUNNING':
+        if (i.dunning_stage === 1) return t('Overdue (reminder)', 'Überfällig (Erinnerung)');
+        if (i.dunning_stage >= 4) return t('Dunning 3', 'Mahnung 3');
+        return i.dunning_stage === 2 ? t('Dunning 1', 'Mahnung 1') : t('Dunning 2', 'Mahnung 2');
+      default:
+        return STATUS_LABEL[i.admin_status][isDe ? 'de' : 'en'];
+    }
+  };
+
+  const tabs: TabKey[] = ['ALL', 'DRAFT', 'OPEN', 'OVERDUE', 'DUNNING', 'PAID', 'CREDITED', 'CANCELLED', 'OFFSET'];
+
+  const pill = (active: boolean): React.CSSProperties => ({
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: '0.4rem',
+    padding: '0.4rem 0.75rem',
+    borderRadius: '999px',
+    border: `1px solid ${active ? '#0f172a' : '#e2e8f0'}`,
+    background: active ? '#0f172a' : '#ffffff',
+    color: active ? '#ffffff' : '#334155',
+    fontSize: '0.8rem',
+    fontWeight: 700,
+    cursor: 'pointer',
+  });
+
+  const bubble = (n: number, active: boolean): React.CSSProperties => ({
+    minWidth: 20,
+    padding: '0 6px',
+    borderRadius: 999,
+    background: active ? 'rgba(255,255,255,0.2)' : n > 0 ? '#f1f5f9' : 'transparent',
+    color: active ? '#fff' : '#475569',
+    fontSize: '0.7rem',
+    textAlign: 'center',
+  });
+
+  const smallBtn = (variant: 'default' | 'amber' | 'green' | 'dark' = 'default'): React.CSSProperties => {
+    const v = {
+      default: { bg: '#ffffff', fg: '#0f172a', bd: '#cbd5e1' },
+      amber: { bg: '#f59e0b', fg: '#ffffff', bd: '#f59e0b' },
+      green: { bg: '#16a34a', fg: '#ffffff', bd: '#16a34a' },
+      dark: { bg: '#0f172a', fg: '#ffffff', bd: '#0f172a' },
+    }[variant];
+    return {
+      display: 'inline-flex',
+      alignItems: 'center',
+      gap: '0.3rem',
+      padding: '0.3rem 0.6rem',
+      borderRadius: '0.45rem',
+      border: `1px solid ${v.bd}`,
+      background: v.bg,
+      color: v.fg,
+      fontSize: '0.75rem',
+      fontWeight: 700,
+      cursor: 'pointer',
+      whiteSpace: 'nowrap',
+    };
+  };
+
+  const inputStyle: React.CSSProperties = {
+    width: '100%',
+    padding: '0.55rem 0.7rem',
+    borderRadius: '0.55rem',
+    border: '1px solid #cbd5e1',
+    fontSize: '0.85rem',
+    background: '#ffffff',
+    color: '#0f172a',
+    boxSizing: 'border-box',
+  };
+
+  return (
+    <div style={{ display: 'flex', gap: '1.25rem', alignItems: 'flex-start', flexWrap: 'wrap' }}>
+      {/* LEFT: list */}
+      <div style={{ flex: '1 1 640px', minWidth: 0, background: '#ffffff', borderRadius: '1rem', padding: '1.25rem', border: '1px solid #e2e8f0', display: 'flex', flexDirection: 'column', gap: '1rem' }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.75rem', flexWrap: 'wrap' }}>
+          <div>
+            <h2 style={{ fontSize: '1.125rem', fontWeight: 700, margin: 0, color: '#0f172a' }}>{isDe ? 'Rechnungen' : 'Invoices'}</h2>
+            <div style={{ fontSize: '0.8rem', color: '#64748b' }}>
+              {isDe
+                ? `Nach Mandant gruppiert · kritischste zuerst · Mandant rot ab ${flagCount} überfälligen Rechnungen`
+                : `Grouped by client · most critical first · client flagged red from ${flagCount} overdue invoices`}
+            </div>
+          </div>
+          <div style={{ position: 'relative', minWidth: 240 }}>
+            <Search size={15} style={{ position: 'absolute', left: 10, top: '50%', transform: 'translateY(-50%)', color: '#94a3b8' }} />
+            <input
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder={isDe ? 'Mandant oder KdNr suchen…' : 'Search client name or number…'}
+              style={{ ...inputStyle, paddingLeft: 30 }}
+            />
+          </div>
+        </div>
+
+        {/* Status tabs */}
+        <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap' }}>
+          {tabs.map((t) => {
+            const active = tab === t;
+            const n = counts[t] || 0;
+            return (
+              <button
+                key={t}
+                type="button"
+                style={pill(active)}
+                onClick={() => {
+                  setTab(t);
+                  setDunningSub('ALL');
+                }}
+              >
+                <span>{t === 'ALL' ? (isDe ? 'Alle' : 'All') : STATUS_LABEL[t][isDe ? 'de' : 'en']}</span>
+                <span style={bubble(n, active)}>{n}</span>
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Dunning sub-row */}
+        {tab === 'DUNNING' && (
+          <div style={{ display: 'flex', gap: '0.35rem', flexWrap: 'wrap', paddingLeft: '0.5rem', borderLeft: '3px solid #fecaca' }}>
+            {(['ALL', 1, 2, 3, 4, 5] as DunningSub[]).map((s) => {
+              const active = dunningSub === s;
+              const n = s === 'ALL' ? counts.DUNNING || 0 : counts[`D${s}`] || 0;
+              return (
+                <button key={String(s)} type="button" style={{ ...pill(active), padding: '0.3rem 0.65rem', fontSize: '0.75rem' }} onClick={() => setDunningSub(s)}>
+                  <span>{s === 'ALL' ? (isDe ? 'Alle' : 'All') : STAGE_LABEL[s][isDe ? 'de' : 'en']}</span>
+                  <span style={bubble(n, active)}>{n}</span>
+                </button>
+              );
+            })}
+          </div>
+        )}
+
+        {loading && invoices.length === 0 && <div style={{ color: '#64748b', fontSize: '0.85rem' }}>{isDe ? 'Lädt…' : 'Loading…'}</div>}
+        {!loading && groups.length === 0 && (
+          <div style={{ padding: '2rem', textAlign: 'center', color: '#94a3b8', fontSize: '0.85rem', border: '1px dashed #e2e8f0', borderRadius: '0.75rem' }}>
+            {invoices.length === 0
+              ? isDe ? 'Noch keine Rechnungen. Rechts eine neue Rechnung anlegen.' : 'No invoices yet. Create a new invoice on the right.'
+              : isDe ? 'Keine Rechnungen in dieser Ansicht.' : 'No invoices in this view.'}
+          </div>
+        )}
+
+        {/* Client groups */}
+        {groups.map((g) => {
+          const isCollapsed = !!collapsed[g.client_id];
+          const flagged = g.overdueCount >= flagCount;
+          const worstColor = g.worst ? STATUS_COLOR[g.worst.admin_status] : STATUS_COLOR.OPEN;
+          return (
+            <div key={g.client_id} style={{ border: `1px solid ${flagged ? '#fca5a5' : '#e2e8f0'}`, borderRadius: '0.85rem', overflow: 'visible', background: flagged ? '#fffafa' : '#ffffff' }}>
+              <button
+                type="button"
+                onClick={() => setCollapsed((p) => ({ ...p, [g.client_id]: !isCollapsed }))}
+                style={{ width: '100%', display: 'flex', alignItems: 'center', gap: '0.75rem', padding: '0.75rem 1rem', background: 'transparent', border: 'none', cursor: 'pointer', textAlign: 'left', flexWrap: 'wrap' }}
+              >
+                {isCollapsed ? <ChevronRight size={16} color="#64748b" /> : <ChevronDown size={16} color="#64748b" />}
+                {flagged && <span title={isDe ? 'Mandant markiert' : 'Client flagged'} style={{ width: 9, height: 9, borderRadius: 999, background: '#dc2626', display: 'inline-block' }} />}
+                <span style={{ fontWeight: 800, color: '#0f172a', fontSize: '0.9rem' }}>{g.name}</span>
+                {g.number && <span style={{ color: '#64748b', fontSize: '0.78rem' }}>KdNr {g.number}</span>}
+                <span style={{ marginLeft: 'auto', display: 'flex', gap: '0.6rem', alignItems: 'center', fontSize: '0.78rem', color: '#475569', flexWrap: 'wrap' }}>
+                  <span>
+                    {g.all.length} {isDe ? 'Rechnungen' : 'invoices'}
+                  </span>
+                  <span style={{ fontWeight: 700, color: g.openAmount > 0 ? '#0f172a' : '#94a3b8' }}>
+                    {isDe ? 'Offen' : 'Open'} {money(g.openAmount)}
+                  </span>
+                  {g.worst && (
+                    <span style={{ padding: '1px 8px', borderRadius: 6, background: worstColor.bg, color: worstColor.fg, border: `1px solid ${worstColor.border}`, fontWeight: 800 }}>
+                      {statusText(g.worst)}
+                      {g.worst.days_overdue > 0 ? ` · ${g.worst.days_overdue} ${isDe ? 'T.' : 'd'}` : ''}
+                    </span>
+                  )}
+                </span>
+              </button>
+
+              {!isCollapsed && (
+                <div style={{ borderTop: '1px solid #f1f5f9' }}>
+                  {g.shown.map((i) => {
+                    const col = STATUS_COLOR[i.admin_status];
+                    const busy = busyId === i.id;
+                    const closed = ['PAID', 'CREDITED', 'CANCELLED', 'OFFSET'].includes(i.admin_status);
+                    return (
+                      <div key={i.id} style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', padding: '0.6rem 1rem', borderTop: '1px solid #f8fafc', flexWrap: 'wrap', opacity: busy ? 0.6 : 1 }}>
+                        <FileText size={15} color="#94a3b8" />
+                        <div style={{ minWidth: 150, flex: '1 1 180px' }}>
+                          <div style={{ fontWeight: 700, color: '#0f172a', fontSize: '0.82rem' }}>
+                            {i.invoice_number} · {i.title}
+                          </div>
+                          <div style={{ fontSize: '0.72rem', color: '#64748b' }}>
+                            {isDe ? 'Fällig' : 'Due'} {formatDate(i.due_date)}
+                            {i.days_overdue > 0 ? ` · ${i.days_overdue} ${isDe ? 'Tage überfällig' : 'days overdue'}` : ''}
+                            {' · '}
+                            <span style={{ color: '#94a3b8' }}>
+                              {isDe ? 'In der App:' : 'In the app:'} {appText(i)}
+                            </span>
+                          </div>
+                        </div>
+                        <div style={{ fontWeight: 800, color: '#0f172a', fontSize: '0.85rem', minWidth: 90, textAlign: 'right' }}>{money(i.amount)}</div>
+                        <span style={{ padding: '2px 8px', borderRadius: 6, background: col.bg, color: col.fg, border: `1px solid ${col.border}`, fontSize: '0.72rem', fontWeight: 800, minWidth: 80, textAlign: 'center' }}>
+                          {statusText(i)}
+                        </span>
+                        <div style={{ display: 'flex', gap: '0.35rem', alignItems: 'center', position: 'relative', flexWrap: 'wrap' }}>
+                          {i.admin_status === 'DRAFT' && (
+                            <button type="button" disabled={busy} style={smallBtn('dark')} onClick={() => act(i, 'send')}>
+                              <Send size={12} /> {isDe ? 'Senden' : 'Send'}
+                            </button>
+                          )}
+                          {i.next_stage && (
+                            <button
+                              type="button"
+                              disabled={busy}
+                              style={smallBtn(i.next_stage_due ? 'amber' : 'default')}
+                              title={
+                                isDe
+                                  ? `Vorgeschlagen ab Tag ${i.next_stage_day} nach Fälligkeit`
+                                  : `Suggested from day ${i.next_stage_day} after due date`
+                              }
+                              onClick={() => act(i, 'next')}
+                            >
+                              → {STAGE_LABEL[i.next_stage][isDe ? 'de' : 'en']}
+                            </button>
+                          )}
+                          {!closed && i.admin_status !== 'DRAFT' && (
+                            <button type="button" disabled={busy} style={smallBtn('green')} onClick={() => act(i, 'PAID')}>
+                              {isDe ? 'Bezahlt' : 'Paid'}
+                            </button>
+                          )}
+                          {closed && (
+                            <button type="button" disabled={busy} style={smallBtn()} onClick={() => act(i, 'REOPEN')}>
+                              <RotateCcw size={12} /> {isDe ? 'Wieder öffnen' : 'Reopen'}
+                            </button>
+                          )}
+                          {!closed && (
+                            <>
+                              <button type="button" disabled={busy} style={smallBtn()} onClick={() => setMoreOpenId(moreOpenId === i.id ? null : i.id)}>
+                                {isDe ? 'Mehr …' : 'More …'}
+                              </button>
+                              {moreOpenId === i.id && (
+                                <div style={{ position: 'absolute', right: 0, top: '110%', zIndex: 20, background: '#ffffff', border: '1px solid #e2e8f0', borderRadius: '0.6rem', boxShadow: '0 8px 24px rgba(15,23,42,0.12)', padding: '0.3rem', minWidth: 160 }}>
+                                  {(['CREDITED', 'CANCELLED', 'OFFSET'] as const).map((s) => (
+                                    <button
+                                      key={s}
+                                      type="button"
+                                      onClick={() => act(i, s)}
+                                      style={{ display: 'block', width: '100%', textAlign: 'left', padding: '0.45rem 0.6rem', border: 'none', background: 'transparent', cursor: 'pointer', fontSize: '0.8rem', color: '#0f172a', borderRadius: '0.4rem' }}
+                                    >
+                                      {STATUS_LABEL[s][isDe ? 'de' : 'en']}
+                                    </button>
+                                  ))}
+                                </div>
+                              )}
+                            </>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          );
+        })}
+      </div>
+
+      {/* RIGHT: new invoice */}
+      <div style={{ flex: '0 1 320px', minWidth: 280, background: '#ffffff', borderRadius: '1rem', padding: '1.25rem', border: '1px solid #e2e8f0', display: 'flex', flexDirection: 'column', gap: '0.8rem', position: 'sticky', top: '1rem' }}>
+        <h3 style={{ margin: 0, fontSize: '1rem', fontWeight: 800, color: '#0f172a' }}>{isDe ? 'Neue Rechnung' : 'New invoice'}</h3>
+        <label style={{ fontSize: '0.75rem', fontWeight: 700, color: '#475569' }}>
+          {isDe ? 'Mandant' : 'Client'}
+          <select value={formClient} onChange={(e) => setFormClient(e.target.value)} style={{ ...inputStyle, marginTop: 4 }}>
+            <option value="">{isDe ? '— Mandant wählen —' : '— Choose client —'}</option>
+            {clients.map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.client_number ? `${c.client_number} · ` : ''}
+                {c.name}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label style={{ fontSize: '0.75rem', fontWeight: 700, color: '#475569' }}>
+          {isDe ? 'Leistung' : 'Service'}
+          <input value={formService} onChange={(e) => setFormService(e.target.value)} placeholder={isDe ? 'z. B. Finanzbuchhaltung 11/2026' : 'e.g. Bookkeeping 11/2026'} style={{ ...inputStyle, marginTop: 4 }} />
+        </label>
+        <label style={{ fontSize: '0.75rem', fontWeight: 700, color: '#475569' }}>
+          {isDe ? 'Betrag (EUR)' : 'Amount (EUR)'}
+          <input value={formAmount} onChange={(e) => setFormAmount(e.target.value)} inputMode="decimal" placeholder="0,00" style={{ ...inputStyle, marginTop: 4 }} />
+        </label>
+        <label style={{ fontSize: '0.75rem', fontWeight: 700, color: '#475569' }}>
+          {isDe ? 'Fällig am' : 'Due date'}
+          <input type="date" value={formDue} onChange={(e) => setFormDue(e.target.value)} style={{ ...inputStyle, marginTop: 4 }} />
+        </label>
+        <button type="button" disabled={saving} onClick={() => submitNew(true)} style={{ ...smallBtn('dark'), justifyContent: 'center', padding: '0.6rem', fontSize: '0.85rem' }}>
+          <Send size={14} /> {isDe ? 'An Mandant senden' : 'Send to client'}
+        </button>
+        <button type="button" disabled={saving} onClick={() => submitNew(false)} style={{ ...smallBtn(), justifyContent: 'center', padding: '0.6rem', fontSize: '0.85rem' }}>
+          {isDe ? 'Als Entwurf speichern' : 'Save as draft'}
+        </button>
+        <div style={{ fontSize: '0.72rem', color: '#94a3b8', lineHeight: 1.4 }}>
+          {isDe
+            ? `Entwürfe sind für den Mandanten nicht sichtbar. Mahnstufen werden ab Tag ${stageDays.join(' / ')} nach Fälligkeit vorgeschlagen (Button wird gelb).`
+            : `Drafts are not visible to the client. Dunning stages are suggested from day ${stageDays.join(' / ')} after the due date (button turns amber).`}
+        </div>
+      </div>
+    </div>
+  );
+};
+
+export default AdminInvoicesPanel;

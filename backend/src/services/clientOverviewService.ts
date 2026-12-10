@@ -666,9 +666,10 @@ export const clientOverviewService = {
           `SELECT id, client_id, invoice_number, title, service_description, amount, currency,
                   to_char(invoice_date, 'YYYY-MM-DD') AS invoice_date,
                   to_char(due_date, 'YYYY-MM-DD') AS due_date,
-                  is_paid
+                  is_paid, dunning_stage
            FROM fintax_invoices
-           WHERE client_id = $1`,
+           WHERE client_id = $1
+             AND COALESCE(record_status, 'SENT') NOT IN ('DRAFT', 'CREDITED', 'CANCELLED', 'OFFSET')`,
           [rec.client_id]
         ),
         new Promise<null>((r) => setTimeout(() => r(null), 1000)),
@@ -691,6 +692,7 @@ export const clientOverviewService = {
               invoice_date: row.invoice_date,
               due_date: row.due_date,
               is_paid: Boolean(row.is_paid),
+              dunning_stage: row.dunning_stage,
             },
             now
           );

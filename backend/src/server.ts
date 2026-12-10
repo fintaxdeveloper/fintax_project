@@ -7242,7 +7242,7 @@ app.get('/api/fintax-invoices', async (req, res) => {
 app.get('/api/fintax-invoices/:id', async (req, res) => {
   try {
     const inv = await fintaxInvoiceService.getInvoiceById(req.params.id);
-    if (!inv) {
+    if (!inv || String(inv.record_status || '').toUpperCase() === 'DRAFT') {
       return res.status(404).json({ success: false, error: 'Invoice not found' });
     }
     res.json({ success: true, invoice: inv });
@@ -7282,14 +7282,80 @@ app.post('/api/fintax-invoices/:id/mark-paid', async (req, res) => {
   }
 });
 
-app.post('/api/fintax-invoices/seed-demo', async (req, res) => {
+app.post('/api/fintax-invoices/seed-demo', (_req, res) => {
+  // Demo invoices are disabled (real data only). Create invoices in Admin → Invoices.
+  res.status(410).json({ success: false, error: 'Demo invoices are disabled. Create invoices in Admin → Invoices.' });
+});
+
+// --- ADMIN INVOICES (Admin → Invoices; /api/admin is ADMIN-only) ---
+app.get('/api/admin/invoices', async (_req, res) => {
   try {
-    const clientId = req.body?.client_id || 'user_1795200870309_dbp9';
-    await fintaxInvoiceService.seedDemoInvoicesIfEmpty(clientId);
-    const summary = await fintaxInvoiceService.getInvoicesSummaryForClient(clientId);
-    res.json({ success: true, seeded: true, summary });
+    const data = await fintaxInvoiceService.listAllForAdmin();
+    res.json({ success: true, ...data });
+  } catch (err: any) {
+    console.error('[admin-invoices] error:', err);
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+app.post('/api/admin/invoices', async (req: AuthenticatedRequest, res) => {
+  try {
+    const clientId = String(req.body?.client_id || '').trim();
+    const service = String(req.body?.service || '').trim();
+    const amount = Number(String(req.body?.amount ?? '').replace(',', '.'));
+    const dueDate = String(req.body?.due_date || '').trim();
+    if (!clientId) return res.status(400).json({ success: false, error: 'Please choose a client.' });
+    if (!service) return res.status(400).json({ success: false, error: 'Please enter the service.' });
+    if (!Number.isFinite(amount) || amount <= 0) return res.status(400).json({ success: false, error: 'Please enter a valid amount.' });
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(dueDate)) return res.status(400).json({ success: false, error: 'Please enter a due date.' });
+    const client = await pool.query(`SELECT id FROM users WHERE id = $1 AND role = 'CLIENT' LIMIT 1`, [clientId]);
+    if (client.rowCount === 0) return res.status(400).json({ success: false, error: 'Client not found.' });
+    const invoice = await fintaxInvoiceService.createInvoice({
+      client_id: clientId,
+      service,
+      amount,
+      due_date: dueDate,
+      send: req.body?.send !== false,
+      created_by: req.user?.id,
+    });
+    res.json({ success: true, invoice });
+  } catch (err: any) {
+    console.error('[admin-invoices] create error:', err);
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+app.post('/api/admin/invoices/:id/send', async (req, res) => {
+  try {
+    const invoice = await fintaxInvoiceService.sendDraft(String(req.params.id));
+    if (!invoice) return res.status(404).json({ success: false, error: 'Draft not found.' });
+    res.json({ success: true, invoice });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+app.post('/api/admin/invoices/:id/next-stage', async (req, res) => {
+  try {
+    const invoice = await fintaxInvoiceService.nextDunningStage(String(req.params.id));
+    if (!invoice) return res.status(404).json({ success: false, error: 'Invoice not found.' });
+    res.json({ success: true, invoice });
+  } catch (err: any) {
+    res.status(400).json({ success: false, error: err.message });
+  }
+});
+
+app.post('/api/admin/invoices/:id/status', async (req: AuthenticatedRequest, res) => {
+  try {
+    const invoice = await fintaxInvoiceService.setFinalStatus(
+      String(req.params.id),
+      String(req.body?.status || ''),
+      req.user?.email || req.user?.id || 'admin'
+    );
+    if (!invoice) return res.status(404).json({ success: false, error: 'Invoice not found.' });
+    res.json({ success: true, invoice });
+  } catch (err: any) {
+    res.status(400).json({ success: false, error: err.message });
   }
 });
 

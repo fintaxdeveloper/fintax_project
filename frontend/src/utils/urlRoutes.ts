@@ -43,6 +43,7 @@ export const ADMIN_TAB_SLUG: Record<AdminTabType, string> = {
   DELETIONS: 'deletions',
   FOLDERS: 'folders',
   AUDIT: 'audit',
+  INVOICES: 'invoices',
   COMPANY_DETAILS: 'company-details',
 };
 

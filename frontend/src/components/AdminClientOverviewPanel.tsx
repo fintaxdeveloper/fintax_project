@@ -165,11 +165,12 @@ export const AdminClientOverviewPanel: React.FC<{
   onOpenCorrespondence?: (clientId: string) => void;
   onOpenBookkeeping?: (clientId: string) => void;
   onOpenPayroll?: (clientId: string) => void;
+  onOpenInvoices?: (clientId: string) => void;
   onOpenClientFolders?: (clientName: string) => void;
   onActiveCountChange?: (count: number) => void;
   /** Reports the open client page (or null for the list), so the portal can keep the client menu on top. */
   onClientPageChange?: (client: { id: string; name: string; number: string } | null) => void;
-}> = ({ lang, onOpenCompanyDetails, onOpenTodos, onOpenCrm, onOpenContracts, onOpenCorrespondence, onOpenBookkeeping, onOpenPayroll, onOpenClientFolders, onActiveCountChange, onClientPageChange }) => {
+}> = ({ lang, onOpenCompanyDetails, onOpenTodos, onOpenCrm, onOpenContracts, onOpenCorrespondence, onOpenBookkeeping, onOpenPayroll, onOpenInvoices, onOpenClientFolders, onActiveCountChange, onClientPageChange }) => {
   const isDe = lang === 'de';
   const { token } = useAuth();
   const { success, error, info } = useSnackbar();
@@ -989,7 +990,7 @@ export const AdminClientOverviewPanel: React.FC<{
 
               <button
                 type="button"
-                onClick={() => info(`${c.name} — ${c.unpaid_invoices_count} unpaid (${c.worst_invoice_stage})`)}
+                onClick={() => (onOpenInvoices ? onOpenInvoices(c.client_id) : info(`${c.name} — ${c.unpaid_invoices_count} unpaid (${c.worst_invoice_stage})`))}
                 style={{
                   display: 'inline-flex',
                   alignItems: 'center',

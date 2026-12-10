@@ -25,7 +25,7 @@ import {
 
 export type ClientTabType = 'OVERVIEW' | 'FORMATION' | 'ACCOUNTING' | 'PAYROLL' | 'CORRESPONDENCE' | 'VAULT';
 
-export type AdminTabType = 'CLIENT_OVERVIEW' | 'TODOS' | 'CRM' | 'CALENDAR' | 'CONTRACTS' | 'CORRESPONDENCE' | 'BOOKKEEPING' | 'PAYROLL' | 'USERS' | 'ASSIGNMENTS' | 'DELETIONS' | 'FOLDERS' | 'AUDIT' | 'COMPANY_DETAILS';
+export type AdminTabType = 'CLIENT_OVERVIEW' | 'TODOS' | 'CRM' | 'CALENDAR' | 'CONTRACTS' | 'CORRESPONDENCE' | 'BOOKKEEPING' | 'PAYROLL' | 'USERS' | 'ASSIGNMENTS' | 'DELETIONS' | 'FOLDERS' | 'AUDIT' | 'COMPANY_DETAILS' | 'INVOICES';
 
 interface SidebarProps {
   lang: Language;
@@ -333,6 +333,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
               active={adminTab === 'PAYROLL'}
               collapsed={collapsed}
               onClick={() => handleAdminTab('PAYROLL')}
+            />
+            <NavItem
+              icon={<Receipt size={18} />}
+              label={lang === 'de' ? 'Rechnungen' : 'Invoices'}
+              active={adminTab === 'INVOICES'}
+              collapsed={collapsed}
+              onClick={() => handleAdminTab('INVOICES')}
             />
             <NavItem
               icon={<FileCheck2 size={18} />}

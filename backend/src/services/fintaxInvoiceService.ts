@@ -18,9 +18,46 @@ export interface FinTaxInvoiceRecord {
   pdf_path?: string | null;
   push_notified_overdue?: boolean;
   push_notified_reminder?: boolean;
+  /** DRAFT (not visible to the client) | SENT | CREDITED | CANCELLED | OFFSET. Paid = is_paid. */
+  record_status?: string | null;
+  /** 0 none, 1 payment reminder, 2 dunning 1, 3 dunning 2, 4 dunning 3, 5 sent to collection */
+  dunning_stage?: number | null;
   created_at?: string;
   updated_at?: string;
 }
+
+export type AdminInvoiceStatus = 'DRAFT' | 'OPEN' | 'OVERDUE' | 'DUNNING' | 'PAID' | 'CREDITED' | 'CANCELLED' | 'OFFSET';
+
+export const DUNNING_STAGE_KEYS = ['', 'PAYMENT_REMINDER', 'DUNNING_1', 'DUNNING_2', 'DUNNING_3', 'COLLECTION'] as const;
+
+/** Days after the due date when the next dunning stage is suggested (Settings). Override: INVOICE_DUNNING_DAYS="7,14,28,42,56" */
+export function invoiceSettings() {
+  const parsed = String(process.env.INVOICE_DUNNING_DAYS || '')
+    .split(',')
+    .map((x) => parseInt(x.trim(), 10))
+    .filter((n) => Number.isFinite(n) && n >= 0);
+  const days = parsed.length === 5 ? parsed : [7, 14, 28, 42, 56];
+  const flagN = parseInt(String(process.env.INVOICE_FLAG_OVERDUE_COUNT || ''), 10);
+  return {
+    stage_days: { 1: days[0], 2: days[1], 3: days[2], 4: days[3], 5: days[4] } as Record<number, number>,
+    flag_overdue_count: Number.isFinite(flagN) && flagN > 0 ? flagN : 2,
+  };
+}
+
+export interface AdminInvoiceView extends FinTaxInvoiceRecord {
+  admin_status: AdminInvoiceStatus;
+  dunning_stage: number;
+  dunning_stage_key: string;
+  days_overdue: number;
+  next_stage: number | null;
+  next_stage_key: string | null;
+  next_stage_day: number | null;
+  next_stage_due: boolean;
+  client_name?: string;
+  client_number?: string;
+}
+
+const CLOSED_STATUSES = ['CREDITED', 'CANCELLED', 'OFFSET'];
 
 export interface FinTaxInvoiceView extends FinTaxInvoiceRecord {
   status: FinTaxInvoiceStatus;
@@ -84,6 +121,11 @@ export const fintaxInvoiceService = {
         );
         CREATE INDEX IF NOT EXISTS idx_fintax_inv_client ON fintax_invoices(client_id);
         CREATE INDEX IF NOT EXISTS idx_fintax_inv_num ON fintax_invoices(invoice_number);
+        ALTER TABLE fintax_invoices ADD COLUMN IF NOT EXISTS record_status VARCHAR(20) DEFAULT 'SENT';
+        ALTER TABLE fintax_invoices ADD COLUMN IF NOT EXISTS dunning_stage INT DEFAULT 0;
+        ALTER TABLE fintax_invoices ADD COLUMN IF NOT EXISTS sent_at TIMESTAMP;
+        ALTER TABLE fintax_invoices ADD COLUMN IF NOT EXISTS dunning_changed_at TIMESTAMP;
+        ALTER TABLE fintax_invoices ADD COLUMN IF NOT EXISTS created_by VARCHAR(64);
       `);
       tableInitialized = true;
     } catch (err: any) {
@@ -110,7 +152,17 @@ export const fintaxInvoiceService = {
     let statusBannerDe: string | undefined;
     let statusBannerEn: string | undefined;
 
-    if (inv.is_paid) {
+    const recordStatus = String(inv.record_status || 'SENT').toUpperCase();
+    const stage = Number(inv.dunning_stage || 0);
+    if (CLOSED_STATUSES.includes(recordStatus)) {
+      // Credited / cancelled / offset: no longer open (shown as such in the app)
+      status = 'PAID';
+      const de: Record<string, string> = { CREDITED: 'Gutgeschrieben', CANCELLED: 'Storniert', OFFSET: 'Verrechnet' };
+      const en: Record<string, string> = { CREDITED: 'Credited', CANCELLED: 'Cancelled', OFFSET: 'Offset' };
+      dueBadgeDe = de[recordStatus];
+      dueBadgeEn = en[recordStatus];
+      badgeColorHex = '#64748B';
+    } else if (inv.is_paid) {
       status = 'PAID';
       dueBadgeDe = 'Bezahlt';
       dueBadgeEn = 'Paid';
@@ -129,7 +181,19 @@ export const fintaxInvoiceService = {
         dueBadgeEn = `Due in ${dueInDays} ${dueInDays === 1 ? 'day' : 'days'}`;
         badgeColorHex = dueInDays <= 3 ? '#F59E0B' : '#0284C7';
       }
-    } else if (diffDays >= 1 && diffDays <= 7) {
+    } else if (stage > 0) {
+      // Dunning stage set by staff: Open; Overdue (= payment reminder); Dunning 1/2/3; collection shown as last dunning
+      // App mapping: payment reminder is shown as Overdue, dunning 1–3 / collection as dunning
+      status = stage === 1 ? 'OVERDUE' : 'REMINDER';
+      daysOverdue = Math.max(diffDays, 0);
+      const stageDe = ['', 'Zahlungserinnerung', 'Mahnung 1', 'Mahnung 2', 'Mahnung 3', 'Mahnung 3 (Inkasso angekündigt)'][Math.min(stage, 5)];
+      const stageEn = ['', 'Payment reminder', 'Dunning 1', 'Dunning 2', 'Dunning 3', 'Dunning 3 (collection announced)'][Math.min(stage, 5)];
+      dueBadgeDe = `${stageDe} · ${daysOverdue} Tage überfällig`;
+      dueBadgeEn = `${stageEn} · ${daysOverdue} days overdue`;
+      badgeColorHex = stage === 1 ? '#F59E0B' : '#DC2626';
+      statusBannerDe = `${stageDe}: Die Rechnung ist überfällig. Bitte zahlen Sie umgehend.`;
+      statusBannerEn = `${stageEn}: the invoice is overdue. Please pay immediately.`;
+    } else if (diffDays >= 1) {
       status = 'OVERDUE';
       daysOverdue = diffDays;
       dueBadgeDe = `${daysOverdue} ${daysOverdue === 1 ? 'Tag' : 'Tage'} überfällig`;
@@ -137,14 +201,6 @@ export const fintaxInvoiceService = {
       badgeColorHex = '#F59E0B'; // Amber
       statusBannerDe = 'Die Zahlungsfrist ist abgelaufen. Bitte überweisen Sie den Betrag. Falls sich Ihre Zahlung überschnitten hat, ist nichts weiter zu tun.';
       statusBannerEn = 'The payment deadline has passed. Please transfer the amount. If your payment crossed with this, no action is needed.';
-    } else {
-      status = 'REMINDER';
-      daysOverdue = diffDays;
-      dueBadgeDe = `${daysOverdue} Tage überfällig`;
-      dueBadgeEn = `${daysOverdue} days overdue`;
-      badgeColorHex = '#DC2626'; // Red
-      statusBannerDe = 'Mahnung: Die Rechnung ist mehr als 7 Tage überfällig. Bitte zahlen Sie umgehend.';
-      statusBannerEn = 'Reminder: the invoice is more than 7 days overdue. Please pay immediately.';
     }
 
     return {
@@ -275,16 +331,16 @@ export const fintaxInvoiceService = {
 
   async getInvoicesSummaryForClient(clientId: string): Promise<FinTaxInvoicesSummary> {
     await this.initTables();
-    await this.seedDemoInvoicesIfEmpty(clientId);
+    // No automatic demo invoices any more (real data only). Drafts are not visible to the client.
 
     const res = await pool.query(
       `SELECT id, client_id, invoice_number, title, service_description, amount, currency,
               to_char(invoice_date, 'YYYY-MM-DD') AS invoice_date,
               to_char(due_date, 'YYYY-MM-DD') AS due_date,
               is_paid, paid_at, paid_by, pdf_path,
-              push_notified_overdue, push_notified_reminder
+              push_notified_overdue, push_notified_reminder, record_status, dunning_stage
        FROM fintax_invoices
-       WHERE client_id = $1
+       WHERE client_id = $1 AND COALESCE(record_status, 'SENT') <> 'DRAFT'
        ORDER BY due_date ASC`,
       [clientId]
     );
@@ -308,6 +364,8 @@ export const fintaxInvoiceService = {
           pdf_path: row.pdf_path,
           push_notified_overdue: row.push_notified_overdue,
           push_notified_reminder: row.push_notified_reminder,
+          record_status: row.record_status,
+          dunning_stage: row.dunning_stage,
         },
         now
       )
@@ -322,7 +380,7 @@ export const fintaxInvoiceService = {
 
     for (const inv of invoices) {
       if (inv.status === 'PAID') {
-        paidCount++;
+        if (!CLOSED_STATUSES.includes(String(inv.record_status || '').toUpperCase())) paidCount++;
       } else {
         stillToPay += inv.amount;
         if (inv.status === 'OPEN') {
@@ -376,7 +434,7 @@ export const fintaxInvoiceService = {
       `SELECT id, client_id, invoice_number, title, service_description, amount, currency,
               to_char(invoice_date, 'YYYY-MM-DD') AS invoice_date,
               to_char(due_date, 'YYYY-MM-DD') AS due_date,
-              is_paid, paid_at, paid_by, pdf_path
+              is_paid, paid_at, paid_by, pdf_path, record_status, dunning_stage
        FROM fintax_invoices
        WHERE id = $1`,
       [id]
@@ -397,7 +455,181 @@ export const fintaxInvoiceService = {
       paid_at: row.paid_at,
       paid_by: row.paid_by,
       pdf_path: row.pdf_path,
+      record_status: row.record_status,
+      dunning_stage: row.dunning_stage,
     });
+  },
+
+  /** Admin view of one invoice: full status set (Draft … Offset) and the suggested next dunning stage. */
+  toAdminView(row: any, now = new Date()): AdminInvoiceView {
+    const settings = invoiceSettings();
+    const recordStatus = String(row.record_status || 'SENT').toUpperCase();
+    const stage = Math.min(Math.max(Number(row.dunning_stage || 0), 0), 5);
+    const due = new Date(`${row.due_date}T00:00:00`);
+    const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    const daysOverdue = Math.max(Math.round((today.getTime() - due.getTime()) / 86400000), 0);
+    let admin_status: AdminInvoiceStatus;
+    if (recordStatus === 'DRAFT') admin_status = 'DRAFT';
+    else if (CLOSED_STATUSES.includes(recordStatus)) admin_status = recordStatus as AdminInvoiceStatus;
+    else if (row.is_paid) admin_status = 'PAID';
+    else if (stage > 0) admin_status = 'DUNNING';
+    else if (daysOverdue > 0) admin_status = 'OVERDUE';
+    else admin_status = 'OPEN';
+    const canEscalate = ['OVERDUE', 'DUNNING'].includes(admin_status) && stage < 5;
+    const next = canEscalate ? stage + 1 : null;
+    const nextDay = next ? settings.stage_days[next] : null;
+    return {
+      id: row.id,
+      client_id: row.client_id,
+      invoice_number: row.invoice_number,
+      title: row.title,
+      service_description: row.service_description || undefined,
+      amount: Number(row.amount || 0),
+      currency: row.currency || 'EUR',
+      invoice_date: row.invoice_date,
+      due_date: row.due_date,
+      is_paid: Boolean(row.is_paid),
+      paid_at: row.paid_at,
+      record_status: recordStatus,
+      admin_status,
+      dunning_stage: stage,
+      dunning_stage_key: DUNNING_STAGE_KEYS[stage],
+      days_overdue: ['OVERDUE', 'DUNNING'].includes(admin_status) ? daysOverdue : 0,
+      next_stage: next,
+      next_stage_key: next ? DUNNING_STAGE_KEYS[next] : null,
+      next_stage_day: nextDay,
+      next_stage_due: next !== null && nextDay !== null && daysOverdue >= nextDay,
+      client_name: row.client_name || undefined,
+      client_number: row.client_number || undefined,
+    };
+  },
+
+  async listAllForAdmin(): Promise<{ invoices: AdminInvoiceView[]; settings: ReturnType<typeof invoiceSettings> }> {
+    await this.initTables();
+    const res = await pool.query(
+      `SELECT i.id, i.client_id, i.invoice_number, i.title, i.service_description, i.amount, i.currency,
+              to_char(i.invoice_date, 'YYYY-MM-DD') AS invoice_date,
+              to_char(i.due_date, 'YYYY-MM-DD') AS due_date,
+              i.is_paid, i.paid_at, i.record_status, i.dunning_stage,
+              u.name AS client_name, u.client_number
+       FROM fintax_invoices i
+       LEFT JOIN users u ON u.id = i.client_id
+       ORDER BY i.due_date ASC`
+    );
+    const now = new Date();
+    return { invoices: res.rows.map((r: any) => this.toAdminView(r, now)), settings: invoiceSettings() };
+  },
+
+  async getAdminRow(id: string): Promise<any | null> {
+    const res = await pool.query(
+      `SELECT id, client_id, invoice_number, title, service_description, amount, currency,
+              to_char(invoice_date, 'YYYY-MM-DD') AS invoice_date,
+              to_char(due_date, 'YYYY-MM-DD') AS due_date,
+              is_paid, paid_at, record_status, dunning_stage
+       FROM fintax_invoices WHERE id = $1`,
+      [id]
+    );
+    return res.rows[0] || null;
+  },
+
+  /** Next free number R-<year>-<nnn> */
+  async nextInvoiceNumber(year: number): Promise<string> {
+    const res = await pool.query(
+      `SELECT invoice_number FROM fintax_invoices WHERE invoice_number LIKE $1`,
+      [`R-${year}-%`]
+    );
+    let max = 0;
+    for (const r of res.rows) {
+      const n = parseInt(String(r.invoice_number).split('-').pop() || '0', 10);
+      if (Number.isFinite(n) && n > max) max = n;
+    }
+    return `R-${year}-${String(max + 1).padStart(3, '0')}`;
+  },
+
+  async createInvoice(input: {
+    client_id: string;
+    service: string;
+    amount: number;
+    due_date: string;
+    send: boolean;
+    created_by?: string;
+  }): Promise<AdminInvoiceView> {
+    await this.initTables();
+    const now = new Date();
+    const pad = (n: number) => String(n).padStart(2, '0');
+    const today = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+    const number = await this.nextInvoiceNumber(now.getFullYear());
+    const id = `finv_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    await pool.query(
+      `INSERT INTO fintax_invoices (id, client_id, invoice_number, title, service_description, amount, currency,
+         invoice_date, due_date, is_paid, record_status, dunning_stage, sent_at, created_by)
+       VALUES ($1, $2, $3, $4, $4, $5, 'EUR', $6, $7, FALSE, $8, 0, $9, $10)`,
+      [
+        id,
+        input.client_id,
+        number,
+        input.service,
+        Math.round(input.amount * 100) / 100,
+        today,
+        input.due_date,
+        input.send ? 'SENT' : 'DRAFT',
+        input.send ? now.toISOString() : null,
+        input.created_by || null,
+      ]
+    );
+    console.log(`[Invoices] ${number} for ${input.client_id}: ${input.amount.toFixed(2)} EUR, ${input.send ? 'sent' : 'draft'}`);
+    return this.toAdminView(await this.getAdminRow(id));
+  },
+
+  async sendDraft(id: string): Promise<AdminInvoiceView | null> {
+    await this.initTables();
+    const r = await pool.query(
+      `UPDATE fintax_invoices SET record_status = 'SENT', sent_at = NOW(), updated_at = NOW()
+       WHERE id = $1 AND record_status = 'DRAFT' RETURNING id`,
+      [id]
+    );
+    if (r.rowCount === 0) return null;
+    return this.toAdminView(await this.getAdminRow(id));
+  },
+
+  /** "→ next stage": staff escalates one dunning stage (reminder … collection). */
+  async nextDunningStage(id: string): Promise<AdminInvoiceView | null> {
+    await this.initTables();
+    const row = await this.getAdminRow(id);
+    if (!row) return null;
+    const view = this.toAdminView(row);
+    if (!view.next_stage) throw new Error('This invoice cannot be escalated (not overdue, paid or already at collection).');
+    await pool.query(
+      `UPDATE fintax_invoices SET dunning_stage = $1, dunning_changed_at = NOW(), updated_at = NOW() WHERE id = $2`,
+      [view.next_stage, id]
+    );
+    // Push to the client / email to the team: follows once push notifications are live.
+    console.log(`[Invoices] ${row.invoice_number}: dunning stage ${view.dunning_stage} -> ${view.next_stage} (${view.next_stage_key})`);
+    return this.toAdminView(await this.getAdminRow(id));
+  },
+
+  /** Paid / Credited / Cancelled / Offset, or REOPEN (back to sent and unpaid). */
+  async setFinalStatus(id: string, status: string, by = 'admin'): Promise<AdminInvoiceView | null> {
+    await this.initTables();
+    const s = String(status || '').toUpperCase();
+    if (s === 'PAID') {
+      await pool.query(
+        `UPDATE fintax_invoices SET is_paid = TRUE, paid_at = NOW(), paid_by = $2, updated_at = NOW() WHERE id = $1`,
+        [id, by]
+      );
+    } else if (CLOSED_STATUSES.includes(s)) {
+      await pool.query(`UPDATE fintax_invoices SET record_status = $2, updated_at = NOW() WHERE id = $1`, [id, s]);
+    } else if (s === 'REOPEN') {
+      await pool.query(
+        `UPDATE fintax_invoices SET record_status = 'SENT', is_paid = FALSE, paid_at = NULL, paid_by = NULL, updated_at = NOW()
+         WHERE id = $1`,
+        [id]
+      );
+    } else {
+      throw new Error('Unknown status.');
+    }
+    const row = await this.getAdminRow(id);
+    return row ? this.toAdminView(row) : null;
   },
 
   async markAsPaid(id: string, isPaid = true, paidBy = 'admin'): Promise<FinTaxInvoiceView | null> {

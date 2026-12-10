@@ -13,6 +13,7 @@ import { AdminContractsQueuePanel } from '../components/AdminContractsQueuePanel
 import { AdminCorrespondenceQueuePanel } from '../components/AdminCorrespondenceQueuePanel';
 import { AdminBookkeepingPanel } from '../components/AdminBookkeepingPanel';
 import { AdminPayrollPanel } from '../components/AdminPayrollPanel';
+import { AdminInvoicesPanel } from '../components/AdminInvoicesPanel';
 import type { AdminTabType } from '../components/Sidebar';
 import { openAuthenticatedFileInNewTab, downloadAuthenticatedFile, fetchAuthenticatedBlobUrl } from '../utils/authFile';
 import {
@@ -136,6 +137,9 @@ export const AdminPortal: React.FC<{
   const [clientContext, setClientContext] = useState<{ id: string; name: string; number: string } | null>(null);
   // User Management shows only accounts created here (clients from "+ New client" live in the client list).
   const managedUsers = users.filter((u) => u.created_via !== 'NEW_CLIENT');
+  // Number of clients per team member (team dropdown in "+ New client"), keyed by lower-case name
+  const [teamClientCounts, setTeamClientCounts] = useState<Record<string, number>>({});
+  const clientCountFor = (u: UserItem) => teamClientCounts[String(u.name || '').trim().toLowerCase()] || 0;
   const [allDocuments, setAllDocuments] = useState<ClientDocItem[]>([]);
   const [logs, setLogs] = useState<AuditItem[]>([]);
   const [assignments, setAssignments] = useState<StaffAssignment[]>([]);
@@ -154,6 +158,7 @@ export const AdminPortal: React.FC<{
   const [selectedFibuClientId, setSelectedFibuClientId] = useState<string | null>(null);
   const [, setFibuOpenBadge] = useState<number>(0);
   const [selectedPayrollClientId, setSelectedPayrollClientId] = useState<string | null>(null);
+  const [selectedInvoiceClientId, setSelectedInvoiceClientId] = useState<string | null>(null);
   const [, setPayrollOpenBadge] = useState<number>(0);
 
   const [auditFilter, setAuditFilter] = useState('ALL');
@@ -255,6 +260,32 @@ export const AdminPortal: React.FC<{
   useEffect(() => {
     fetchData();
   }, [token]);
+
+  // User Management: count clients per team member from the client list
+  useEffect(() => {
+    if (activeTab !== 'USERS') return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const headers: Record<string, string> = {};
+        if (token) headers['Authorization'] = `Bearer ${token}`;
+        const res = await fetch(`${API_BASE}/admin/client-overview`, { headers });
+        if (!res.ok) return;
+        const data = await res.json();
+        const counts: Record<string, number> = {};
+        for (const c of Array.isArray(data?.clients) ? data.clients : []) {
+          const key = String(c?.team_member || '').trim().toLowerCase();
+          if (key) counts[key] = (counts[key] || 0) + 1;
+        }
+        if (!cancelled) setTeamClientCounts(counts);
+      } catch {
+        // counts stay as before
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [activeTab, token]);
 
   // Set default selection when users load
   useEffect(() => {
@@ -1487,6 +1518,7 @@ export const AdminPortal: React.FC<{
           { key: 'CORRESPONDENCE', label: isDe ? 'Korrespondenz' : 'Correspondence', active: activeTab === 'CORRESPONDENCE', go: () => { setSelectedCorrClientId(cid); setActiveTab('CORRESPONDENCE'); } },
           { key: 'BOOKKEEPING', label: isDe ? 'Buchhaltung' : 'Bookkeeping', active: activeTab === 'BOOKKEEPING', go: () => { setSelectedFibuClientId(cid); setActiveTab('BOOKKEEPING'); } },
           { key: 'PAYROLL', label: isDe ? 'Lohn' : 'Payroll', active: activeTab === 'PAYROLL', go: () => { setSelectedPayrollClientId(cid); setActiveTab('PAYROLL'); } },
+          { key: 'INVOICES', label: isDe ? 'Rechnungen' : 'Invoices', active: activeTab === 'INVOICES', go: () => { setSelectedInvoiceClientId(cid); setActiveTab('INVOICES'); } },
           { key: 'TODOS', label: isDe ? 'To-dos' : 'To-dos', active: activeTab === 'TODOS', go: () => { setSelectedTodoClientId(cid); setActiveTab('TODOS'); } },
           { key: 'CRM', label: 'CRM', active: activeTab === 'CRM', go: () => { setSelectedCrmClientId(cid); setActiveTab('CRM'); } },
           {
@@ -1588,6 +1620,11 @@ export const AdminPortal: React.FC<{
             setSelectedPayrollClientId(clientId);
             setActiveTab('PAYROLL');
           }}
+          onOpenInvoices={(clientId) => {
+            openFromClient(clientId);
+            setSelectedInvoiceClientId(clientId);
+            setActiveTab('INVOICES');
+          }}
           onOpenClientFolders={(clientName) => {
             const matched = clientFolderList.find((f) => f.toLowerCase().includes(clientName.toLowerCase()));
             if (matched) setSelectedClientForTree(matched);
@@ -1676,6 +1713,15 @@ export const AdminPortal: React.FC<{
         />
       )}
 
+      {/* TAB: INVOICES (RECHNUNGEN) */}
+      {activeTab === 'INVOICES' && (
+        <AdminInvoicesPanel
+          lang={lang}
+          initialClientId={selectedInvoiceClientId}
+          onClearInitialClient={() => setSelectedInvoiceClientId(null)}
+        />
+      )}
+
       {/* TAB 1: USERS & ROLES */}
       {activeTab === 'USERS' && (
         <div style={{ background: '#ffffff', borderRadius: '1rem', padding: '1.5rem', border: '1px solid #e2e8f0', display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
@@ -1715,18 +1761,15 @@ export const AdminPortal: React.FC<{
                 <tr style={{ background: '#f8fafc', borderBottom: '2px solid #e2e8f0', color: '#475569', fontSize: '0.75rem', textTransform: 'uppercase' }}>
                   <th style={{ padding: '0.75rem 1rem' }}>{isDe ? 'Name / Mandant' : 'Name / Client'}</th>
                   <th style={{ padding: '0.75rem 1rem' }}>{isDe ? 'E-Mail / Login' : 'Email / Login'}</th>
-                  <th style={{ padding: '0.75rem 1rem' }}>{isDe ? 'Mandantennummer' : 'Client Number'}</th>
+                  <th style={{ padding: '0.75rem 1rem' }}>{isDe ? 'Anzahl Mandanten' : 'Number of clients'}</th>
                   <th style={{ padding: '0.75rem 1rem' }}>{isDe ? 'Rolle & 2FA' : 'Role & 2FA'}</th>
-                  <th style={{ padding: '0.75rem 1rem' }}>{isDe ? 'Belege' : 'Documents'}</th>
                   <th style={{ padding: '0.75rem 1rem' }}>{isDe ? 'Status' : 'Status'}</th>
                   <th style={{ padding: '0.75rem 1rem', textAlign: 'right' }}>{isDe ? 'Aktionen' : 'Actions'}</th>
                 </tr>
               </thead>
               <tbody>
                 {managedUsers.map((u) => {
-                  const clientDocs = getClientDocs(u);
-                  const docCount = clientDocs.length;
-                  const resolvedNum = getClientNumber(u);
+                  const clientCount = clientCountFor(u);
 
                   return (
                     <tr
@@ -1759,8 +1802,8 @@ export const AdminPortal: React.FC<{
                         </div>
                       </td>
                       <td style={{ padding: '0.75rem 1rem', color: '#334155' }}>{u.email}</td>
-                      <td style={{ padding: '0.75rem 1rem', color: '#0284c7', fontWeight: 700 }}>
-                        {resolvedNum}
+                      <td style={{ padding: '0.75rem 1rem', color: clientCount > 0 ? '#0284c7' : '#94a3b8', fontWeight: 700 }}>
+                        {clientCount}
                       </td>
                       <td style={{ padding: '0.75rem 1rem' }}>
                         <span style={{
@@ -1772,25 +1815,6 @@ export const AdminPortal: React.FC<{
                           color: u.role === 'ADMIN' ? '#be185d' : u.role === 'STAFF' ? '#1d4ed8' : '#15803d',
                         }}>
                           {u.role} {u.role !== 'CLIENT' && (isDe ? '🔒 (2FA aktiv)' : '🔒 (2FA active)')}
-                        </span>
-                      </td>
-                      <td style={{ padding: '0.75rem 1rem' }}>
-                        <span
-                          style={{
-                            background: docCount > 0 ? '#eff6ff' : '#f8fafc',
-                            color: docCount > 0 ? '#1d4ed8' : '#64748b',
-                            border: docCount > 0 ? '1px solid #bfdbfe' : '1px solid #e2e8f0',
-                            padding: '0.25rem 0.65rem',
-                            borderRadius: '0.375rem',
-                            fontSize: '0.75rem',
-                            fontWeight: 700,
-                            display: 'inline-flex',
-                            alignItems: 'center',
-                            gap: '0.35rem',
-                          }}
-                        >
-                          <FileText size={13} />
-                          {docCount} {isDe ? (docCount === 1 ? 'Beleg' : 'Belege') : (docCount === 1 ? 'Doc' : 'Docs')}
                         </span>
                       </td>
                       <td style={{ padding: '0.75rem 1rem' }}>
@@ -1884,9 +1908,7 @@ export const AdminPortal: React.FC<{
           {/* Mobile & Tablet Native Card List for Users / Employees */}
           <div className="fintax-mobile-cards" style={{ display: 'none', flexDirection: 'column', gap: '0.75rem' }}>
             {managedUsers.map((u) => {
-              const clientDocs = getClientDocs(u);
-              const docCount = clientDocs.length;
-              const resolvedNum = getClientNumber(u);
+              const clientCount = clientCountFor(u);
               return (
                 <div
                   key={`card_${u.id}`}
@@ -1962,33 +1984,19 @@ export const AdminPortal: React.FC<{
                     }}>
                       {u.role} {u.role !== 'CLIENT' && '🔒 2FA'}
                     </span>
-                    {resolvedNum !== '—' && (
-                      <span style={{
-                        padding: '3px 8px',
-                        borderRadius: '6px',
-                        fontSize: '0.72rem',
-                        fontWeight: 700,
-                        background: '#f0f9ff',
-                        color: '#0284c7',
-                        border: '1px solid #bae6fd',
-                      }}>
-                        #{resolvedNum}
-                      </span>
-                    )}
                     <span style={{
                       padding: '3px 8px',
                       borderRadius: '6px',
                       fontSize: '0.72rem',
                       fontWeight: 700,
-                      background: docCount > 0 ? '#eff6ff' : '#f8fafc',
-                      color: docCount > 0 ? '#1d4ed8' : '#64748b',
-                      border: docCount > 0 ? '1px solid #bfdbfe' : '1px solid #e2e8f0',
+                      background: clientCount > 0 ? '#eff6ff' : '#f8fafc',
+                      color: clientCount > 0 ? '#1d4ed8' : '#64748b',
+                      border: clientCount > 0 ? '1px solid #bfdbfe' : '1px solid #e2e8f0',
                       display: 'inline-flex',
                       alignItems: 'center',
                       gap: '4px',
                     }}>
-                      <FileText size={12} />
-                      {docCount} {isDe ? (docCount === 1 ? 'Beleg' : 'Belege') : (docCount === 1 ? 'Doc' : 'Docs')}
+                      {clientCount} {isDe ? 'Mandanten' : clientCount === 1 ? 'client' : 'clients'}
                     </span>
                   </div>
 
