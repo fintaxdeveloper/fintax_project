@@ -167,7 +167,9 @@ export const AdminClientOverviewPanel: React.FC<{
   onOpenPayroll?: (clientId: string) => void;
   onOpenClientFolders?: (clientName: string) => void;
   onActiveCountChange?: (count: number) => void;
-}> = ({ lang, onOpenCompanyDetails, onOpenTodos, onOpenCrm, onOpenContracts, onOpenCorrespondence, onOpenBookkeeping, onOpenPayroll, onOpenClientFolders, onActiveCountChange }) => {
+  /** Reports the open client page (or null for the list), so the portal can keep the client menu on top. */
+  onClientPageChange?: (client: { id: string; name: string; number: string } | null) => void;
+}> = ({ lang, onOpenCompanyDetails, onOpenTodos, onOpenCrm, onOpenContracts, onOpenCorrespondence, onOpenBookkeeping, onOpenPayroll, onOpenClientFolders, onActiveCountChange, onClientPageChange }) => {
   const isDe = lang === 'de';
   const { token } = useAuth();
   const { success, error, info } = useSnackbar();
@@ -340,6 +342,28 @@ export const AdminClientOverviewPanel: React.FC<{
     const target = selectedClient ? `${CLIENTS_PATH}/${encodeURIComponent(String(selectedClient.client_number))}` : CLIENTS_PATH;
     if (p !== target) window.history.pushState(window.history.state, '', target);
   }, [selectedClient?.client_id]);
+
+  useEffect(() => {
+    if (!onClientPageChange) return;
+    if (selectedClient) {
+      onClientPageChange({ id: selectedClient.client_id, name: selectedClient.name, number: String(selectedClient.client_number || '') });
+    } else if (!pendingClientNo.current) {
+      onClientPageChange(null);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedClient?.client_id]);
+
+  // Sidebar "Client overview" clicked while a client page is open -> back to the list.
+  useEffect(() => {
+    const goHome = () => {
+      pendingClientNo.current = null;
+      setSelectedClient(null);
+      setHighlightedField(null);
+      setHighlightActionBar(false);
+    };
+    window.addEventListener('fintax:client-overview-home', goHome);
+    return () => window.removeEventListener('fintax:client-overview-home', goHome);
+  }, []);
 
   // Browser Back/Forward between the list and a client page.
   useEffect(() => {
@@ -702,9 +726,11 @@ export const AdminClientOverviewPanel: React.FC<{
           <button
             type="button"
             onClick={() => {
+              pendingClientNo.current = null;
               setSelectedClient(null);
               setHighlightedField(null);
               setHighlightActionBar(false);
+              window.scrollTo({ top: 0, behavior: 'smooth' });
             }}
             style={{
               display: 'inline-flex',

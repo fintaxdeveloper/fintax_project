@@ -131,6 +131,9 @@ export const AdminPortal: React.FC<{
   };
 
   const [users, setUsers] = useState<UserItem[]>([]);
+  // Client opened from the client page: keep its menu on top while moving between modules.
+  // Cleared when the user navigates through the sidebar.
+  const [clientContext, setClientContext] = useState<{ id: string; name: string; number: string } | null>(null);
   // User Management shows only accounts created here (clients from "+ New client" live in the client list).
   const managedUsers = users.filter((u) => u.created_via !== 'NEW_CLIENT');
   const [allDocuments, setAllDocuments] = useState<ClientDocItem[]>([]);
@@ -194,7 +197,7 @@ export const AdminPortal: React.FC<{
   const [showAddUserModal, setShowAddUserModal] = useState(false);
   const [newUserName, setNewUserName] = useState('');
   const [newUserEmail, setNewUserEmail] = useState('');
-  const [newUserRole, setNewUserRole] = useState<'CLIENT' | 'STAFF' | 'ADMIN'>('CLIENT');
+  const [newUserRole, setNewUserRole] = useState<'CLIENT' | 'STAFF' | 'ADMIN'>('STAFF');
   const [newUserClientNum, setNewUserClientNum] = useState('');
   const [newUserPassword, setNewUserPassword] = useState('client123');
 
@@ -512,6 +515,17 @@ export const AdminPortal: React.FC<{
       error(err?.message || (isDe ? 'Löschen fehlgeschlagen.' : 'Delete failed.'));
     }
   };
+
+  const openFromClient = (clientId: string) => {
+    const u = users.find((x) => x.id === clientId);
+    setClientContext({ id: clientId, name: u?.name || clientId, number: String(u?.client_number || '') });
+  };
+
+  useEffect(() => {
+    const clear = () => setClientContext(null);
+    window.addEventListener('fintax:sidebar-nav', clear);
+    return () => window.removeEventListener('fintax:sidebar-nav', clear);
+  }, []);
 
   // Assignment Handlers
   const handleAssignClient = async (e: React.FormEvent) => {
@@ -1464,32 +1478,113 @@ export const AdminPortal: React.FC<{
   return (
     <div className="fintax-portal-container" style={{ maxWidth: '1440px', margin: '0 auto', padding: '1.5rem', display: 'flex', flexDirection: 'column', gap: '1.5rem' }}>
 
+      {/* Client menu: stays on top while moving between modules opened from a client page */}
+      {clientContext && activeTab !== 'CLIENT_OVERVIEW' && (() => {
+        const cid = clientContext.id;
+        const items: { key: string; label: string; active: boolean; go: () => void }[] = [
+          { key: 'COMPANY_DETAILS', label: isDe ? 'Unternehmensdaten' : 'Company details', active: activeTab === 'COMPANY_DETAILS', go: () => setActiveTab('COMPANY_DETAILS') },
+          { key: 'CONTRACTS', label: isDe ? 'Verträge' : 'Contracts', active: activeTab === 'CONTRACTS', go: () => { setSelectedContractClientId(cid); setActiveTab('CONTRACTS'); } },
+          { key: 'CORRESPONDENCE', label: isDe ? 'Korrespondenz' : 'Correspondence', active: activeTab === 'CORRESPONDENCE', go: () => { setSelectedCorrClientId(cid); setActiveTab('CORRESPONDENCE'); } },
+          { key: 'BOOKKEEPING', label: isDe ? 'Buchhaltung' : 'Bookkeeping', active: activeTab === 'BOOKKEEPING', go: () => { setSelectedFibuClientId(cid); setActiveTab('BOOKKEEPING'); } },
+          { key: 'PAYROLL', label: isDe ? 'Lohn' : 'Payroll', active: activeTab === 'PAYROLL', go: () => { setSelectedPayrollClientId(cid); setActiveTab('PAYROLL'); } },
+          { key: 'TODOS', label: isDe ? 'To-dos' : 'To-dos', active: activeTab === 'TODOS', go: () => { setSelectedTodoClientId(cid); setActiveTab('TODOS'); } },
+          { key: 'CRM', label: 'CRM', active: activeTab === 'CRM', go: () => { setSelectedCrmClientId(cid); setActiveTab('CRM'); } },
+          {
+            key: 'FOLDERS',
+            label: 'Google Drive',
+            active: activeTab === 'FOLDERS',
+            go: () => {
+              const matched = clientFolderList.find((f) => f.toLowerCase().includes(clientContext.name.toLowerCase()));
+              if (matched) setSelectedClientForTree(matched);
+              setActiveTab('FOLDERS');
+            },
+          },
+        ];
+        return (
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: '0.5rem',
+              flexWrap: 'wrap',
+              padding: '0.75rem 1rem',
+              background: '#ffffff',
+              border: '1px solid #e2e8f0',
+              borderRadius: '0.9rem',
+            }}
+          >
+            <button
+              type="button"
+              onClick={() => {
+                if (clientContext.number) {
+                  window.history.pushState(window.history.state, '', `/admin/clients/${encodeURIComponent(clientContext.number)}`);
+                }
+                setActiveTab('CLIENT_OVERVIEW');
+              }}
+              style={{ padding: '0.45rem 0.85rem', borderRadius: '0.6rem', border: '1px solid #cbd5e1', background: '#f8fafc', fontWeight: 800, fontSize: '0.84rem', cursor: 'pointer', color: '#0f172a' }}
+            >
+              ← {clientContext.name}
+              {clientContext.number ? ` · KdNr ${clientContext.number}` : ''}
+            </button>
+            <span style={{ fontSize: '0.78rem', color: '#64748b', fontWeight: 600, marginLeft: '0.25rem' }}>
+              {isDe ? 'Eingänge aus der App:' : 'Items from the app:'}
+            </span>
+            {items.map((it) => (
+              <button
+                key={it.key}
+                type="button"
+                onClick={it.go}
+                style={{
+                  padding: '0.4rem 0.8rem',
+                  borderRadius: '0.6rem',
+                  border: it.active ? '1px solid #c4b5fd' : '1px solid #e2e8f0',
+                  background: it.active ? '#ede9fe' : '#ffffff',
+                  color: it.active ? '#5b21b6' : '#0f172a',
+                  fontWeight: 700,
+                  fontSize: '0.82rem',
+                  cursor: 'pointer',
+                }}
+              >
+                {it.label}
+              </button>
+            ))}
+          </div>
+        );
+      })()}
+
       {/* TAB: CLIENT OVERVIEW (Mandantenübersicht + Single Client Page) */}
       {activeTab === 'CLIENT_OVERVIEW' && (
         <AdminClientOverviewPanel
           lang={lang}
           onOpenCompanyDetails={() => setActiveTab('COMPANY_DETAILS')}
+          onClientPageChange={(c) => setClientContext(c)}
           onOpenTodos={(clientId) => {
+            openFromClient(clientId);
             setSelectedTodoClientId(clientId);
             setActiveTab('TODOS');
           }}
           onOpenCrm={(clientId) => {
+            openFromClient(clientId);
             setSelectedCrmClientId(clientId);
             setActiveTab('CRM');
           }}
           onOpenContracts={(clientId) => {
+            openFromClient(clientId);
             setSelectedContractClientId(clientId);
             setActiveTab('CONTRACTS');
           }}
           onOpenCorrespondence={(clientId) => {
+            openFromClient(clientId);
             setSelectedCorrClientId(clientId);
             setActiveTab('CORRESPONDENCE');
           }}
           onOpenBookkeeping={(clientId) => {
+            openFromClient(clientId);
             setSelectedFibuClientId(clientId);
             setActiveTab('BOOKKEEPING');
           }}
           onOpenPayroll={(clientId) => {
+            openFromClient(clientId);
             setSelectedPayrollClientId(clientId);
             setActiveTab('PAYROLL');
           }}
@@ -2354,18 +2449,6 @@ export const AdminPortal: React.FC<{
                 />
               </div>
 
-              <div>
-                <label style={{ display: 'block', fontSize: '0.8125rem', fontWeight: 600, color: '#334155', marginBottom: '0.25rem' }}>
-                  {isDe ? 'Mandantennummer (Optional)' : 'Client Number (Optional)'}
-                </label>
-                <input
-                  type="text"
-                  value={newUserClientNum}
-                  onChange={(e) => setNewUserClientNum(e.target.value)}
-                  placeholder={isDe ? 'z.B. KD-10045' : 'e.g. CL-10045'}
-                  style={{ width: '100%', padding: '0.625rem 0.875rem', borderRadius: '0.5rem', border: '1.5px solid #cbd5e1', color: '#0f172a', backgroundColor: '#ffffff', fontSize: '0.9375rem', fontWeight: 600, outline: 'none', boxSizing: 'border-box' }}
-                />
-              </div>
 
               <div>
                 <label style={{ display: 'block', fontSize: '0.8125rem', fontWeight: 600, color: '#334155', marginBottom: '0.25rem' }}>
@@ -2376,9 +2459,6 @@ export const AdminPortal: React.FC<{
                   onChange={(e) => setNewUserRole(e.target.value as any)}
                   style={{ width: '100%', padding: '0.625rem 0.875rem', borderRadius: '0.5rem', border: '1.5px solid #cbd5e1', color: '#0f172a', backgroundColor: '#ffffff', fontSize: '0.9375rem', fontWeight: 600, outline: 'none', boxSizing: 'border-box' }}
                 >
-                  <option value="CLIENT" style={{ color: '#0f172a', backgroundColor: '#ffffff' }}>
-                    CLIENT — {isDe ? 'Mandant (Direkt-Login mit Mandantennr.)' : 'Client (Direct login with Client ID)'}
-                  </option>
                   <option value="STAFF" style={{ color: '#0f172a', backgroundColor: '#ffffff' }}>
                     STAFF — {isDe ? 'Kanzlei / Fachangestellter (🔒 2FA E-Mail OTP)' : 'Firm Staff / Accountant (🔒 2FA Email OTP)'}
                   </option>

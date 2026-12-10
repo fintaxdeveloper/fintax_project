@@ -63,7 +63,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   pendingReviewCount = 0,
   pendingApprovalsCount = 0,
 }) => {
-  const { user, activePortal, switchPortal, logout } = useAuth();
+  const { user, activePortal, logout } = useAuth();
 
   if (!user) return null;
 
@@ -73,12 +73,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
     CLIENT: { label: lang === 'de' ? 'Mandant' : 'Client', bg: '#ecfdf5', text: '#059669', border: '#a7f3d0' },
   }[user.role];
 
-  const handlePortalSwitch = (portal: 'CLIENT' | 'STAFF' | 'ADMIN') => {
-    switchPortal(portal);
-    if (onCloseMobile) onCloseMobile();
-  };
-
   const handleAdminTab = (tab: AdminTabType) => {
+    window.dispatchEvent(new CustomEvent('fintax:sidebar-nav'));
+    // Clicking "Client overview" again while a client page is open goes back to the list.
+    if (tab === 'CLIENT_OVERVIEW') window.dispatchEvent(new CustomEvent('fintax:client-overview-home'));
     if (onAdminTabChange) onAdminTabChange(tab);
     if (onCloseMobile) onCloseMobile();
   };
@@ -218,81 +216,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
           )}
         </div>
       </div>
-
-      {/* ── Role & Portal Switcher ── */}
-      {!collapsed && (user.role === 'ADMIN' || user.role === 'STAFF') && (
-        <div style={{ padding: '0.75rem 1rem 0.25rem 1rem' }}>
-          <div
-            style={{
-              backgroundColor: '#f1f5f9',
-              borderRadius: '8px',
-              padding: '3px',
-              display: 'flex',
-              gap: '2px',
-            }}
-          >
-            <button
-              type="button"
-              onClick={() => handlePortalSwitch('CLIENT')}
-              style={{
-                flex: 1,
-                padding: '5px 8px',
-                fontSize: '0.75rem',
-                fontWeight: activePortal === 'CLIENT' ? 700 : 500,
-                borderRadius: '6px',
-                border: 'none',
-                cursor: 'pointer',
-                backgroundColor: activePortal === 'CLIENT' ? '#ffffff' : 'transparent',
-                color: activePortal === 'CLIENT' ? '#2563eb' : '#64748b',
-                boxShadow: activePortal === 'CLIENT' ? '0 1px 3px rgba(0,0,0,0.08)' : 'none',
-                transition: 'all 0.15s',
-              }}
-            >
-              Mandant
-            </button>
-            <button
-              type="button"
-              onClick={() => handlePortalSwitch('STAFF')}
-              style={{
-                flex: 1,
-                padding: '5px 8px',
-                fontSize: '0.75rem',
-                fontWeight: activePortal === 'STAFF' ? 700 : 500,
-                borderRadius: '6px',
-                border: 'none',
-                cursor: 'pointer',
-                backgroundColor: activePortal === 'STAFF' ? '#ffffff' : 'transparent',
-                color: activePortal === 'STAFF' ? '#2563eb' : '#64748b',
-                boxShadow: activePortal === 'STAFF' ? '0 1px 3px rgba(0,0,0,0.08)' : 'none',
-                transition: 'all 0.15s',
-              }}
-            >
-              Kanzlei
-            </button>
-            {user.role === 'ADMIN' && (
-              <button
-                type="button"
-                onClick={() => handlePortalSwitch('ADMIN')}
-                style={{
-                  flex: 1,
-                  padding: '5px 8px',
-                  fontSize: '0.75rem',
-                  fontWeight: activePortal === 'ADMIN' ? 700 : 500,
-                  borderRadius: '6px',
-                  border: 'none',
-                  cursor: 'pointer',
-                  backgroundColor: activePortal === 'ADMIN' ? '#ffffff' : 'transparent',
-                  color: activePortal === 'ADMIN' ? '#2563eb' : '#64748b',
-                  boxShadow: activePortal === 'ADMIN' ? '0 1px 3px rgba(0,0,0,0.08)' : 'none',
-                  transition: 'all 0.15s',
-                }}
-              >
-                Admin
-              </button>
-            )}
-          </div>
-        </div>
-      )}
 
       {/* ── Navigation Menu Section ── */}
       <div style={{ flex: 1, overflowY: 'auto', padding: '0.75rem 0.75rem', display: 'flex', flexDirection: 'column', gap: '4px' }}>
