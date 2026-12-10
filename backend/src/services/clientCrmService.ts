@@ -4,6 +4,7 @@ import crypto from 'crypto';
 import { pool } from './pgClient.js';
 import { getVaultDir } from './envConfig.js';
 import { fintaxInvoiceService } from './fintaxInvoiceService.js';
+import { clientCalendarService } from './clientCalendarService.js';
 
 export type CrmChannel =
   | 'call'
@@ -400,7 +401,31 @@ export const clientCrmService = {
     const nowMs = now.getTime();
     const upcoming: CrmAppointment[] = [];
     const past: CrmAppointment[] = [];
-    for (const ap of rec.appointments || []) {
+    // CRM appointments + calendar appointments booked for this client (Calendar → "Client")
+    const allAppointments: CrmAppointment[] = [...(rec.appointments || [])];
+    try {
+      const events = await clientCalendarService.loadAllEvents();
+      const nameLc = String(client.name || '').trim().toLowerCase();
+      for (const ev of events) {
+        const matches =
+          (ev.client_id && ev.client_id === client.client_id) ||
+          (ev.client_number && String(ev.client_number) === String(client.client_number)) ||
+          (!ev.client_id && ev.client_name && nameLc && String(ev.client_name).trim().toLowerCase() === nameLc);
+        if (!matches) continue;
+        allAppointments.push({
+          id: `cal_${ev.id}`,
+          title: ev.title,
+          date_iso: ev.start_utc,
+          display_time: formatApptDisplay(ev.start_utc),
+          channel: ev.type || 'Appointment',
+          assignee: (ev.people || []).join(', ') || ev.created_by || '',
+        });
+      }
+    } catch (calErr: any) {
+      console.warn('[CRM] calendar appointments not loaded:', calErr?.message || calErr);
+    }
+
+    for (const ap of allAppointments) {
       const t = new Date(ap.date_iso).getTime();
       if (!isNaN(t) && t >= nowMs) {
         upcoming.push(ap);
@@ -414,17 +439,18 @@ export const clientCrmService = {
     // Merge automatic Appointment (past) and Invoice entries from DB without duplicates
     const combinedTimeline: CrmTimelineEntry[] = [...(rec.timeline || [])];
 
-    for (const pAp of past.slice(0, 5)) {
-      const apDt = new Date(pAp.date_iso);
+    // Timeline → "Appointment": only upcoming bookings (past ones are listed in the Appointments card)
+    for (const uAp of upcoming) {
+      const apDt = new Date(uAp.date_iso);
       combinedTimeline.push({
-        id: `auto_ap_${pAp.id}`,
+        id: `auto_ap_${uAp.id}`,
         channel: 'appointment',
-        timestamp_iso: isNaN(apDt.getTime()) ? pAp.date_iso : apDt.toISOString(),
-        timestamp_display: isNaN(apDt.getTime()) ? pAp.display_time : formatShortDateTime(apDt),
+        timestamp_iso: isNaN(apDt.getTime()) ? uAp.date_iso : apDt.toISOString(),
+        timestamp_display: isNaN(apDt.getTime()) ? uAp.display_time : formatShortDateTime(apDt),
         direction: 'automatic',
-        actor: `${pAp.assignee} · automatic`,
-        title: pAp.title,
-        tag: pAp.channel,
+        actor: `${uAp.assignee} · upcoming`,
+        title: uAp.title,
+        tag: `Upcoming · ${uAp.channel}`,
         read_only: true,
       });
     }
@@ -498,7 +524,7 @@ export const clientCrmService = {
       follow_ups: followUps,
       appointments: {
         upcoming,
-        past: past.slice(0, 3),
+        past: past.slice(0, 10),
       },
       timeline: combinedTimeline,
       due_followups_count: dueCount,
