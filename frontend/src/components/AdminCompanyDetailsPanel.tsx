@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { CheckCircle2, Clock, FileText, RefreshCw, Search, Send, UserCheck } from 'lucide-react';
+import { ArrowLeft, CheckCircle2, ChevronRight, Clock, FileText, RefreshCw, Search, Send, UserCheck } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useSnackbar } from '../context/SnackbarContext';
 import type { Language } from '../translations';
@@ -26,6 +26,10 @@ export interface AdminCompanyDetailItem {
   agenda_checked: boolean;
   query_message: string;
   client_app_status_text: string;
+  app_status?: 'DRAFT' | 'SUBMITTED' | 'VERIFIED';
+  progress_done?: number;
+  progress_total?: number;
+  documents_count?: number;
   submitted_data: Array<{ label: string; value: string }>;
   documents: Array<{
     key: string;
@@ -44,12 +48,29 @@ export interface AdminCompanyDetailItem {
   history: Array<{ timestamp: string; action: string; actor: string }>;
 }
 
-export const AdminCompanyDetailsPanel: React.FC<{ lang: Language }> = ({ lang }) => {
+interface PickerClient {
+  client_id: string;
+  name: string;
+  client_number: string;
+}
+
+/**
+ * clientId set (opened from a client page): shows only that client's company details.
+ * clientId empty (opened from the sidebar): choose a client first, then show its company details.
+ */
+export const AdminCompanyDetailsPanel: React.FC<{ lang: Language; clientId?: string | null }> = ({ lang, clientId }) => {
   const isDe = lang === 'de';
   const { token } = useAuth();
   const { success, error, info } = useSnackbar();
 
-  const [statusFilter, setStatusFilter] = useState<'open' | 'new' | 'in_progress' | 'query' | 'done' | 'all'>('open');
+  const [pickedClient, setPickedClient] = useState<PickerClient | null>(null);
+  const activeClientId = clientId || pickedClient?.client_id || null;
+  const [pickerClients, setPickerClients] = useState<PickerClient[]>([]);
+  const [pickerCounts, setPickerCounts] = useState<Record<string, { status: string; diff_hours: number; draft: boolean }>>({});
+  const [pickerSearch, setPickerSearch] = useState('');
+  const [pickerLoading, setPickerLoading] = useState(false);
+
+  const [statusFilter, setStatusFilter] = useState<'open' | 'new' | 'in_progress' | 'query' | 'done' | 'all'>('all');
   const [search, setSearch] = useState('');
   const [items, setItems] = useState<AdminCompanyDetailItem[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -66,6 +87,8 @@ export const AdminCompanyDetailsPanel: React.FC<{ lang: Language }> = ({ lang })
     try {
       const params = new URLSearchParams({ status: statusFilter });
       if (search.trim()) params.set('search', search.trim());
+      // A chosen client: also show what is still a draft in the app
+      if (activeClientId) params.set('clientId', activeClientId);
       const res = await fetch(`${API_BASE}/admin/company-details?${params.toString()}`, {
         headers: token ? { Authorization: `Bearer ${token}` } : {},
         signal: controller.signal,
@@ -73,12 +96,15 @@ export const AdminCompanyDetailsPanel: React.FC<{ lang: Language }> = ({ lang })
       clearTimeout(timer);
       const data = await res.json();
       if (res.ok && data.ok && Array.isArray(data.items)) {
-        setItems(data.items);
-        if (data.items.length > 0) {
+        const list: AdminCompanyDetailItem[] = activeClientId
+          ? data.items.filter((x: AdminCompanyDetailItem) => x.client_id === activeClientId)
+          : data.items;
+        setItems(list);
+        if (list.length > 0) {
           setSelectedId((prev) =>
-            data.items.some((x: AdminCompanyDetailItem) => x.client_id === prev)
+            list.some((x: AdminCompanyDetailItem) => x.client_id === prev)
               ? prev
-              : data.items[0].client_id
+              : list[0].client_id
           );
         } else {
           setSelectedId(null);
@@ -93,8 +119,55 @@ export const AdminCompanyDetailsPanel: React.FC<{ lang: Language }> = ({ lang })
   };
 
   useEffect(() => {
+    if (!activeClientId) {
+      setItems([]);
+      setLoading(false);
+      return;
+    }
     fetchItems();
-  }, [statusFilter]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [statusFilter, activeClientId]);
+
+  // Sidebar entry: load the client list for the chooser
+  useEffect(() => {
+    if (clientId) return;
+    let cancelled = false;
+    (async () => {
+      setPickerLoading(true);
+      try {
+        const headers: Record<string, string> = token ? { Authorization: `Bearer ${token}` } : {};
+        const [cRes, dRes] = await Promise.all([
+          fetch(`${API_BASE}/admin/client-overview`, { headers }),
+          fetch(`${API_BASE}/admin/company-details?status=all&include_drafts=1`, { headers }),
+        ]);
+        const cData = cRes.ok ? await cRes.json() : null;
+        const dData = dRes.ok ? await dRes.json() : null;
+        if (cancelled) return;
+        const list: PickerClient[] = (Array.isArray(cData?.clients) ? cData.clients : []).map((c: any) => ({
+          client_id: String(c.client_id),
+          name: String(c.name || c.client_id),
+          client_number: String(c.client_number || ''),
+        }));
+        setPickerClients(list);
+        const counts: Record<string, { status: string; diff_hours: number; draft: boolean }> = {};
+        for (const it of Array.isArray(dData?.items) ? dData.items : []) {
+          counts[String(it.client_id)] = {
+            status: String(it.status || 'new'),
+            diff_hours: Number(it.diff_hours || 0),
+            draft: it.app_status === 'DRAFT',
+          };
+        }
+        setPickerCounts(counts);
+      } catch {
+        // chooser stays empty
+      } finally {
+        if (!cancelled) setPickerLoading(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [clientId, token]);
 
   const selectedItem = items.find((i) => i.client_id === selectedId) || null;
 
@@ -166,8 +239,95 @@ export const AdminCompanyDetailsPanel: React.FC<{ lang: Language }> = ({ lang })
     return map[s] || map.new;
   };
 
+  // ── Sidebar entry without a client: choose a client first ──
+  if (!activeClientId) {
+    const q = pickerSearch.trim().toLowerCase();
+    const shown = pickerClients.filter(
+      (c) => !q || c.name.toLowerCase().includes(q) || c.client_number.toLowerCase().includes(q)
+    );
+    return (
+      <div style={{ background: '#ffffff', borderRadius: '1rem', padding: '1.25rem 1.5rem', border: '1px solid #e2e8f0', display: 'flex', flexDirection: 'column', gap: '1rem' }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '1rem' }}>
+          <div>
+            <h2 style={{ margin: 0, fontSize: '1.2rem', fontWeight: 800, color: '#0f172a' }}>
+              🏢 {isDe ? 'Unternehmensdetails' : 'Company details'}
+            </h2>
+            <p style={{ margin: '0.25rem 0 0', fontSize: '0.82rem', color: '#64748b' }}>
+              {isDe ? 'Bitte zuerst einen Mandanten wählen.' : 'Please choose a client first.'}
+            </p>
+          </div>
+          <div style={{ position: 'relative' }}>
+            <Search size={15} style={{ position: 'absolute', left: 10, top: '50%', transform: 'translateY(-50%)', color: '#94a3b8' }} />
+            <input
+              value={pickerSearch}
+              onChange={(e) => setPickerSearch(e.target.value)}
+              placeholder={isDe ? 'Mandant: Name oder Nr.' : 'Search client: name or no.'}
+              style={{ padding: '0.5rem 0.75rem 0.5rem 2rem', borderRadius: '0.5rem', border: '1px solid #cbd5e1', fontSize: '0.85rem', minWidth: '240px' }}
+            />
+          </div>
+        </div>
+        {pickerLoading ? (
+          <div style={{ padding: '2rem', textAlign: 'center', color: '#64748b' }}>{isDe ? 'Lade Mandanten...' : 'Loading clients...'}</div>
+        ) : shown.length === 0 ? (
+          <div style={{ padding: '2rem', textAlign: 'center', color: '#94a3b8', border: '1px dashed #e2e8f0', borderRadius: '0.75rem' }}>
+            {isDe ? 'Keine Mandanten gefunden.' : 'No clients found.'}
+          </div>
+        ) : (
+          <div style={{ display: 'flex', flexDirection: 'column' }}>
+            {shown.map((c) => {
+              const sub = pickerCounts[c.client_id];
+              const badge = sub
+                ? sub.draft
+                  ? { label: isDe ? 'Entwurf in der App' : 'Draft in app', bg: '#f1f5f9', fg: '#475569' }
+                  : statusBadge(sub.status)
+                : null;
+              return (
+                <button
+                  key={c.client_id}
+                  type="button"
+                  onClick={() => {
+                    setSearch('');
+                    setPickedClient(c);
+                  }}
+                  style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', padding: '0.75rem 0.5rem', background: 'transparent', border: 'none', borderBottom: '1px solid #f1f5f9', cursor: 'pointer', textAlign: 'left' }}
+                  onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = '#f8fafc'; }}
+                  onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = 'transparent'; }}
+                >
+                  <span style={{ minWidth: 60, color: '#0284c7', fontWeight: 700, fontSize: '0.85rem' }}>{c.client_number || '—'}</span>
+                  <span style={{ flex: 1, fontWeight: 700, color: '#0f172a', fontSize: '0.9rem' }}>{c.name}</span>
+                  {badge ? (
+                    <span style={{ padding: '2px 8px', borderRadius: 6, background: badge.bg, color: badge.fg, fontSize: '0.72rem', fontWeight: 700 }}>{badge.label}</span>
+                  ) : (
+                    <span style={{ fontSize: '0.72rem', color: '#94a3b8' }}>{isDe ? 'Keine Einreichung' : 'No submission'}</span>
+                  )}
+                  <ChevronRight size={16} color="#94a3b8" />
+                </button>
+              );
+            })}
+          </div>
+        )}
+      </div>
+    );
+  }
+
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
+      {/* Chosen client (sidebar entry): change client */}
+      {!clientId && pickedClient && (
+        <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
+          <button
+            type="button"
+            onClick={() => setPickedClient(null)}
+            style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem', padding: '0.45rem 0.8rem', borderRadius: '0.55rem', border: '1px solid #cbd5e1', background: '#ffffff', cursor: 'pointer', fontWeight: 700, fontSize: '0.82rem', color: '#0f172a' }}
+          >
+            <ArrowLeft size={14} /> {isDe ? 'Mandant wechseln' : 'Change client'}
+          </button>
+          <span style={{ fontWeight: 800, color: '#0f172a' }}>
+            {pickedClient.name}
+            {pickedClient.client_number ? ` · KdNr ${pickedClient.client_number}` : ''}
+          </span>
+        </div>
+      )}
       {/* Top Bar */}
       <div
         style={{
@@ -268,7 +428,9 @@ export const AdminCompanyDetailsPanel: React.FC<{ lang: Language }> = ({ lang })
             color: '#64748b',
           }}
         >
-          {isDe ? 'Keine offenen Einträge gefunden.' : 'No open items.'}
+          {isDe
+            ? 'Für diesen Mandanten wurden noch keine Unternehmensdaten über die App eingereicht.'
+            : 'This client has not submitted company details via the app yet.'}
         </div>
       ) : (
         <div style={{ display: 'grid', gridTemplateColumns: 'minmax(280px, 360px) 1fr', gap: '1rem', alignItems: 'start' }}>
@@ -277,7 +439,10 @@ export const AdminCompanyDetailsPanel: React.FC<{ lang: Language }> = ({ lang })
             {items.map((item) => {
               const isSelected = item.client_id === selectedId;
               const uColor = urgencyColor(item.urgency);
-              const sb = statusBadge(item.status);
+              const sb =
+                item.app_status === 'DRAFT'
+                  ? { label: isDe ? 'Entwurf' : 'Draft', bg: '#f1f5f9', fg: '#475569' }
+                  : statusBadge(item.status);
               return (
                 <div
                   key={item.client_id}
@@ -385,6 +550,38 @@ export const AdminCompanyDetailsPanel: React.FC<{ lang: Language }> = ({ lang })
                     <option value="Team Dubai">Team Dubai</option>
                   </select>
                 </div>
+              </div>
+
+              {/* App status: draft or sent, progress */}
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '0.6rem',
+                  flexWrap: 'wrap',
+                  padding: '0.6rem 0.85rem',
+                  borderRadius: '0.6rem',
+                  background: selectedItem.app_status === 'DRAFT' ? '#fffbeb' : '#f0fdf4',
+                  border: `1px solid ${selectedItem.app_status === 'DRAFT' ? '#fde68a' : '#bbf7d0'}`,
+                  fontSize: '0.8rem',
+                  color: '#334155',
+                }}
+              >
+                <strong style={{ color: selectedItem.app_status === 'DRAFT' ? '#b45309' : '#15803d' }}>
+                  {selectedItem.app_status === 'DRAFT'
+                    ? isDe ? 'Entwurf – noch nicht an FinTax gesendet' : 'Draft – not sent to FinTax yet'
+                    : isDe ? 'Vom Mandanten gesendet' : 'Sent by the client'}
+                </strong>
+                {typeof selectedItem.progress_total === 'number' && selectedItem.progress_total > 0 && (
+                  <span>
+                    · {selectedItem.progress_done ?? 0} {isDe ? 'von' : 'of'} {selectedItem.progress_total} {isDe ? 'erledigt' : 'done'}
+                  </span>
+                )}
+                {typeof selectedItem.documents_count === 'number' && (
+                  <span>
+                    · {selectedItem.documents_count} {isDe ? 'Dokumente' : 'documents'}
+                  </span>
+                )}
               </div>
 
               {/* Submitted Data */}

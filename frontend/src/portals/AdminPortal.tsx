@@ -1669,7 +1669,9 @@ export const AdminPortal: React.FC<{
       )}
 
       {/* TAB: COMPANY DETAILS */}
-      {activeTab === 'COMPANY_DETAILS' && <AdminCompanyDetailsPanel lang={lang} />}
+      {activeTab === 'COMPANY_DETAILS' && (
+        <AdminCompanyDetailsPanel key={clientContext?.id || 'pick'} lang={lang} clientId={clientContext?.id || null} />
+      )}
 
       {/* TAB: CONTRACTS QUEUE */}
       {activeTab === 'CONTRACTS' && (

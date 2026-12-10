@@ -6912,7 +6912,8 @@ app.get('/api/admin/company-details', async (req, res) => {
     const status = req.query.status ? String(req.query.status) : 'open';
     const search = req.query.search ? String(req.query.search) : '';
     const clientId = req.query.clientId ? String(req.query.clientId) : '';
-    const items = await companyMasterDataService.listAdminSubmissions({ status, search, clientId });
+    const includeDrafts = String(req.query.include_drafts || '') === '1';
+    const items = await companyMasterDataService.listAdminSubmissions({ status, search, clientId, includeDrafts });
     return res.json({ ok: true, items });
   } catch (err: any) {
     console.error('[GET /api/admin/company-details] Error:', err);

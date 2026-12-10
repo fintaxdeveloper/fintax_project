@@ -283,7 +283,7 @@ export const companyMasterDataService = {
           ADD COLUMN IF NOT EXISTS query_message TEXT,
           ADD COLUMN IF NOT EXISTS admin_history JSONB NOT NULL DEFAULT '[]'::jsonb;
       `);
-      await this.seedAdminDemoSubmissions();
+      // Demo submissions are no longer seeded (real data only).
       masterDataTableInitialized = true;
       try {
         const lfRes = await pool.query(`SELECT client_id, legal_form, status FROM company_master_data`);
@@ -781,6 +781,8 @@ export const companyMasterDataService = {
     status?: string;
     search?: string;
     clientId?: string;
+    /** also list drafts (data the client entered in the app but did not send yet) */
+    includeDrafts?: boolean;
   } = {}): Promise<any[]> {
     let rows: any[] = [];
     try {
@@ -790,9 +792,9 @@ export const companyMasterDataService = {
         SELECT cmd.*, u.name AS user_name, u.email AS user_email, u.client_number AS user_client_number
         FROM company_master_data cmd
         LEFT JOIN users u ON u.id = cmd.client_id
-        WHERE cmd.status IN ('SUBMITTED', 'VERIFIED') OR cmd.client_id = $1
+        WHERE cmd.status IN ('SUBMITTED', 'VERIFIED') OR cmd.client_id = $1 OR $2::boolean
         ORDER BY cmd.deadline_at ASC NULLS LAST, cmd.updated_at DESC
-      `, [filters.clientId || '']);
+      `, [filters.clientId || '', Boolean(filters.includeDrafts)]);
       const res: any = await Promise.race([
         queryPromise,
         new Promise((_, reject) => setTimeout(() => reject(new Error('DB query timeout')), 3000)),
@@ -802,59 +804,7 @@ export const companyMasterDataService = {
       console.warn('[listAdminSubmissions] DB fallback:', err?.message || err);
     }
 
-    if (rows.length === 0 && !filters.clientId) {
-      const now = Date.now();
-      rows = [
-        {
-          client_id: 'demo_client_753',
-          user_name: 'Café Mainblick',
-          user_client_number: '753',
-          legal_form: 'Sole proprietorship',
-          situation: 'existingSwitching',
-          has_employees: false,
-          assignee: 'M. Niazi',
-          admin_status: 'new',
-          status: 'SUBMITTED',
-          agenda_checked: false,
-          submitted_at: new Date(now - 4 * 3600 * 1000).toISOString(),
-          deadline_at: new Date(now + 68 * 3600 * 1000).toISOString(),
-          previous_adviser: { firm_name: 'Steuerbüro Beispiel & Partner' },
-          checklist_items: {
-            id_copy: { completed: true, source: 'document', values: {}, filename: 'ausweis.jpg' },
-            trade_registration: { completed: true, source: 'document', values: {}, filename: 'gewerbeanmeldung.pdf' },
-            bank_account: { completed: true, source: 'document', values: { iban: 'DE89370400440532013000' }, filename: 'bankkarte.jpg' },
-            shareholder_tax_ids: { completed: true, source: 'document', values: { tax_id: '86420917351' }, filename: 'steuer_id.pdf' },
-            tax_number: { completed: true, source: 'typed', values: { tax_number: '035 812 44021' }, filename: 'vollmacht_signiert.pdf' },
-          },
-          admin_history: [
-            { timestamp: new Date(now - 4 * 3600 * 1000).toISOString(), action: 'Received via app', actor: 'Client App' },
-          ],
-        },
-        {
-          client_id: 'demo_client_755',
-          user_name: 'Logistik Kaya UG',
-          user_client_number: '755',
-          legal_form: 'GmbH / UG',
-          situation: 'newBusiness',
-          has_employees: false,
-          assignee: 'Team Dubai',
-          admin_status: 'new',
-          status: 'SUBMITTED',
-          agenda_checked: false,
-          submitted_at: new Date(now - 2 * 3600 * 1000).toISOString(),
-          deadline_at: new Date(now + 96 * 3600 * 1000).toISOString(),
-          previous_adviser: DEFAULT_PREVIOUS_ADVISER,
-          checklist_items: {
-            shareholder_tax_ids: { completed: true, source: 'document', values: {}, filename: 'ausweis_gf.jpg' },
-            articles_of_association: { completed: true, source: 'document', values: {}, filename: 'notarunterlagen.pdf' },
-            bank_account: { completed: true, source: 'document', values: {}, filename: 'bankkarte.jpg' },
-          },
-          admin_history: [
-            { timestamp: new Date(now - 2 * 3600 * 1000).toISOString(), action: 'Received via app', actor: 'Client App' },
-          ],
-        },
-      ];
-    }
+    // No demo fallback: when the DB has nothing, the admin list stays empty.
 
     const statusFilter = (filters.status || 'open').toLowerCase();
     const search = (filters.search || '').trim().toLowerCase();
@@ -895,13 +845,24 @@ export const companyMasterDataService = {
                 : 'Existing without adviser',
         },
       ];
-      if (record.situation === 'existingSwitching' && record.previous_adviser?.firm_name) {
-        submittedData.push({ label: 'Previous adviser', value: record.previous_adviser.firm_name });
+      submittedData.push({ label: 'Plans to hire employees', value: record.has_employees ? 'Yes' : 'No' });
+      if (record.situation === 'existingSwitching') {
+        const pa = record.previous_adviser || DEFAULT_PREVIOUS_ADVISER;
+        const paRows: Array<[string, string]> = [
+          ['Previous adviser', pa.firm_name],
+          ['Previous adviser – address', pa.address],
+          ['Previous adviser – phone', pa.phone],
+          ['Previous adviser – email', pa.email],
+          ['Previous adviser – contact person', pa.contact_person],
+        ];
+        for (const [label, value] of paRows) {
+          if (String(value || '').trim()) submittedData.push({ label, value: String(value).trim() });
+        }
+        submittedData.push({
+          label: 'May request data from previous adviser',
+          value: pa.authorize_adviser ? 'Yes' : 'No',
+        });
       }
-      const taxNoVal = record.checklist_items?.tax_number?.values?.tax_number;
-      if (taxNoVal) submittedData.push({ label: 'Tax number', value: taxNoVal });
-      const ibanVal = record.checklist_items?.bank_account?.values?.iban;
-      if (ibanVal) submittedData.push({ label: 'IBAN', value: ibanVal });
 
       // Documents chips & checklist
       const documents: Array<{
@@ -912,6 +873,8 @@ export const companyMasterDataService = {
       }> = [];
       const checklist: Array<{ key: string; label: string; status: string }> = [];
       const keyLabels: Record<string, string> = {
+        company_info: 'Company information',
+        power_of_attorney: 'Engagement & power of attorney',
         id_copy: 'ID',
         trade_registration: 'Trade registration',
         bank_account: 'Bank account',
@@ -923,13 +886,20 @@ export const companyMasterDataService = {
         employer_number: 'Company number',
       };
 
+      const prettyField = (f: string) => f.replace(/_/g, ' ').replace(/\b\w/g, (ch) => ch.toUpperCase());
       for (const [k, item] of Object.entries(record.checklist_items || {})) {
+        // Everything the client typed in the app (company info, IBAN, tax IDs, tax number …)
+        for (const [field, val] of Object.entries(item.values || {})) {
+          if (String(val || '').trim()) {
+            submittedData.push({ label: `${keyLabels[k] || prettyField(k)} – ${prettyField(field)}`, value: String(val).trim() });
+          }
+        }
         if (item.filename) {
           documents.push({
             key: k,
             filename: item.filename,
             documentId: item.document_id,
-            expiry_info: item.expiry_info ?? (k === 'id_copy' ? { has_expiry: true, formatted_date: '14.08.2029', is_expired: false, is_expiring_soon: false } : { has_expiry: false }),
+            expiry_info: item.expiry_info ?? null,
           });
         }
         if (item.completed) {
@@ -940,16 +910,26 @@ export const companyMasterDataService = {
           });
         }
       }
-      if (record.situation === 'existingSwitching') {
-        documents.push({ key: 'power_of_attorney', filename: 'vollmacht_signiert.pdf', documentId: null });
+      if (record.previous_adviser?.document_filename) {
+        documents.push({
+          key: 'previous_adviser',
+          filename: record.previous_adviser.document_filename,
+          documentId: record.previous_adviser.document_id || null,
+        });
       }
+      if (record.signature_data) {
+        checklist.push({ key: 'power_of_attorney', label: 'Engagement & power of attorney (signed)', status: 'received' });
+      }
+      const progress = computeProgress(record);
 
       const history = Array.isArray(row.admin_history) && row.admin_history.length > 0
         ? row.admin_history
         : [{ timestamp: receivedAt, action: 'Received via app', actor: 'Client App' }];
 
       const clientAppStatusText =
-        adminStatus === 'done'
+        record.status === 'DRAFT'
+          ? 'Draft – the client has not sent it to FinTax yet.'
+          : adminStatus === 'done'
           ? 'Completed & verified by FinTax.'
           : adminStatus === 'query'
             ? `Query from FinTax: ${row.query_message || 'Please check missing info.'}`
@@ -972,6 +952,10 @@ export const companyMasterDataService = {
         agenda_checked: Boolean(row.agenda_checked),
         query_message: row.query_message ? String(row.query_message) : '',
         client_app_status_text: clientAppStatusText,
+        app_status: record.status,
+        progress_done: progress.completedRequired,
+        progress_total: progress.totalRequired,
+        documents_count: progress.documentsCount,
         submitted_data: submittedData,
         documents,
         checklist,
