@@ -54,12 +54,15 @@ const SKR03_OPTIONS = [
 
 export const AdminContractsQueuePanel: React.FC<{
   lang: Language;
+  /** Opened from a client page: show only this client's contracts (stays while the client menu is open). */
+  clientId?: string | null;
   initialClientId?: string | null;
   onClearInitialClient?: () => void;
   onOpenClientOverview?: (clientId: string) => void;
   onOpenCountChange?: (count: number) => void;
 }> = ({
   lang,
+  clientId,
   initialClientId,
   onClearInitialClient,
   onOpenClientOverview,
@@ -107,7 +110,8 @@ export const AdminContractsQueuePanel: React.FC<{
     try {
       const params = new URLSearchParams({ status: statusFilter });
       if (search.trim()) params.set('search', search.trim());
-      if (selectClientFilter) params.set('clientId', selectClientFilter);
+      const clientFilter = selectClientFilter || clientId || null;
+      if (clientFilter) params.set('clientId', clientFilter);
 
       const res = await fetch(`${API_BASE}/admin/contracts-queue?${params.toString()}`, {
         headers: token ? { Authorization: `Bearer ${token}` } : {},
@@ -139,7 +143,7 @@ export const AdminContractsQueuePanel: React.FC<{
     } else {
       loadQueue();
     }
-  }, [statusFilter, initialClientId]);
+  }, [statusFilter, initialClientId, clientId]);
 
   const selected = items.find((x) => x.id === selectedId) || items[0] || null;
 

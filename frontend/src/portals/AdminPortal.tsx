@@ -549,7 +549,12 @@ export const AdminPortal: React.FC<{
 
   const openFromClient = (clientId: string) => {
     const u = users.find((x) => x.id === clientId);
-    setClientContext({ id: clientId, name: u?.name || clientId, number: String(u?.client_number || '') });
+    // keep the name/number reported by the client page; fall back to the users list
+    setClientContext((prev) =>
+      prev && prev.id === clientId && prev.name && prev.name !== clientId
+        ? prev
+        : { id: clientId, name: u?.name || prev?.name || clientId, number: String(u?.client_number || prev?.number || '') }
+    );
   };
 
   useEffect(() => {
@@ -1677,6 +1682,7 @@ export const AdminPortal: React.FC<{
       {activeTab === 'CONTRACTS' && (
         <AdminContractsQueuePanel
           lang={lang}
+          clientId={clientContext?.id || null}
           initialClientId={selectedContractClientId}
           onClearInitialClient={() => setSelectedContractClientId(null)}
           onOpenClientOverview={() => setActiveTab('CLIENT_OVERVIEW')}
