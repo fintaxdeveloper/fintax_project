@@ -17,7 +17,6 @@ import type { AdminTabType } from '../components/Sidebar';
 import { openAuthenticatedFileInNewTab, downloadAuthenticatedFile, fetchAuthenticatedBlobUrl } from '../utils/authFile';
 import {
   ShieldCheck,
-  Users,
   FileText,
   CheckCircle2,
   Eye,
