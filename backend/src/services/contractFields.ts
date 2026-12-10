@@ -21,6 +21,13 @@ export interface ContractFieldsResult {
   phone: string;
   email: string;
   address: string;
+  customer_phone: string;
+  customer_email: string;
+  customer_address: string;
+  contract_amount: number;
+  duration: string;
+  payment_reference: string;
+  account_holder: string;
   website: string;
   subject: string;
   signing_date: string;
@@ -28,8 +35,9 @@ export interface ContractFieldsResult {
   category: string;
 }
 
-const MONEY_RE =
-  /(?:(?:€|EUR|Euro)\s*([0-9]{1,3}(?:[.\s'][0-9]{3})*(?:,[0-9]{1,2})?|[0-9]+(?:[.,][0-9]{1,2})?))|(?:([0-9]{1,3}(?:[.\s'][0-9]{3})*(?:,[0-9]{1,2})?|[0-9]+(?:[.,][0-9]{1,2})?)\s*(?:€|EUR|Euro))/gi;
+const NUM = String.raw`[0-9]{1,3}(?:[.,\s'][0-9]{3})+(?:[.,][0-9]{1,2})?|[0-9]+(?:[.,][0-9]{1,2})?`;
+const CUR = String.raw`€|EUR|Euro|AED|USD|US\$|\$|GBP|£|CHF|Dirham`;
+const MONEY_RE = new RegExp(String.raw`(?:(?:${CUR})\s*(${NUM}))|(?:(${NUM})\s*(?:${CUR}))`, 'gi');
 
 const AMOUNT_KEYWORDS =
   /monatlich|mtl\.?|pro\s+monat|je\s+monat|monthly|per\s+month|a\s+month|miete|mietzins|kaltmiete|warmmiete|rate|leasingrate|beitrag|prämie|gebühr|entgelt|vergütung|honorar|preis|betrag|kosten|fee|rent|payment|price|amount|subscription|abo/i;
@@ -107,6 +115,112 @@ function cleanName(s: string): string {
     .slice(0, 120);
 }
 
+/** "Label value", "Label: value" or "LABEL" + value on the next line. */
+function labelled(lines: string[], label: RegExp, from = 0, to = lines.length): string {
+  for (let i = from; i < Math.min(to, lines.length); i++) {
+    const l = lines[i];
+    const m = l.match(new RegExp(`^(?:${label.source})\\s*[:\\-–]?\\s*(.*)$`, 'i'));
+    if (!m) continue;
+    const v = (m[1] || '').trim();
+    if (v) return v;
+    const next = (lines[i + 1] || '').trim();
+    if (next) return next;
+  }
+  return '';
+}
+
+const NAME_LABEL = /company\s+name|client\s+name|customer\s+name|firmenname|firma|name\s+des\s+unternehmens|name/;
+const ADDRESS_LABEL = /address|adresse|anschrift|sitz/;
+const EMAIL_LABEL = /e-?mail(?:\s+address)?/;
+const PHONE_LABEL = /phone(?:\s+number)?|tel(?:efon)?\.?|mobile|mobil|handy/;
+
+const FIRST_PARTY_HEADING =
+  /^(?:supplier|seller|provider|service\s+provider|contractor|lessor|landlord|vendor|company(?:\s+details)?|party\s*(?:1|a|one)|first\s+party|vermieter(?:in)?|leasinggeber(?:in)?|auftragnehmer(?:in)?|anbieter|lieferant|verkäufer|dienstleister)\s*:?$/i;
+const SECOND_PARTY_HEADING =
+  /^(?:buyer|customer|client(?:\s+details)?|lessee|tenant|purchaser|party\s*(?:2|b|two)|second\s+party|mieter(?:in)?|leasingnehmer(?:in)?|auftraggeber(?:in)?|kunde|käufer)\s*:?$/i;
+
+export interface PartyInfo {
+  name: string;
+  address: string;
+  email: string;
+  phone: string;
+}
+
+/** Two parties side by side: "SUPPLIER BUYER" / "COMPANY NAME COMPANY NAME" / "A GmbH B Ltd". */
+function findTwoColumnParties(lines: string[]): { first: PartyInfo | null; second: PartyInfo | null } | null {
+  const headIdx = lines.findIndex((l) => {
+    const parts = l.trim().split(/\s+/);
+    if (parts.length !== 2) return false;
+    return FIRST_PARTY_HEADING.test(parts[0]) && SECOND_PARTY_HEADING.test(parts[1]);
+  });
+  if (headIdx < 0) return null;
+  const first: PartyInfo = { name: '', address: '', email: '', phone: '' };
+  const second: PartyInfo = { name: '', address: '', email: '', phone: '' };
+  const isDoubledLabel = (l: string, label: RegExp) => {
+    const t = l.trim();
+    const half = t.slice(0, Math.floor(t.length / 2)).trim();
+    return new RegExp(`^(?:${label.source})$`, 'i').test(half) && t.toLowerCase() === `${half} ${half}`.toLowerCase();
+  };
+  for (let i = headIdx + 1; i < Math.min(lines.length, headIdx + 14); i++) {
+    const value = (lines[i + 1] || '').trim();
+    if (isDoubledLabel(lines[i], NAME_LABEL)) {
+      // split after the first company form (GmbH, Ltd, LLC …)
+      const m = value.match(new RegExp(`^(.*?\\b${COMPANY_RE.source.replace(/^\\b\(|\)\\b$/g, '')}\\b\\.?)\\s+(.+)$`));
+      if (m) {
+        first.name = cleanName(m[1]);
+        second.name = cleanName(m[2]);
+      }
+    } else if (isDoubledLabel(lines[i], EMAIL_LABEL)) {
+      const emails = value.match(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g) || [];
+      first.email = emails[0] || '';
+      second.email = emails[1] || '';
+    } else if (isDoubledLabel(lines[i], PHONE_LABEL)) {
+      const phones = value.match(/\+?[0-9][0-9 ()\/-]{5,22}[0-9](?=\s+\+|\s*$)/g) || [];
+      first.phone = (phones[0] || '').trim();
+      second.phone = (phones[1] || '').trim();
+    }
+  }
+  return { first: first.name || first.email ? first : null, second: second.name || second.email ? second : null };
+}
+
+/** Parties from section headings ("SUPPLIER … BUYER", "Company Details … Client Details"). */
+function findPartySections(lines: string[]): { first: PartyInfo | null; second: PartyInfo | null } {
+  const twoCol = findTwoColumnParties(lines);
+  if (twoCol && (twoCol.first || twoCol.second)) return twoCol;
+  const firstIdx = lines.findIndex((l) => FIRST_PARTY_HEADING.test(l));
+  const secondIdx = lines.findIndex((l, i) => i > firstIdx && SECOND_PARTY_HEADING.test(l));
+  const read = (from: number, to: number): PartyInfo | null => {
+    if (from < 0) return null;
+    const p = {
+      name: cleanName(labelled(lines, NAME_LABEL, from + 1, to)),
+      address: labelled(lines, ADDRESS_LABEL, from + 1, to).slice(0, 160),
+      email: (labelled(lines, EMAIL_LABEL, from + 1, to).match(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/) || [''])[0],
+      phone: (labelled(lines, PHONE_LABEL, from + 1, to).match(/\+?[0-9][0-9 ()\/-]{5,22}[0-9]/) || [''])[0],
+    };
+    return p.name || p.address || p.email || p.phone ? p : null;
+  };
+  const sectionEnd = (start: number) => {
+    // a party block is short: stop at the next heading or after ~14 lines
+    let end = Math.min(lines.length, start + 14);
+    for (let i = start + 1; i < end; i++) {
+      if (/^\d+[.)]\s|^§|contract\s+details|vertragsdaten|^(?:\d+\.)?\s*subject/i.test(lines[i])) return i;
+    }
+    return end;
+  };
+  const first = firstIdx >= 0 ? read(firstIdx, secondIdx > firstIdx ? secondIdx : sectionEnd(firstIdx)) : null;
+  const second = secondIdx >= 0 ? read(secondIdx, sectionEnd(secondIdx)) : null;
+  // layout without headings: "Company Name …" + "Client Name …"
+  if (!first && !second) {
+    const company = cleanName(labelled(lines, /company\s+name|firmenname/));
+    const client = cleanName(labelled(lines, /client\s+name|customer\s+name|kundenname/));
+    return {
+      first: company ? { name: company, address: '', email: '', phone: '' } : null,
+      second: client ? { name: client, address: '', email: '', phone: '' } : null,
+    };
+  }
+  return { first, second };
+}
+
 function findParties(lines: string[], text: string): { provider: string; customer: string } {
   let provider = '';
   let customer = '';
@@ -157,7 +271,7 @@ const BANK_NAME_RE =
 function findBankName(lines: string[], ibanLineIdx: number): string {
   // 1. labelled: "Bank: …", "Kreditinstitut: …", "Bankverbindung: …"
   for (const l of lines) {
-    const m = l.match(/^(?:bank(?:name)?|kreditinstitut|geldinstitut|bankverbindung|bank\s+name)\s*[:\-–]\s*(.+)$/i);
+    const m = l.match(/^(?:bank\s+name|bankname|kreditinstitut|geldinstitut|bankverbindung|bank)\s*[:\-–]?\s+(.+)$/i);
     if (m) {
       const v = m[1].replace(/\b(?:IBAN|BIC)\b.*$/i, '').replace(/[,;]\s*$/, '').trim();
       if (v && !/^[A-Z]{2}\d{2}/.test(v)) return v.slice(0, 80);
@@ -171,6 +285,20 @@ function findBankName(lines: string[], ibanLineIdx: number): string {
     if (m) return m[1].trim().slice(0, 80);
   }
   return '';
+}
+
+/** "Contract Amount AED 50,000.00" / "Total Contract Amount EUR 85,000.00" / "Vertragswert …" */
+function contractAmount(lines: string[]): number {
+  for (const line of lines) {
+    if (!/contract\s+(?:amount|value)|total\s+contract|vertragswert|vertragssumme|auftragswert/i.test(line)) continue;
+    MONEY_RE.lastIndex = 0;
+    const m = MONEY_RE.exec(line);
+    if (m) {
+      const v = parseMoney(m[1] || m[2] || '');
+      if (Number.isFinite(v) && v > 0) return v;
+    }
+  }
+  return 0;
 }
 
 function findTotalAmount(lines: string[]): number {
@@ -246,7 +374,7 @@ export function detectCategory(text: string): string {
   if (/leasing/i.test(text)) return 'Leasing';
   if (/mietvertrag|miete\b|mietzins|vermieter|mieter|rental\s+agreement|tenancy|lease\s+of\s+premises|landlord|tenant/i.test(text)) return 'Rent';
   if (/versicherung|versicherer|police\b|insurance|insurer|policyholder/i.test(text)) return 'Insurance';
-  if (/mobilfunk|telefon|festnetz|internet|dsl|glasfaser|telekom|vodafone|o2\b|telefónica|1&1|phone|broadband/i.test(text)) return 'Phone / internet';
+  if (/mobilfunk|telefon|festnetz|internet|dsl|glasfaser|telekom|vodafone|o2\b|telefónica|1&1|mobile\s+plan|broadband|internet\s+service/i.test(text)) return 'Phone / internet';
   if (/software|lizenz|licen[cs]e|saas|subscription|abonnement|cloud|hosting/i.test(text)) return 'Software / subscription';
   return 'Other';
 }
@@ -255,14 +383,27 @@ export function readContractFields(rawText: string): ContractFieldsResult {
   const text = String(rawText || '').replace(/ /g, ' ');
   const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
   const amount = findAmount(lines);
-  const parties = findParties(lines, text);
+  const sections = findPartySections(lines);
+  const labelledParties = findParties(lines, text);
+  const parties = {
+    provider: sections.first?.name || labelledParties.provider,
+    customer: sections.second?.name || labelledParties.customer,
+  };
   const iban = findIban(text);
   const ibanLineIdx = iban ? lines.findIndex((l) => l.replace(/\s+/g, '').includes(iban.replace(/\s+/g, ''))) : -1;
   return {
     amount: amount.amount,
     amount_evidence: amount.evidence,
-    currency: /\bUSD\b|\$/.test(amount.evidence) ? 'USD' : /\bCHF\b/.test(amount.evidence) ? 'CHF' : 'EUR',
-    rhythm: amount.rhythm || rhythmFrom(text),
+    currency: /\bAED\b|dirham/i.test(amount.evidence)
+      ? 'AED'
+      : /\bUSD\b|\$/.test(amount.evidence)
+        ? 'USD'
+        : /\bGBP\b|£/.test(amount.evidence)
+          ? 'GBP'
+          : /\bCHF\b/.test(amount.evidence)
+            ? 'CHF'
+            : 'EUR',
+    rhythm: amount.rhythm,
     contract_partner: parties.provider,
     customer: parties.customer,
     contract_number: findContractNumber(text),
@@ -270,9 +411,16 @@ export function readContractFields(rawText: string): ContractFieldsResult {
     bic: findBic(text),
     bank_name: findBankName(lines, ibanLineIdx),
     total_amount: findTotalAmount(lines),
-    phone: findPhone(text),
-    email: findEmail(text),
-    address: findAddress(text),
+    phone: sections.first?.phone || findPhone(text),
+    email: sections.first?.email || findEmail(text),
+    address: sections.first?.address || findAddress(text),
+    customer_phone: sections.second?.phone || '',
+    customer_email: sections.second?.email || '',
+    customer_address: sections.second?.address || '',
+    contract_amount: contractAmount(lines),
+    duration: labelled(lines, /tenor(?:\s*\(duration\))?|duration|laufzeit|term/).slice(0, 80),
+    payment_reference: labelled(lines, /payment\s+reference|verwendungszweck/).slice(0, 80),
+    account_holder: labelled(lines, /account\s+holder|kontoinhaber/).slice(0, 80),
     website: findWebsite(text),
     subject: findSubject(lines),
     signing_date: findSigningDate(text),

@@ -491,7 +491,7 @@ class ContractService {
       const pages = await ocrService.extractPages(filePath);
       const text = (pages || []).map((p: any) => p.text || '').join('\n');
       if (!text || text.trim().length < 20) {
-        console.log(`[Contract Expiry] ${originalFilename}: no readable text`);
+        console.log(`[Contract Read] ${originalFilename}: no readable text (OCR found nothing)`);
         return { ...empty, ...this.expiryInfo('', 'not_found', '', '', false), scan_ok: false };
       }
 
@@ -591,12 +591,16 @@ ${text.substring(0, 8000)}`;
       } else if (fields.amount > 0) {
         amount = fields.amount;
         amountSource = `rules: "${fields.amount_evidence}"`;
+      } else if (fields.contract_amount > 0) {
+        amount = fields.contract_amount;
+        amountSource = 'rules: contract amount';
       }
 
       const aiRhythm = String(ai?.rhythm || '').toLowerCase();
-      const rhythm = ['monthly', 'quarterly', 'yearly'].includes(aiRhythm)
-        ? aiRhythm
-        : fields.rhythm || 'monthly';
+      const rhythmFound = ['monthly', 'quarterly', 'yearly'].includes(aiRhythm) ? aiRhythm : fields.rhythm;
+      // no rhythm in the document → the amount is a total / one-time contract amount
+      const amountKind = amount > 0 ? (rhythmFound ? 'recurring' : 'total') : '';
+      const rhythm = rhythmFound || 'monthly';
 
       const validCategories = ['Rent', 'Leasing', 'Insurance', 'Phone / internet', 'Software / subscription', 'Other'];
       const aiCategory = validCategories.find((c) => c.toLowerCase() === String(ai?.category || '').trim().toLowerCase());
@@ -648,6 +652,13 @@ ${text.substring(0, 8000)}`;
         partner_address: aiText(ai?.partner_address) || fields.address,
         partner_phone: aiText(ai?.partner_phone) || fields.phone,
         partner_email: aiText(ai?.partner_email) || fields.email,
+        customer_address: fields.customer_address,
+        customer_phone: fields.customer_phone,
+        customer_email: fields.customer_email,
+        amount_kind: amountKind,
+        duration: fields.duration,
+        payment_reference: fields.payment_reference,
+        account_holder: fields.account_holder,
         website: fields.website,
         total_amount: totalAmount,
         other_fields: otherFields,
@@ -691,7 +702,7 @@ ${text.substring(0, 8000)}`;
       );
       return result;
     } catch (e: any) {
-      console.error('[contractService] extractContractInfo error:', e);
+      console.error('[Contract Read] ERROR while reading', originalFilename, e);
       return { ...empty, ...this.expiryInfo('', 'not_found', '', '', false), scan_ok: false };
     }
   }

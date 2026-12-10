@@ -62,9 +62,10 @@ function buildSubmittedData(row: any): Array<{ label: string; value: string }> {
     x = {};
   }
   const amount = Number(row.amount || 0);
+  const cur = x.currency && x.currency !== 'EUR' ? `${x.currency} ${amount.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : fmtMoney(amount);
   const amountText =
     amount > 0
-      ? `${fmtMoney(amount)} ${row.rhythm || 'monthly'}${x.amount_is_net ? ` (${x.amount_is_net}${x.vat_rate ? `, VAT ${x.vat_rate}%` : ''})` : ''}`
+      ? `${cur}${x.amount_kind === 'total' ? ' (total contract amount)' : ` ${row.rhythm || 'monthly'}`}${x.amount_is_net ? ` (${x.amount_is_net}${x.vat_rate ? `, VAT ${x.vat_rate}%` : ''})` : ''}`
       : 'not found in document';
   add('Contract partner', x.contract_partner || row.title);
   add('Address', x.partner_address);
@@ -72,6 +73,9 @@ function buildSubmittedData(row: any): Array<{ label: string; value: string }> {
   add('Email', x.partner_email);
   add('Website', x.website);
   add('Customer', x.customer);
+  add('Customer address', x.customer_address);
+  add('Customer phone', x.customer_phone);
+  add('Customer email', x.customer_email);
   add('Contract number', x.contract_number);
   add('Subject', x.subject);
   add('Type', row.category || 'Other');
@@ -82,12 +86,15 @@ function buildSubmittedData(row: any): Array<{ label: string; value: string }> {
   add('One-time fees', x.one_time_fees);
   add('Payment method', x.payment_method);
   add('Bank', x.bank_name);
+  add('Account holder', x.account_holder);
   add('IBAN', x.iban);
   add('BIC', x.bic);
   add('Signed on', x.signing_date);
   add('Start', row.start_date);
   add('Runs until', row.runs_until);
   add('Minimum term', x.minimum_term);
+  add('Duration', x.duration);
+  add('Payment reference', x.payment_reference);
   add('Notice period', row.notice_period);
   add('Cancel by', row.cancel_by_date);
   add('Auto renewal', x.auto_renewal);
@@ -108,6 +115,23 @@ function buildSubmittedData(row: any): Array<{ label: string; value: string }> {
   add('Notes', row.notes);
   if (row.document_filename) add('Read from', `${row.document_filename} (${x.read_by || 'OCR + AI'})`);
   return out;
+}
+
+/** List title: "Partner – €429.00 monthly" / "Partner – AED 50,000.00 total" / "Partner – amount not found". */
+function buildTitle(row: any): string {
+  let x: Record<string, any> = {};
+  try {
+    x = typeof row.extracted_data === 'string' ? JSON.parse(row.extracted_data) : row.extracted_data || {};
+  } catch {
+    x = {};
+  }
+  const name = x.contract_partner || row.title;
+  const amount = Number(row.amount || 0);
+  if (!(amount > 0)) return `${name} – amount not found`;
+  const money = x.currency && x.currency !== 'EUR'
+    ? `${x.currency} ${amount.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+    : fmtMoney(amount);
+  return `${name} – ${money} ${x.amount_kind === 'total' ? 'total' : row.rhythm || 'monthly'}`;
 }
 
 /** Only a document that the client really uploaded and that still exists is listed. */
@@ -272,7 +296,7 @@ export const adminContractsQueueService = {
             ) {
               existing.submitted_data = freshData;
               existing.documents = freshDocs;
-              existing.title = `${row.title} – €${Number(row.amount || 0).toFixed(2)} ${row.rhythm || 'monthly'}`;
+              existing.title = buildTitle(row);
               await this.persistItem(existing);
               changed = true;
             }
@@ -285,7 +309,7 @@ export const adminContractsQueueService = {
             client_id: String(row.client_id),
             client_number: String(row.client_number || row.client_id).slice(0, 12),
             client_name: String(row.user_name || 'Client'),
-            title: `${row.title} – €${Number(row.amount || 0).toFixed(2)} ${row.rhythm || 'monthly'}`,
+            title: buildTitle(row),
             received_at: recAt.toISOString(),
             deadline_at: dueAt.toISOString(),
             diff_hours: 120,
@@ -464,7 +488,7 @@ export const adminContractsQueueService = {
     const r2 = fresh?.rows?.[0] || row;
     item.submitted_data = buildSubmittedData(r2);
     item.documents = [...buildDocuments(r2), ...(item.documents || []).filter((d) => String(d.document_id || '').startsWith('reply:'))];
-    item.title = `${r2.title} – €${Number(r2.amount || 0).toFixed(2)} ${r2.rhythm || 'monthly'}`;
+    item.title = buildTitle(r2);
     item.history.unshift({ timestamp: new Date().toISOString(), action: `Document read again (${ext.details?.read_by || 'OCR'})`, actor });
     await this.persistItem(item);
     return { ok: true };
