@@ -431,6 +431,7 @@ export const companyMasterDataService = {
   async getMasterData(clientId: string): Promise<{
     masterData: CompanyMasterDataRecord;
     progress: MasterDataProgress;
+    fintaxQuery: { message: string; asked_at: string } | null;
   }> {
     await this.initTables();
     const res = await pool.query(
@@ -440,7 +441,22 @@ export const companyMasterDataService = {
     const masterData =
       res.rows.length > 0 ? this.mapRow(res.rows[0]) : this.buildDefaultRecord(clientId);
     const progress = computeProgress(masterData);
-    return { masterData, progress };
+    // Open question from FinTax ("Ask client" in admin) → shown as notification in the app
+    let fintaxQuery: { message: string; asked_at: string } | null = null;
+    const row = res.rows[0];
+    if (row && String(row.admin_status || '').toLowerCase() === 'query' && String(row.query_message || '').trim()) {
+      const hist: any[] = Array.isArray(row.admin_history) ? row.admin_history : [];
+      const askEntry = hist.find((h) => String(h?.action || '').startsWith('Query sent to client'));
+      fintaxQuery = {
+        message: String(row.query_message).trim(),
+        asked_at: askEntry?.timestamp
+          ? new Date(askEntry.timestamp).toISOString()
+          : row.updated_at
+            ? new Date(row.updated_at).toISOString()
+            : new Date().toISOString(),
+      };
+    }
+    return { masterData, progress, fintaxQuery };
   },
 
   async saveDraft(
