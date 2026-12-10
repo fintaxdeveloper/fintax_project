@@ -179,7 +179,37 @@ export const AdminCalendarPanel: React.FC<{
   const [modalOpen, setModalOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [formTitle, setFormTitle] = useState('');
-  const [formClientText, setFormClientText] = useState('');
+  // Client field: '' = no client, '__other__' = name typed by hand, otherwise a client_id
+  const [formClientId, setFormClientId] = useState('');
+  const [formOtherName, setFormOtherName] = useState('');
+  const [clientPickerOpen, setClientPickerOpen] = useState(false);
+  const [clientSearch, setClientSearch] = useState('');
+  const [clientOptions, setClientOptions] = useState<Array<{ client_id: string; name: string; client_number: string }>>([]);
+  const [listScope, setListScope] = useState<'upcoming' | 'past'>('upcoming');
+
+  // all clients for the "Client" dropdown
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await fetch(`${API_BASE}/admin/client-overview`, { headers: token ? { Authorization: `Bearer ${token}` } : {} });
+        if (!res.ok) return;
+        const data = await res.json();
+        const list = (Array.isArray(data?.clients) ? data.clients : []).map((c: any) => ({
+          client_id: String(c.client_id),
+          name: String(c.name || c.client_id),
+          client_number: String(c.client_number || ''),
+        }));
+        list.sort((a: any, b: any) => a.client_number.localeCompare(b.client_number, undefined, { numeric: true }) || a.name.localeCompare(b.name));
+        if (!cancelled) setClientOptions(list);
+      } catch {
+        // dropdown stays empty – "Other" still works
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [token]);
   const [formDate, setFormDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [formFrom, setFormFrom] = useState('10:00');
   const [formTo, setFormTo] = useState('11:00');
@@ -272,7 +302,10 @@ export const AdminCalendarPanel: React.FC<{
   const openNewModal = (defaultDate?: string, defaultHour?: number) => {
     setEditingId(null);
     setFormTitle('');
-    setFormClientText('');
+    setFormClientId('');
+    setFormOtherName('');
+    setClientSearch('');
+    setClientPickerOpen(false);
     setFormDate(defaultDate || new Date().toISOString().slice(0, 10));
     setFormFrom(defaultHour !== undefined ? `${String(defaultHour).padStart(2, '0')}:00` : '10:00');
     setFormTo(defaultHour !== undefined ? `${String(defaultHour + 1).padStart(2, '0')}:00` : '11:00');
@@ -288,11 +321,25 @@ export const AdminCalendarPanel: React.FC<{
     if (ev.masked_busy) return;
     setEditingId(ev.id);
     setFormTitle(ev.title);
-    setFormClientText(
-      ev.client_number && ev.client_name
-        ? `${ev.client_number} ${ev.client_name}`
-        : ev.client_name || ''
-    );
+    {
+      const match = clientOptions.find(
+        (c) =>
+          (ev.client_id && c.client_id === ev.client_id) ||
+          (ev.client_number && c.client_number && c.client_number === String(ev.client_number))
+      );
+      if (match) {
+        setFormClientId(match.client_id);
+        setFormOtherName('');
+      } else if (ev.client_name) {
+        setFormClientId('__other__');
+        setFormOtherName(ev.client_name);
+      } else {
+        setFormClientId('');
+        setFormOtherName('');
+      }
+      setClientSearch('');
+      setClientPickerOpen(false);
+    }
     setFormDate(getDateKeyInZone(new Date(ev.start_utc), viewerTz));
     setFormFrom(formatTimeInZone(ev.start_utc, viewerTz));
     setFormTo(formatTimeInZone(ev.end_utc, viewerTz));
@@ -318,9 +365,13 @@ export const AdminCalendarPanel: React.FC<{
     try {
       const startUtc = toUtcIso(formDate, formFrom);
       const endUtc = toUtcIso(formDate, formTo);
-      const numMatch = formClientText.trim().match(/^(\d+)\s+(.+)$/);
-      const clientNo = numMatch ? numMatch[1] : null;
-      const clientName = numMatch ? numMatch[2] : formClientText.trim() || null;
+      const picked = clientOptions.find((c) => c.client_id === formClientId) || null;
+      const isOther = formClientId === '__other__';
+      if (isOther && !formOtherName.trim()) {
+        error(isDe ? 'Bitte Namen eingeben' : 'Please enter the name');
+        setSaving(false);
+        return;
+      }
 
       const payload = {
         title: formTitle.trim(),
@@ -329,9 +380,10 @@ export const AdminCalendarPanel: React.FC<{
         type: formPrivate ? 'Private' : formType,
         people: formPeople.length > 0 ? formPeople : [signedInAs],
         location_or_link: formLocation.trim(),
-        client_id: clientNo,
-        client_number: clientNo,
-        client_name: clientName,
+        client_id: picked ? picked.client_id : null,
+        client_number: picked ? picked.client_number || null : null,
+        client_name: picked ? picked.name : isOther ? formOtherName.trim() : null,
+        is_prospect: isOther,
         note: formNote.trim(),
         is_private: formPrivate || formType === 'Private',
         created_by: signedInAs,
@@ -856,7 +908,42 @@ export const AdminCalendarPanel: React.FC<{
           </div>
         ) : (
           <div style={{ padding: '1rem', display: 'flex', flexDirection: 'column', gap: '0.55rem' }}>
-            {events.map((ev) => (
+            {(() => {
+              const nowMs = Date.now();
+              const upcomingCount = events.filter((ev) => new Date(ev.end_utc).getTime() >= nowMs).length;
+              const pastCount = events.length - upcomingCount;
+              return (
+                <div style={{ display: 'inline-flex', alignSelf: 'flex-start', background: '#f1f5f9', padding: 3, borderRadius: 9, border: '1px solid #e2e8f0', marginBottom: 4 }}>
+                  {(['upcoming', 'past'] as const).map((sc) => (
+                    <button
+                      key={sc}
+                      type="button"
+                      onClick={() => setListScope(sc)}
+                      style={{ padding: '0.3rem 0.8rem', borderRadius: 7, border: 'none', background: listScope === sc ? '#ffffff' : 'transparent', color: listScope === sc ? '#0f172a' : '#64748b', fontWeight: 800, fontSize: '0.76rem', cursor: 'pointer' }}
+                    >
+                      {sc === 'upcoming' ? (isDe ? 'Bevorstehend' : 'Upcoming') : (isDe ? 'Vergangen' : 'Past')} ({sc === 'upcoming' ? upcomingCount : pastCount})
+                    </button>
+                  ))}
+                </div>
+              );
+            })()}
+            {(() => {
+              const nowMs = Date.now();
+              const list = events
+                .filter((ev) => (listScope === 'upcoming' ? new Date(ev.end_utc).getTime() >= nowMs : new Date(ev.end_utc).getTime() < nowMs))
+                .sort((a, b) => (listScope === 'upcoming' ? a.start_utc.localeCompare(b.start_utc) : b.start_utc.localeCompare(a.start_utc)));
+              return list.length === 0 ? (
+                <div style={{ padding: '1.5rem', textAlign: 'center', color: '#94a3b8', fontSize: '0.82rem' }}>
+                  {listScope === 'upcoming'
+                    ? (isDe ? 'Keine bevorstehenden Termine.' : 'No upcoming appointments.')
+                    : (isDe ? 'Keine vergangenen Termine.' : 'No past appointments.')}
+                </div>
+              ) : null;
+            })()}
+            {events
+              .filter((ev) => (listScope === 'upcoming' ? new Date(ev.end_utc).getTime() >= Date.now() : new Date(ev.end_utc).getTime() < Date.now()))
+              .sort((a, b) => (listScope === 'upcoming' ? a.start_utc.localeCompare(b.start_utc) : b.start_utc.localeCompare(a.start_utc)))
+              .map((ev) => (
               <div
                 key={ev.id}
                 onClick={() => setSelectedEvent(ev)}
@@ -877,6 +964,7 @@ export const AdminCalendarPanel: React.FC<{
                   <div style={{ fontSize: '0.74rem', color: '#64748b', marginTop: 2 }}>
                     <Clock size={12} style={{ display: 'inline', marginRight: 4 }} />
                     {formatDayDateInZone(ev.start_utc, viewerTz)} · {formatTimeInZone(ev.start_utc, viewerTz)}–{formatTimeInZone(ev.end_utc, viewerTz)} · {ev.people.join(', ')}
+                    {ev.client_name ? ` · ${ev.client_number ? `${ev.client_number} ` : ''}${ev.client_name}${ev.is_prospect ? ' (other)' : ''}` : ''}
                   </div>
                 </div>
                 <span style={{ padding: '2px 8px', borderRadius: 6, background: '#e2e8f0', fontSize: '0.72rem', fontWeight: 700 }}>
@@ -924,7 +1012,76 @@ export const AdminCalendarPanel: React.FC<{
                 <label style={{ display: 'block', fontSize: '0.75rem', fontWeight: 700, color: '#475569', marginBottom: 4 }}>
                   {isDe ? 'Mandant (optional)' : 'Client (optional)'}
                 </label>
-                <input placeholder="e.g. Client number or name" value={formClientText} onChange={(e) => setFormClientText(e.target.value)} style={{ width: '100%', padding: '0.52rem 0.75rem', borderRadius: 8, border: '1px solid #cbd5e1', fontSize: '0.84rem', boxSizing: 'border-box' }} />
+                {(() => {
+                  const picked = clientOptions.find((c) => c.client_id === formClientId);
+                  const label = picked
+                    ? `${picked.client_number ? `${picked.client_number} · ` : ''}${picked.name}`
+                    : formClientId === '__other__'
+                      ? (isDe ? 'Andere (Name eingeben)' : 'Other (enter name)')
+                      : (isDe ? '— Kein Mandant —' : '— No client —');
+                  const q = clientSearch.trim().toLowerCase();
+                  const shown = clientOptions.filter(
+                    (c) => !q || c.name.toLowerCase().includes(q) || c.client_number.toLowerCase().includes(q)
+                  );
+                  const row = (key: string, text: string, onPick: () => void, checked: boolean) => (
+                    <label
+                      key={key}
+                      style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '0.42rem 0.6rem', fontSize: '0.82rem', fontWeight: 700, color: '#0f172a', cursor: 'pointer', borderRadius: 6, background: checked ? '#eff6ff' : 'transparent' }}
+                    >
+                      <input type="checkbox" checked={checked} onChange={onPick} />
+                      <span>{text}</span>
+                    </label>
+                  );
+                  return (
+                    <div style={{ position: 'relative' }}>
+                      <button
+                        type="button"
+                        onClick={() => setClientPickerOpen((o) => !o)}
+                        style={{ width: '100%', display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '0.52rem 0.75rem', borderRadius: 8, border: '1px solid #cbd5e1', background: '#ffffff', fontSize: '0.84rem', color: formClientId ? '#0f172a' : '#94a3b8', cursor: 'pointer', textAlign: 'left' }}
+                      >
+                        <span>{label}</span>
+                        <span style={{ color: '#64748b' }}>▾</span>
+                      </button>
+                      {clientPickerOpen && (
+                        <div style={{ position: 'absolute', zIndex: 10, top: '105%', left: 0, right: 0, background: '#ffffff', border: '1px solid #e2e8f0', borderRadius: 10, boxShadow: '0 10px 24px rgba(15,23,42,0.14)', padding: '0.45rem' }}>
+                          <input
+                            autoFocus
+                            value={clientSearch}
+                            onChange={(e) => setClientSearch(e.target.value)}
+                            placeholder={isDe ? 'Mandant suchen (Name oder Nr.)' : 'Search client (name or no.)'}
+                            style={{ width: '100%', padding: '0.42rem 0.6rem', borderRadius: 7, border: '1px solid #cbd5e1', fontSize: '0.8rem', boxSizing: 'border-box', marginBottom: 6 }}
+                          />
+                          <div style={{ maxHeight: 220, overflowY: 'auto' }}>
+                            {row('none', isDe ? '— Kein Mandant —' : '— No client —', () => { setFormClientId(''); setClientPickerOpen(false); }, formClientId === '')}
+                            {shown.map((c) =>
+                              row(
+                                c.client_id,
+                                `${c.client_number ? `${c.client_number} · ` : ''}${c.name}`,
+                                () => { setFormClientId(c.client_id); setClientPickerOpen(false); },
+                                formClientId === c.client_id
+                              )
+                            )}
+                            {shown.length === 0 && (
+                              <div style={{ padding: '0.4rem 0.6rem', fontSize: '0.78rem', color: '#94a3b8' }}>
+                                {isDe ? 'Kein Mandant gefunden' : 'No client found'}
+                              </div>
+                            )}
+                            {row('other', isDe ? 'Andere (Name eingeben)' : 'Other (enter name)', () => { setFormClientId('__other__'); setClientPickerOpen(false); }, formClientId === '__other__')}
+                          </div>
+                        </div>
+                      )}
+                      {formClientId === '__other__' && (
+                        <input
+                          required
+                          value={formOtherName}
+                          onChange={(e) => setFormOtherName(e.target.value)}
+                          placeholder={isDe ? 'Name (z. B. Interessent)' : 'Name (e.g. prospect)'}
+                          style={{ width: '100%', marginTop: 6, padding: '0.52rem 0.75rem', borderRadius: 8, border: '1px solid #cbd5e1', fontSize: '0.84rem', boxSizing: 'border-box' }}
+                        />
+                      )}
+                    </div>
+                  );
+                })()}
               </div>
 
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.6rem' }}>
