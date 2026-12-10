@@ -522,13 +522,24 @@ Unbekannte Werte leer lassen ("" bzw. 0), nichts erfinden. Beträge als Zahl (z.
   "one_time_fees": "einmalige Kosten / Kaution mit Betrag, sonst ''",
   "payment_method": "SEPA direct debit | Bank transfer | Standing order | Credit card | ''",
   "iban": "IBAN für Zahlungen, sonst ''",
+  "bic": "BIC, sonst ''",
+  "bank_name": "Name der Bank, sonst ''",
+  "total_amount": 0.0,
   "signing_date": "DD/MM/YYYY (Datum der Unterschrift / des Vertragsschlusses)",
   "start_date": "DD/MM/YYYY",
   "runs_until": "DD/MM/YYYY (Vertragsende / Ablaufdatum)",
   "minimum_term": "Mindestlaufzeit, z.B. 24 months",
   "notice_period": "Kündigungsfrist, z.B. 3 months before expiry",
-  "cancel_by_date": "DD/MM/YYYY"
+  "cancel_by_date": "DD/MM/YYYY",
+  "partner_address": "Adresse des Vertragspartners",
+  "partner_phone": "Telefon des Vertragspartners",
+  "partner_email": "E-Mail des Vertragspartners",
+  "important_fields": [
+    { "label": "kurzer Feldname auf Englisch (z.B. Company, Address, Phone, Email, Vehicle, Property, Deposit, Insured sum, Tariff, Contact person)", "value": "Wert genau wie im Dokument" }
+  ]
 }
+"important_fields": ALLE weiteren wichtigen Angaben, die du im Vertrag findest (bis zu 20) – egal welche Art von Vertrag.
+Nur Angaben, die wirklich im Text stehen. Felder, die es im Dokument nicht gibt, weglassen.
 
 Hier ist der Text des Vertrags:
 ${text.substring(0, 8000)}`;
@@ -595,6 +606,27 @@ ${text.substring(0, 8000)}`;
       const customer = aiText(ai?.customer) || fields.customer;
       const contractNumber = aiText(ai?.contract_number) || fields.contract_number;
       const iban = (aiText(ai?.iban) || fields.iban).replace(/\s+/g, ' ');
+      const aiTotal = typeof ai?.total_amount === 'number' ? ai.total_amount : parseMoney(String(ai?.total_amount ?? ''));
+      const totalAmount =
+        Number.isFinite(aiTotal) && aiTotal > 0 && amountAppearsInText(aiTotal, text)
+          ? Math.round(aiTotal * 100) / 100
+          : fields.total_amount || 0;
+      // further important fields the AI found – only values that really are in the document
+      const otherFields: Array<{ label: string; value: string }> = [];
+      const aiList = Array.isArray(ai?.important_fields)
+        ? ai.important_fields
+        : Array.isArray(ai?.other_important_fields)
+          ? ai.other_important_fields
+          : [];
+      if (aiList.length) {
+        for (const f of aiList.slice(0, 20)) {
+          const label = String(f?.label || '').replace(/\s+/g, ' ').trim().slice(0, 40);
+          const value = aiText(f?.value);
+          if (label && value && !otherFields.some((o) => o.label.toLowerCase() === label.toLowerCase())) {
+            otherFields.push({ label, value });
+          }
+        }
+      }
       const signingDate = aiDate(ai?.signing_date) || fields.signing_date;
 
       const details: Record<string, any> = {
@@ -611,6 +643,14 @@ ${text.substring(0, 8000)}`;
         one_time_fees: aiFree(ai?.one_time_fees),
         payment_method: aiFree(ai?.payment_method) || fields.payment_method,
         iban,
+        bic: aiText(ai?.bic) || fields.bic,
+        bank_name: aiText(ai?.bank_name) || fields.bank_name,
+        partner_address: aiText(ai?.partner_address) || fields.address,
+        partner_phone: aiText(ai?.partner_phone) || fields.phone,
+        partner_email: aiText(ai?.partner_email) || fields.email,
+        website: fields.website,
+        total_amount: totalAmount,
+        other_fields: otherFields,
         signing_date: signingDate,
         start_date: startDate,
         runs_until: runsUntil,

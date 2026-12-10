@@ -15,6 +15,13 @@ export interface ContractFieldsResult {
   customer: string;
   contract_number: string;
   iban: string;
+  bic: string;
+  bank_name: string;
+  total_amount: number;
+  phone: string;
+  email: string;
+  address: string;
+  website: string;
   subject: string;
   signing_date: string;
   payment_method: string;
@@ -139,6 +146,71 @@ function findIban(text: string): string {
   return m ? m[1].replace(/\s+/g, ' ').trim() : '';
 }
 
+function findBic(text: string): string {
+  const m = text.match(/\b(?:BIC|SWIFT(?:[\s-]?Code)?)\s*[:.]?\s*([A-Z]{6}[A-Z0-9]{2}(?:[A-Z0-9]{3})?)\b/);
+  return m ? m[1] : '';
+}
+
+const BANK_NAME_RE =
+  /\b((?:[A-ZÄÖÜ][\wÄÖÜäöüß&.-]*\s){0,3}(?:Bank|Sparkasse|Volksbank|Raiffeisenbank|Commerzbank|Postbank|Kreissparkasse|Stadtsparkasse|Landesbank|Genossenschaftsbank|Hypovereinsbank|UniCredit|Targobank|Santander|Consorsbank|Comdirect|ING|DKB|N26|Revolut|Wise)(?:\s(?:AG|eG|SE|N\.V\.|[A-ZÄÖÜ][\wÄÖÜäöüß-]+)){0,3})/;
+
+function findBankName(lines: string[], ibanLineIdx: number): string {
+  // 1. labelled: "Bank: …", "Kreditinstitut: …", "Bankverbindung: …"
+  for (const l of lines) {
+    const m = l.match(/^(?:bank(?:name)?|kreditinstitut|geldinstitut|bankverbindung|bank\s+name)\s*[:\-–]\s*(.+)$/i);
+    if (m) {
+      const v = m[1].replace(/\b(?:IBAN|BIC)\b.*$/i, '').replace(/[,;]\s*$/, '').trim();
+      if (v && !/^[A-Z]{2}\d{2}/.test(v)) return v.slice(0, 80);
+    }
+  }
+  // 2. a bank name near the IBAN line
+  const from = Math.max(0, ibanLineIdx - 2);
+  const to = ibanLineIdx >= 0 ? Math.min(lines.length, ibanLineIdx + 3) : 0;
+  for (let i = from; i < to; i++) {
+    const m = lines[i].match(BANK_NAME_RE);
+    if (m) return m[1].trim().slice(0, 80);
+  }
+  return '';
+}
+
+function findTotalAmount(lines: string[]): number {
+  let best = 0;
+  for (const line of lines) {
+    if (!/gesamt|total|summe|gesamtbetrag|gesamtpreis|gesamtkosten|grand\s+total|amount\s+due|zu\s+zahlen/i.test(line)) continue;
+    MONEY_RE.lastIndex = 0;
+    let m: RegExpExecArray | null;
+    while ((m = MONEY_RE.exec(line))) {
+      const v = parseMoney(m[1] || m[2] || '');
+      if (Number.isFinite(v) && v > best && v < 100_000_000) best = v;
+    }
+  }
+  return best;
+}
+
+function findPhone(text: string): string {
+  const m = text.match(/(?:tel(?:efon)?\.?|phone|fon|mobil|mobile|handy)\s*[:.]?\s*(\+?[0-9][0-9 ()\/-]{5,22}[0-9])/i);
+  return m ? m[1].replace(/\s+/g, ' ').trim() : '';
+}
+
+function findEmail(text: string): string {
+  const m = text.match(/\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/);
+  return m ? m[0] : '';
+}
+
+function findWebsite(text: string): string {
+  const m = text.match(/\b(?:https?:\/\/)?(?:www\.)[A-Za-z0-9.-]+\.[A-Za-z]{2,}(?:\/[^\s]*)?/i);
+  return m ? m[0] : '';
+}
+
+/** First postal address: "Musterstr. 12, 60311 Frankfurt" (street + 5-digit postcode + city). */
+function findAddress(text: string): string {
+  const flat = text.replace(/\r?\n/g, ', ');
+  const m = flat.match(
+    /([A-ZÄÖÜ][A-Za-zÄÖÜäöüß.\- ]{2,40}(?:str(?:aße|asse|\.)?|weg|allee|platz|ring|gasse|damm|ufer|chaussee|Street|St\.|Road|Avenue)\s*\d{1,4}\s?[a-zA-Z]?)\s*,?\s*(\d{5})\s+([A-ZÄÖÜ][A-Za-zÄÖÜäöüß.\- ]{1,40}?)(?=[,;\n]|\s{2}|$|\s+(?:Tel|Telefon|Phone|E-?Mail|Fax|HRB|USt|Amtsgericht))/
+  );
+  return m ? `${m[1].trim()}, ${m[2]} ${m[3].trim()}` : '';
+}
+
 function findSigningDate(text: string): string {
   const m = text.match(
     /(?:geschlossen\s+am|unterzeichnet\s+am|unterschrieben\s+am|abgeschlossen\s+am|ort,?\s*datum|datum\s*:|dated|signed\s+on|made\s+on|date\s*:)\s*[,:]?\s*(?:[A-Za-zÄÖÜäöüß .-]{0,25},\s*)?(\d{1,2}[./-]\d{1,2}[./-]\d{2,4}|\d{1,2}\.?\s+[A-Za-zäöÄÖ]+\.?\s+\d{4}|\d{4}-\d{2}-\d{2})/i
@@ -184,6 +256,8 @@ export function readContractFields(rawText: string): ContractFieldsResult {
   const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
   const amount = findAmount(lines);
   const parties = findParties(lines, text);
+  const iban = findIban(text);
+  const ibanLineIdx = iban ? lines.findIndex((l) => l.replace(/\s+/g, '').includes(iban.replace(/\s+/g, ''))) : -1;
   return {
     amount: amount.amount,
     amount_evidence: amount.evidence,
@@ -192,7 +266,14 @@ export function readContractFields(rawText: string): ContractFieldsResult {
     contract_partner: parties.provider,
     customer: parties.customer,
     contract_number: findContractNumber(text),
-    iban: findIban(text),
+    iban,
+    bic: findBic(text),
+    bank_name: findBankName(lines, ibanLineIdx),
+    total_amount: findTotalAmount(lines),
+    phone: findPhone(text),
+    email: findEmail(text),
+    address: findAddress(text),
+    website: findWebsite(text),
     subject: findSubject(lines),
     signing_date: findSigningDate(text),
     payment_method: findPaymentMethod(text),

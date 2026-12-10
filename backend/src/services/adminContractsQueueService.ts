@@ -67,14 +67,23 @@ function buildSubmittedData(row: any): Array<{ label: string; value: string }> {
       ? `${fmtMoney(amount)} ${row.rhythm || 'monthly'}${x.amount_is_net ? ` (${x.amount_is_net}${x.vat_rate ? `, VAT ${x.vat_rate}%` : ''})` : ''}`
       : 'not found in document';
   add('Contract partner', x.contract_partner || row.title);
+  add('Address', x.partner_address);
+  add('Phone', x.partner_phone);
+  add('Email', x.partner_email);
+  add('Website', x.website);
   add('Customer', x.customer);
   add('Contract number', x.contract_number);
   add('Subject', x.subject);
   add('Type', row.category || 'Other');
   out.push({ label: 'Amount', value: amountText });
+  if (Number(x.total_amount) > 0 && Math.abs(Number(x.total_amount) - amount) > 0.009) {
+    add('Total amount', fmtMoney(x.total_amount));
+  }
   add('One-time fees', x.one_time_fees);
   add('Payment method', x.payment_method);
+  add('Bank', x.bank_name);
   add('IBAN', x.iban);
+  add('BIC', x.bic);
   add('Signed on', x.signing_date);
   add('Start', row.start_date);
   add('Runs until', row.runs_until);
@@ -82,6 +91,20 @@ function buildSubmittedData(row: any): Array<{ label: string; value: string }> {
   add('Notice period', row.notice_period);
   add('Cancel by', row.cancel_by_date);
   add('Auto renewal', x.auto_renewal);
+  // all further important fields the AI found in the document (only filled ones, no duplicates)
+  if (Array.isArray(x.other_fields)) {
+    const shownValues = new Set(out.map((o) => o.value.toLowerCase()));
+    const shownLabels = new Set(out.map((o) => o.label.toLowerCase()));
+    for (const f of x.other_fields) {
+      const label = String(f?.label || '').trim();
+      const value = String(f?.value ?? '').trim();
+      if (!label || !value) continue;
+      if (shownValues.has(value.toLowerCase()) || shownLabels.has(label.toLowerCase())) continue;
+      add(label, value);
+      shownValues.add(value.toLowerCase());
+      shownLabels.add(label.toLowerCase());
+    }
+  }
   add('Notes', row.notes);
   if (row.document_filename) add('Read from', `${row.document_filename} (${x.read_by || 'OCR + AI'})`);
   return out;
