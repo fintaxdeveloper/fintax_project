@@ -6921,6 +6921,57 @@ app.get('/api/admin/company-details', async (req, res) => {
   }
 });
 
+// GET /api/admin/company-details/:clientId/document?key=<itemKey>&filename=<name>
+// Opens a document the client uploaded under "Company details" (admin view).
+// Finds it via the master data (document_id) or, as fallback, by file name in the client's documents.
+app.get('/api/admin/company-details/:clientId/document', async (req: AuthenticatedRequest, res) => {
+  try {
+    const clientId = String(req.params.clientId || '');
+    const key = String(req.query.key || '').trim();
+    const filename = String(req.query.filename || '').trim();
+    let docId = String(req.query.document_id || '').trim();
+
+    if (!docId) {
+      const { masterData } = await companyMasterDataService.getMasterData(clientId);
+      if (key === 'previous_adviser' && masterData.previous_adviser?.document_id) {
+        docId = String(masterData.previous_adviser.document_id);
+      } else if (key && masterData.checklist_items?.[key]?.document_id) {
+        docId = String(masterData.checklist_items[key].document_id);
+      } else if (filename) {
+        for (const item of Object.values(masterData.checklist_items || {})) {
+          if (item?.document_id && item.filename === filename) {
+            docId = String(item.document_id);
+            break;
+          }
+        }
+        if (!docId && masterData.previous_adviser?.document_filename === filename && masterData.previous_adviser?.document_id) {
+          docId = String(masterData.previous_adviser.document_id);
+        }
+      }
+    }
+    if (!docId && filename) {
+      const candidates = dbService
+        .getAll()
+        .filter((d) => d.client_id === clientId && d.original_filename === filename)
+        .sort((a, b) => {
+          const aStamm = a.category === '00_Stammdaten' ? 1 : 0;
+          const bStamm = b.category === '00_Stammdaten' ? 1 : 0;
+          if (aStamm !== bStamm) return bStamm - aStamm;
+          return String(b.uploaded_at || '').localeCompare(String(a.uploaded_at || ''));
+        });
+      if (candidates[0]) docId = candidates[0].id;
+    }
+    if (!docId) {
+      return res.status(404).json({ error: 'Document not found for this client.' });
+    }
+    req.params.id = docId;
+    return handleServeDocumentFile(req, res);
+  } catch (err: any) {
+    console.error('[GET /api/admin/company-details/:clientId/document] Error:', err);
+    return res.status(500).json({ error: err?.message || 'Failed to open document' });
+  }
+});
+
 // PATCH /api/admin/company-details/:clientId - Admin actions (start_working, done, ask_client, assign, toggle_agenda)
 app.patch('/api/admin/company-details/:clientId', async (req, res) => {
   try {

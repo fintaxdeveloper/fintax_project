@@ -1140,13 +1140,15 @@ export const AdminClientOverviewPanel: React.FC<{
 
                         {doc.present && doc.filename && (
                           <span
-                            onClick={() => {
-                              if (doc.document_id) {
-                                openAuthenticatedFileInNewTab(`${API_BASE}/documents/${doc.document_id}/view`);
-                              } else if (onOpenClientFolders) {
-                                onOpenClientFolders(c.name);
-                              } else {
-                                info(`00_Stammdaten / ${doc.filename}`);
+                            title={isDe ? 'Dokument öffnen' : 'Open document'}
+                            onClick={async () => {
+                              const url = doc.document_id
+                                ? `${API_BASE}/documents/${doc.document_id}/view`
+                                : `${API_BASE}/admin/company-details/${encodeURIComponent(c.client_id)}/document?filename=${encodeURIComponent(String(doc.filename || ''))}`;
+                              try {
+                                await openAuthenticatedFileInNewTab(url);
+                              } catch (e: any) {
+                                info(`${isDe ? 'Dokument nicht gefunden' : 'Document not found'}: ${doc.filename} (${e?.message || ''})`);
                               }
                             }}
                             style={{

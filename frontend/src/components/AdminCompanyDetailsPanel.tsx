@@ -3,6 +3,7 @@ import { ArrowLeft, CheckCircle2, ChevronRight, Clock, FileText, RefreshCw, Sear
 import { useAuth } from '../context/AuthContext';
 import { useSnackbar } from '../context/SnackbarContext';
 import type { Language } from '../translations';
+import { openAuthenticatedFileInNewTab } from '../utils/authFile';
 
 const API_BASE =
   typeof window !== 'undefined' &&
@@ -630,8 +631,21 @@ export const AdminCompanyDetailsPanel: React.FC<{ lang: Language; clientId?: str
                             : (isDe ? 'Dauergültig' : 'Permanent');
 
                       return (
-                        <span
+                        <button
+                          type="button"
                           key={idx}
+                          title={isDe ? 'Dokument öffnen' : 'Open document'}
+                          onClick={async () => {
+                            const params = new URLSearchParams({ key: doc.key, filename: doc.filename });
+                            if (doc.documentId) params.set('document_id', doc.documentId);
+                            try {
+                              await openAuthenticatedFileInNewTab(
+                                `${API_BASE}/admin/company-details/${encodeURIComponent(selectedItem.client_id)}/document?${params.toString()}`
+                              );
+                            } catch (e: any) {
+                              error(e?.message || (isDe ? 'Dokument konnte nicht geöffnet werden' : 'Could not open document'));
+                            }
+                          }}
                           style={{
                             display: 'inline-flex',
                             alignItems: 'center',
@@ -643,6 +657,7 @@ export const AdminCompanyDetailsPanel: React.FC<{ lang: Language; clientId?: str
                             fontSize: '0.78rem',
                             fontWeight: 700,
                             color: '#1e293b',
+                            cursor: 'pointer',
                           }}
                         >
                           <FileText size={14} color="#4f46e5" />
@@ -659,7 +674,7 @@ export const AdminCompanyDetailsPanel: React.FC<{ lang: Language; clientId?: str
                           >
                             {vText}
                           </span>
-                        </span>
+                        </button>
                       );
                     })}
                   </div>
