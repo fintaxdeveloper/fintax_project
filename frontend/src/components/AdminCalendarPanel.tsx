@@ -18,7 +18,8 @@ const API_BASE =
     ? '/api'
     : 'http://localhost:5000/api';
 
-type PersonId = 'M. Niazi' | 'Mustafa' | 'Team Dubai';
+/** A person = the name of a user from User Management. */
+type PersonId = string;
 type EventType = 'At the office' | 'Video' | 'Phone' | 'Internal' | 'Private';
 
 interface CalendarEventView {
@@ -41,11 +42,37 @@ interface CalendarEventView {
   color_hex: string;
 }
 
-const ALL_PEOPLE: Array<{ id: PersonId; label: string; tz: string; color: string; bg: string }> = [
-  { id: 'M. Niazi', label: 'M. Niazi', tz: 'Europe/Berlin', color: '#2563eb', bg: '#eff6ff' },
-  { id: 'Mustafa', label: 'Mustafa', tz: 'Europe/Berlin', color: '#16a34a', bg: '#ecfdf5' },
-  { id: 'Team Dubai', label: 'Team Dubai', tz: 'Asia/Dubai', color: '#d97706', bg: '#fffbeb' },
+interface PersonOption {
+  id: PersonId;
+  label: string;
+  tz: string;
+  color: string;
+  bg: string;
+}
+
+// Same palette + hash as the backend (clientCalendarService.personColor), so chip and event colours match.
+const PERSON_PALETTE: Array<[string, string]> = [
+  ['#2563eb', '#eff6ff'],
+  ['#16a34a', '#ecfdf5'],
+  ['#d97706', '#fffbeb'],
+  ['#7c3aed', '#f5f3ff'],
+  ['#db2777', '#fdf2f8'],
+  ['#0891b2', '#ecfeff'],
+  ['#dc2626', '#fef2f2'],
+  ['#4f46e5', '#eef2ff'],
+  ['#65a30d', '#f7fee7'],
+  ['#ea580c', '#fff7ed'],
 ];
+
+function personPalette(name: string): [string, string] {
+  let h = 0;
+  for (const ch of String(name || '')) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+  return PERSON_PALETTE[h % PERSON_PALETTE.length];
+}
+
+function personTz(name: string, city?: string | null): string {
+  return /dubai|uae|abu\s*dhabi|sharjah/i.test(`${name} ${city || ''}`) ? 'Asia/Dubai' : 'Europe/Berlin';
+}
 
 const HOURS = Array.from({ length: 13 }, (_, i) => i + 7); // 07:00..19:00
 
@@ -105,11 +132,40 @@ export const AdminCalendarPanel: React.FC<{
   onTodayBadgeChange?: (count: number) => void;
 }> = ({ lang, onOpenClient, onOpenCrm, onTodayBadgeChange }) => {
   const isDe = lang === 'de';
-  const { token } = useAuth();
+  const { token, user: currentUser } = useAuth();
   const { success, error } = useSnackbar();
 
+  // People = active users from User Management (no clients)
+  const [people, setPeople] = useState<PersonOption[]>([]);
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await fetch(`${API_BASE}/admin/users`, { headers: token ? { Authorization: `Bearer ${token}` } : {} });
+        if (!res.ok) return;
+        const data = await res.json();
+        const list: PersonOption[] = (Array.isArray(data) ? data : [])
+          .filter((u: any) => u && u.role !== 'CLIENT' && u.is_active !== false && u.created_via !== 'NEW_CLIENT' && String(u.name || '').trim())
+          .map((u: any) => {
+            const name = String(u.name).trim();
+            const [color, bg] = personPalette(name);
+            return { id: name, label: name, tz: personTz(name, u.city), color, bg };
+          })
+          .filter((p: PersonOption, i: number, arr: PersonOption[]) => arr.findIndex((x) => x.id === p.id) === i)
+          .sort((a: PersonOption, b: PersonOption) => a.label.localeCompare(b.label));
+        if (!cancelled) setPeople(list);
+      } catch {
+        // keep empty list
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [token]);
+  const ALL_PEOPLE = people;
+
   const [calendarMode, setCalendarMode] = useState<'team' | 'my'>('team');
-  const [signedInAs, setSignedInAs] = useState<PersonId>('M. Niazi');
+  const [signedInAs, setSignedInAs] = useState<PersonId>(() => String(currentUser?.name || ''));
   const [viewType, setViewType] = useState<'week' | 'month' | 'list'>('week');
   const [peopleFilter, setPeopleFilter] = useState<PersonId[]>([]);
   const [anchorDate, setAnchorDate] = useState<Date>(() => new Date());
@@ -128,14 +184,25 @@ export const AdminCalendarPanel: React.FC<{
   const [formFrom, setFormFrom] = useState('10:00');
   const [formTo, setFormTo] = useState('11:00');
   const [formType, setFormType] = useState<EventType>('At the office');
-  const [formPeople, setFormPeople] = useState<PersonId[]>(['M. Niazi']);
+  const [formPeople, setFormPeople] = useState<PersonId[]>([]);
   const [formLocation, setFormLocation] = useState('');
   const [formNote, setFormNote] = useState('');
   const [formPrivate, setFormPrivate] = useState(false);
   const [saving, setSaving] = useState(false);
 
-  const viewerTz = signedInAs === 'Team Dubai' ? 'Asia/Dubai' : 'Europe/Berlin';
-  const viewerTzLabel = signedInAs === 'Team Dubai' ? 'Dubai' : 'Hanau';
+  // "Signed in as": the logged-in user if he is in the list, otherwise the first person
+  useEffect(() => {
+    if (people.length === 0) return;
+    if (!people.some((p) => p.id === signedInAs)) {
+      const me = people.find((p) => p.id === String(currentUser?.name || ''));
+      setSignedInAs(me ? me.id : people[0].id);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [people]);
+
+  const tzOf = (name: string) => people.find((p) => p.id === name)?.tz || personTz(name);
+  const viewerTz = tzOf(signedInAs);
+  const viewerTzLabel = viewerTz === 'Asia/Dubai' ? 'Dubai' : 'Hanau';
 
   const loadCalendar = async () => {
     setLoading(true);
@@ -240,7 +307,7 @@ export const AdminCalendarPanel: React.FC<{
   const toUtcIso = (dateYmd: string, hhmm: string): string => {
     const [y, m, d] = dateYmd.split('-').map(Number);
     const [hh, mm] = hhmm.split(':').map(Number);
-    const tzOffsetHours = signedInAs === 'Team Dubai' ? 4 : 1; // Dubai UTC+4, Berlin CET UTC+1
+    const tzOffsetHours = viewerTz === 'Asia/Dubai' ? 4 : 1; // Dubai UTC+4, Berlin CET UTC+1
     return new Date(Date.UTC(y, m - 1, d, (hh || 0) - tzOffsetHours, mm || 0, 0)).toISOString();
   };
 
@@ -393,9 +460,12 @@ export const AdminCalendarPanel: React.FC<{
                 onChange={(e) => setSignedInAs(e.target.value as PersonId)}
                 style={{ padding: '0.38rem 0.7rem', borderRadius: 8, border: '1px solid #cbd5e1', background: '#f8fafc', fontSize: '0.8rem', fontWeight: 800, color: '#0f172a' }}
               >
-                <option value="M. Niazi">M. Niazi (Hanau)</option>
-                <option value="Mustafa">Mustafa (Hanau)</option>
-                <option value="Team Dubai">Team Dubai (Dubai)</option>
+                {people.length === 0 && <option value={signedInAs}>{signedInAs || '–'}</option>}
+                {people.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.label} ({p.tz === 'Asia/Dubai' ? 'Dubai' : 'Hanau'})
+                  </option>
+                ))}
               </select>
             </div>
           </div>
@@ -558,7 +628,7 @@ export const AdminCalendarPanel: React.FC<{
               </h3>
               <div style={{ fontSize: '0.78rem', color: '#64748b', marginTop: 3 }}>
                 {formatDayDateInZone(selectedEvent.start_utc, viewerTz)} · {formatTimeInZone(selectedEvent.start_utc, viewerTz)}–{formatTimeInZone(selectedEvent.end_utc, viewerTz)}
-                {selectedEvent.people.includes('Team Dubai') && signedInAs !== 'Team Dubai' && (
+                {selectedEvent.people.some((p) => tzOf(p) === 'Asia/Dubai') && viewerTz !== 'Asia/Dubai' && (
                   <span style={{ marginLeft: 8, color: '#b45309', fontWeight: 700 }}>
                     · Local time Dubai: {formatTimeInZone(selectedEvent.start_utc, 'Asia/Dubai')}–{formatTimeInZone(selectedEvent.end_utc, 'Asia/Dubai')}
                   </span>
@@ -898,6 +968,11 @@ export const AdminCalendarPanel: React.FC<{
                   {isDe ? 'Personen' : 'People'}
                 </label>
                 <div style={{ display: 'flex', gap: '0.85rem', flexWrap: 'wrap' }}>
+                  {ALL_PEOPLE.length === 0 && (
+                    <span style={{ fontSize: '0.78rem', color: '#94a3b8' }}>
+                      {isDe ? 'Keine Benutzer – bitte in der Benutzerverwaltung anlegen.' : 'No users – please add them in User Management.'}
+                    </span>
+                  )}
                   {ALL_PEOPLE.map((p) => (
                     <label key={p.id} style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: '0.82rem', fontWeight: 700, color: '#0f172a' }}>
                       <input

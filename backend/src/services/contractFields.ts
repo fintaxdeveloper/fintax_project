@@ -270,12 +270,14 @@ const BANK_NAME_RE =
 
 function findBankName(lines: string[], ibanLineIdx: number): string {
   // 1. labelled: "Bank: …", "Kreditinstitut: …", "Bankverbindung: …"
-  for (const l of lines) {
-    const m = l.match(/^(?:bank\s+name|bankname|kreditinstitut|geldinstitut|bankverbindung|bank)\s*[:\-–]?\s+(.+)$/i);
-    if (m) {
-      const v = m[1].replace(/\b(?:IBAN|BIC)\b.*$/i, '').replace(/[,;]\s*$/, '').trim();
-      if (v && !/^[A-Z]{2}\d{2}/.test(v)) return v.slice(0, 80);
-    }
+  const labelRe = /^(?:bank\s+name|bankname|name\s+der\s+bank|kreditinstitut|geldinstitut|bankverbindung|bank)\s*[:\-–]?\s*(.*)$/i;
+  for (let i = 0; i < lines.length; i++) {
+    const m = lines[i].match(labelRe);
+    if (!m) continue;
+    // value on the same line, or (label alone) on the next line
+    const raw = (m[1] || '').trim() || (lines[i + 1] || '').trim();
+    const v = raw.replace(/\b(?:IBAN|BIC)\b.*$/i, '').replace(/[,;]\s*$/, '').trim();
+    if (v && !/^name$/i.test(v) && !/^[A-Z]{2}\d{2}/.test(v)) return v.slice(0, 80);
   }
   // 2. a bank name near the IBAN line
   const from = Math.max(0, ibanLineIdx - 2);

@@ -384,6 +384,31 @@ class ContractService {
 
   public async createContract(clientId: string, data: Partial<ClientContractRecord>): Promise<ContractView | null> {
     if (!pool) return null;
+    // Safety net: if the document was not read yet (no stored reading), read it now with OCR (+ AI)
+    // and fill every field the app left empty.
+    if (data.document_path && fs.existsSync(String(data.document_path)) && !this.readExtractionSidecar(data.document_path)) {
+      try {
+        const filename = String(data.document_filename || path.basename(String(data.document_path)));
+        const ext = await this.extractContractInfoFromDocument(String(data.document_path), filename);
+        if (ext?.scan_ok) {
+          const fileTitle = filename.replace(/\.[^/.]+$/, '').replace(/[_]+/g, ' ').trim();
+          const empty = (v: any) => !String(v ?? '').trim();
+          data = {
+            ...data,
+            title: empty(data.title) || data.title === fileTitle ? ext.title : data.title,
+            category: empty(data.category) || data.category === 'Other' ? ext.category : data.category,
+            amount: Number(data.amount) > 0 ? data.amount : ext.amount,
+            rhythm: (data.rhythm as any) || ext.rhythm,
+            start_date: empty(data.start_date) ? ext.start_date : data.start_date,
+            runs_until: empty(data.runs_until) ? ext.runs_until : data.runs_until,
+            notice_period: empty(data.notice_period) ? ext.notice_period : data.notice_period,
+            cancel_by_date: empty(data.cancel_by_date) ? ext.cancel_by_date : data.cancel_by_date,
+          };
+        }
+      } catch (e: any) {
+        console.warn('[Contract Read] read on save failed:', e?.message || e);
+      }
+    }
     const id = `ctr_${Date.now()}_${uuidv4().substring(0, 8)}`;
     await pool.query(
       `INSERT INTO client_contracts (
@@ -588,6 +613,10 @@ ${text.substring(0, 8000)}`;
       if (Number.isFinite(aiAmount) && aiAmount > 0 && amountAppearsInText(aiAmount, text)) {
         amount = Math.round(aiAmount * 100) / 100;
         amountSource = 'AI (amount found in document)';
+      } else if (!fields.rhythm && fields.contract_amount > 0) {
+        // no recurring payment in the document → the total contract amount is the amount (not an instalment)
+        amount = fields.contract_amount;
+        amountSource = 'rules: total contract amount';
       } else if (fields.amount > 0) {
         amount = fields.amount;
         amountSource = `rules: "${fields.amount_evidence}"`;

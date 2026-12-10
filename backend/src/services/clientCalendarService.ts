@@ -5,7 +5,8 @@ import { pool } from './pgClient.js';
 import { getVaultDir } from './envConfig.js';
 
 export type CalendarEventType = 'At the office' | 'Video' | 'Phone' | 'Internal' | 'Private';
-export type CalendarPersonId = 'M. Niazi' | 'Mustafa' | 'Team Dubai';
+/** A person = the name of a user from User Management. */
+export type CalendarPersonId = string;
 export type CalendarRequestStatus = 'confirmed' | 'requested' | 'proposed';
 
 export interface CalendarEventRecord {
@@ -46,10 +47,13 @@ function getCalendarCacheFilePath(): string {
   return path.join(dir, 'calendar_events_store.json');
 }
 
+// Same palette + hash as the admin calendar (AdminCalendarPanel), so chip and event colours match.
+const PERSON_COLORS = ['#2563eb', '#16a34a', '#d97706', '#7c3aed', '#db2777', '#0891b2', '#dc2626', '#4f46e5', '#65a30d', '#ea580c'];
+
 function personColor(person: CalendarPersonId): string {
-  if (person === 'Mustafa') return '#16a34a';
-  if (person === 'Team Dubai') return '#d97706';
-  return '#2563eb';
+  let h = 0;
+  for (const ch of String(person || '')) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+  return PERSON_COLORS[h % PERSON_COLORS.length];
 }
 
 const SEED_IDS_TO_PURGE = new Set(['cal_1', 'cal_2', 'cal_3', 'cal_4', 'cal_5', 'cal_6', 'cal_req_1']);
