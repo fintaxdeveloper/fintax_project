@@ -6527,7 +6527,21 @@ app.get('/api/admin/contracts-queue', async (req, res) => {
     const search = req.query.search ? String(req.query.search) : '';
     const clientId = req.query.clientId ? String(req.query.clientId) : '';
     const data = await adminContractsQueueService.listQueue({ status, search, clientId });
-    return res.json(data);
+    // only contracts of clients in the Client overview (not of deleted / demo accounts)
+    const overview = await overviewClientList();
+    data.items = data.items.filter((it: any) => inOverview(overview, it.client_id, it.client_number));
+    // open items per client (for the client list on the left)
+    const openAll = (await adminContractsQueueService.listQueue({ status: 'open' })).items.filter((it: any) =>
+      inOverview(overview, it.client_id, it.client_number)
+    );
+    data.open_count = openAll.length;
+    return res.json({
+      ...data,
+      clients: overview.map((c) => ({
+        ...c,
+        open_count: openAll.filter((it: any) => it.client_id === c.client_id || (!!c.client_number && it.client_number === c.client_number)).length,
+      })),
+    });
   } catch (err: any) {
     console.error('[GET /api/admin/contracts-queue] Error:', err);
     return res.status(500).json({ ok: false, error: err?.message || 'Failed to load contracts queue' });
@@ -6622,10 +6636,25 @@ const adminBookkeepingHelpers = {
   },
 };
 
+/** The clients shown in the Client overview (active). Payroll, bookkeeping and contracts list only these. */
+async function overviewClientList(): Promise<Array<{ client_id: string; client_number: string; name: string }>> {
+  const store = await clientOverviewService.loadAllRecords();
+  return Object.values(store)
+    .filter((r: any) => r && r.status !== 'archiv' && r.client_id)
+    .map((r: any) => ({ client_id: String(r.client_id), client_number: String(r.client_number || ''), name: String(r.name || r.client_id) }))
+    .sort((a, b) => a.client_number.localeCompare(b.client_number, undefined, { numeric: true }));
+}
+
+function inOverview(list: Array<{ client_id: string; client_number: string }>, clientId: string, clientNumber?: string): boolean {
+  const id = String(clientId || '').trim();
+  const no = String(clientNumber || '').trim();
+  return list.some((c) => c.client_id === id || (!!no && c.client_number === no && !!c.client_number));
+}
+
 app.get('/api/admin/bookkeeping', async (req: AuthenticatedRequest, res) => {
   try {
     const search = req.query.search ? String(req.query.search) : '';
-    const data = await adminBookkeepingService.listClients(adminBookkeepingHelpers, search);
+    const data = await adminBookkeepingService.listClients(adminBookkeepingHelpers, search, await overviewClientList());
     return res.json(data);
   } catch (err: any) {
     console.error('[GET /api/admin/bookkeeping] Error:', err);
@@ -6935,6 +6964,9 @@ app.get('/api/admin/payroll', async (req, res) => {
   try {
     const search = req.query.search ? String(req.query.search) : '';
     const data = await adminPayrollService.listClients(search);
+    const overview = await overviewClientList();
+    data.clients = data.clients.filter((c: any) => inOverview(overview, c.client_id, c.client_number));
+    data.total_open_items = data.clients.reduce((sum: number, c: any) => sum + Number(c.open_total || 0), 0);
     return res.json(data);
   } catch (err: any) {
     console.error('[GET /api/admin/payroll] Error:', err);

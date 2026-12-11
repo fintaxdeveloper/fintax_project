@@ -548,14 +548,19 @@ export const adminBookkeepingService = {
 
   async listClients(
     helpers: BookkeepingHelpers,
-    search = ''
+    search = '',
+    /** The clients of the Client overview. When given, exactly these are listed (also without documents). */
+    onlyClients?: Array<{ client_id: string; client_number: string; name: string }>
   ): Promise<{
     ok: boolean;
     total_open_clients: number;
     clients: BookkeepingClientSummaryRow[];
   }> {
-    const clientIds = discoverRealClientIdsFromDocs();
     const metaMap = await loadRealClientMetadata();
+    if (onlyClients) {
+      for (const c of onlyClients) metaMap.set(c.client_id, { name: c.name, client_number: c.client_number });
+    }
+    const clientIds = onlyClients ? onlyClients.map((c) => c.client_id) : discoverRealClientIdsFromDocs();
     const q = search.trim().toLowerCase();
 
     const rows: BookkeepingClientSummaryRow[] = [];

@@ -84,6 +84,11 @@ export const AdminContractsQueuePanel: React.FC<{
   const [askModalOpen, setAskModalOpen] = useState(false);
   const [queryText, setQueryText] = useState('');
   const [rereading, setRereading] = useState(false);
+  // Client list (Client overview clients) – a client must be chosen to see its contracts
+  const [clientRows, setClientRows] = useState<Array<{ client_id: string; client_number: string; name: string; open_count: number }>>([]);
+  const [pickedClientId, setPickedClientId] = useState<string | null>(null);
+  const [clientSearch, setClientSearch] = useState('');
+  const effectiveClientId = clientId || pickedClientId || null;
 
   /** Read the uploaded contract again with OCR + AI (Qwen) and refresh all fields. */
   const rereadDocument = async () => {
@@ -110,7 +115,7 @@ export const AdminContractsQueuePanel: React.FC<{
     try {
       const params = new URLSearchParams({ status: statusFilter });
       if (search.trim()) params.set('search', search.trim());
-      const clientFilter = selectClientFilter || clientId || null;
+      const clientFilter = selectClientFilter || effectiveClientId;
       if (clientFilter) params.set('clientId', clientFilter);
 
       const res = await fetch(`${API_BASE}/admin/contracts-queue?${params.toString()}`, {
@@ -118,8 +123,10 @@ export const AdminContractsQueuePanel: React.FC<{
       });
       const data = await res.json();
       if (res.ok && data.ok) {
-        const list: AdminContractQueueItem[] = data.items || [];
+        // without a chosen client no contracts are shown – only the client list
+        const list: AdminContractQueueItem[] = clientFilter ? data.items || [] : [];
         setItems(list);
+        if (Array.isArray(data.clients)) setClientRows(data.clients);
         if (onOpenCountChange) onOpenCountChange(data.open_count || 0);
 
         const active = list.find((x) => x.id === selectedId) || list[0] || null;
@@ -138,12 +145,16 @@ export const AdminContractsQueuePanel: React.FC<{
 
   useEffect(() => {
     if (initialClientId) {
+      setPickedClientId(initialClientId);
       loadQueue(initialClientId);
       if (onClearInitialClient) onClearInitialClient();
     } else {
       loadQueue();
     }
-  }, [statusFilter, initialClientId, clientId]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [statusFilter, initialClientId, clientId, pickedClientId]);
+
+  const pickedClient = clientRows.find((c) => c.client_id === effectiveClientId) || null;
 
   const selected = items.find((x) => x.id === selectedId) || items[0] || null;
 
@@ -249,8 +260,101 @@ export const AdminContractsQueuePanel: React.FC<{
     }
   };
 
+  // ---- Step 1: choose a client (only clients from the Client overview) ----
+  if (!effectiveClientId) {
+    const q = clientSearch.trim().toLowerCase();
+    const rows = clientRows.filter(
+      (c) => !q || c.name.toLowerCase().includes(q) || c.client_number.toLowerCase().startsWith(q)
+    );
+    return (
+      <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
+        <div style={{ display: 'flex', gap: '0.6rem', alignItems: 'center' }}>
+          <div style={{ position: 'relative', flex: 1, maxWidth: 520 }}>
+            <Search size={15} color="#94a3b8" style={{ position: 'absolute', left: 12, top: '50%', transform: 'translateY(-50%)' }} />
+            <input
+              value={clientSearch}
+              onChange={(e) => setClientSearch(e.target.value)}
+              placeholder={isDe ? 'Mandant suchen: Name oder Nr.' : 'Search client: name or no.'}
+              style={{ width: '100%', padding: '0.65rem 0.8rem 0.65rem 2.2rem', borderRadius: 10, border: '1px solid #cbd5e1', background: '#ffffff', fontSize: '0.9rem', boxSizing: 'border-box' }}
+            />
+          </div>
+          <button
+            type="button"
+            onClick={() => loadQueue()}
+            style={{ display: 'inline-flex', alignItems: 'center', gap: 6, padding: '0.6rem 0.9rem', borderRadius: 10, border: '1px solid #cbd5e1', background: '#ffffff', cursor: 'pointer', fontWeight: 700 }}
+          >
+            <RefreshCw size={14} className={loading ? 'animate-spin' : ''} /> {isDe ? 'Aktualisieren' : 'Refresh'}
+          </button>
+        </div>
+        <div style={{ background: '#ffffff', borderRadius: '1rem', border: '1px solid #e2e8f0', overflow: 'hidden' }}>
+          <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.9rem' }}>
+            <thead>
+              <tr style={{ background: '#f8fafc', color: '#475569', textAlign: 'left' }}>
+                <th style={{ padding: '0.8rem 1rem', width: 120 }}>{isDe ? 'Nr.' : 'No.'}</th>
+                <th style={{ padding: '0.8rem 1rem' }}>{isDe ? 'Mandant' : 'Client'}</th>
+                <th style={{ padding: '0.8rem 1rem', width: 180, textAlign: 'center' }}>{isDe ? 'Offene Verträge' : 'Open contracts'}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.length === 0 ? (
+                <tr>
+                  <td colSpan={3} style={{ padding: '1.5rem', textAlign: 'center', color: '#64748b' }}>
+                    {loading ? (isDe ? 'Lade...' : 'Loading...') : isDe ? 'Keine Mandanten gefunden.' : 'No clients found.'}
+                  </td>
+                </tr>
+              ) : (
+                rows.map((c) => (
+                  <tr
+                    key={c.client_id}
+                    onClick={() => {
+                      setSelectedId(null);
+                      setPickedClientId(c.client_id);
+                    }}
+                    style={{ borderTop: '1px solid #f1f5f9', cursor: 'pointer' }}
+                    onMouseEnter={(e) => (e.currentTarget.style.background = '#f8fafc')}
+                    onMouseLeave={(e) => (e.currentTarget.style.background = 'transparent')}
+                  >
+                    <td style={{ padding: '0.8rem 1rem', color: '#475569', fontWeight: 600 }}>{c.client_number || '–'}</td>
+                    <td style={{ padding: '0.8rem 1rem', fontWeight: 800, color: '#0f172a' }}>{c.name}</td>
+                    <td style={{ padding: '0.8rem 1rem', textAlign: 'center' }}>
+                      {c.open_count > 0 ? (
+                        <span style={{ padding: '0.2rem 0.6rem', borderRadius: 999, background: '#dbeafe', color: '#1d4ed8', fontWeight: 800, fontSize: '0.8rem' }}>
+                          {c.open_count}
+                        </span>
+                      ) : (
+                        <span style={{ color: '#16a34a', fontWeight: 800 }}>✓</span>
+                      )}
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
+      {!clientId && (
+        <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem' }}>
+          <button
+            type="button"
+            onClick={() => {
+              setSelectedId(null);
+              setItems([]);
+              setPickedClientId(null);
+            }}
+            style={{ padding: '0.45rem 0.8rem', borderRadius: 8, border: '1px solid #cbd5e1', background: '#ffffff', cursor: 'pointer', fontWeight: 700 }}
+          >
+            ← {isDe ? 'Alle Mandanten' : 'All clients'}
+          </button>
+          <span style={{ fontWeight: 800, color: '#0f172a' }}>
+            {pickedClient ? `${pickedClient.client_number} · ${pickedClient.name}` : effectiveClientId}
+          </span>
+        </div>
+      )}
       <div style={{ fontSize: '0.82rem', color: '#64748b' }}>
         {isDe
           ? 'Alles, was Mandanten in der App unter „Verträge“ einreichen. Sortiert nach Dringlichkeit.'

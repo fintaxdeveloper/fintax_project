@@ -5,12 +5,10 @@ import fintaxLogo from '../assets/fintax_logo.jpeg';
 import {
   Users,
   FolderTree,
-  ShieldAlert,
   FileCheck2,
   Receipt,
   Landmark,
   Mail,
-  UserCog,
   LogOut,
   ChevronLeft,
   ChevronRight,
@@ -61,7 +59,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
   clientTab = 'DOCS',
   onClientTabChange,
   pendingReviewCount = 0,
-  pendingApprovalsCount = 0,
 }) => {
   const { user, activePortal, logout } = useAuth();
 
@@ -277,27 +274,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
               onClick={() => handleAdminTab('USERS')}
             />
             <NavItem
-              icon={<UserCog size={18} />}
-              label={lang === 'de' ? 'Zuweisungen' : 'Assignments'}
-              active={adminTab === 'ASSIGNMENTS'}
-              collapsed={collapsed}
-              onClick={() => handleAdminTab('ASSIGNMENTS')}
-            />
-            <NavItem
               icon={<FolderTree size={18} />}
               label={lang === 'de' ? 'Ordner-Struktur' : 'Folder Templates'}
               active={adminTab === 'FOLDERS'}
               collapsed={collapsed}
               onClick={() => handleAdminTab('FOLDERS')}
-            />
-            <NavItem
-              icon={<ShieldAlert size={18} />}
-              label={lang === 'de' ? '2-Admin Freigaben' : 'Deletion Approvals'}
-              active={adminTab === 'DELETIONS'}
-              badge={pendingApprovalsCount > 0 ? pendingApprovalsCount : undefined}
-              badgeColor="#ef4444"
-              collapsed={collapsed}
-              onClick={() => handleAdminTab('DELETIONS')}
             />
             <NavItem
               icon={<Building2 size={18} />}
