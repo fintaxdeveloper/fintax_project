@@ -46,8 +46,10 @@ export interface PayrollAdminItem {
   status: PayrollItemStatus;
   assignee: string;
   submitted_data: Array<{ label: string; value: string }>;
-  documents: Array<{ filename: string }>;
+  documents: Array<{ filename: string; document_id?: string }>;
   calculated_by_app?: Array<{ label: string; value: string }>;
+  query?: { text: string; asked_at: string; asked_by: string } | null;
+  client_replies?: Array<{ at: string; text: string; files: Array<{ filename: string; document_id: string }> }>;
   checklist: {
     sent_via_agenda?: boolean;
     activity_code_1_5?: string;
@@ -169,6 +171,8 @@ export const AdminPayrollPanel: React.FC<{
   const [personnelNo, setPersonnelNo] = useState('');
   const [showAskBox, setShowAskBox] = useState(false);
   const [askText, setAskText] = useState('');
+  // Staff from User Management (assignee dropdown)
+  const [staffNames, setStaffNames] = useState<string[]>([]);
 
   // Payslips (fifth tile)
   const [payslipMonths, setPayslipMonths] = useState<PayslipMonth[]>([]);
@@ -298,6 +302,10 @@ export const AdminPayrollPanel: React.FC<{
         error(data.error || 'Action failed');
       } else {
         setSelectedClient(data.record);
+        if (action === 'ask_client') {
+          setAskText('');
+          setShowAskBox(false);
+        }
         await loadList(search);
         success(
           action === 'done'
@@ -402,6 +410,44 @@ export const AdminPayrollPanel: React.FC<{
     }
   };
 
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await fetch(`${API_BASE}/admin/users`, { headers: token ? { Authorization: `Bearer ${token}` } : {} });
+        if (!res.ok) return;
+        const data = await res.json();
+        const names = (Array.isArray(data) ? data : [])
+          .filter((u: any) => u && u.role !== 'CLIENT' && u.is_active !== false && u.created_via !== 'NEW_CLIENT' && String(u.name || '').trim())
+          .map((u: any) => String(u.name).trim())
+          .filter((n: string, i: number, arr: string[]) => arr.indexOf(n) === i)
+          .sort((a: string, b: string) => a.localeCompare(b));
+        if (!cancelled) setStaffNames(names);
+      } catch {
+        // keep empty list
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [token]);
+
+  const openItemDocument = (doc: { filename: string; document_id?: string }) => {
+    if (!selectedClient) return;
+    const qs = new URLSearchParams();
+    if (doc.document_id) qs.set('document_id', doc.document_id);
+    qs.set('filename', doc.filename);
+    openAuthenticatedFileInNewTab(
+      `${API_BASE}/admin/clients/${encodeURIComponent(selectedClient.client_id)}/file?${qs.toString()}`
+    ).catch((e) => error(e?.message || 'File could not be opened'));
+  };
+
+  const fmtIso = (iso: string) => {
+    const d = new Date(iso);
+    if (isNaN(d.getTime())) return iso;
+    return d.toLocaleString(isDe ? 'de-DE' : 'en-GB', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Berlin' });
+  };
+
   const openPayslipPage = (pageId: string) => {
     if (!selectedClient) return;
     openAuthenticatedFileInNewTab(
@@ -457,12 +503,16 @@ export const AdminPayrollPanel: React.FC<{
         <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
           <span style={{ fontSize: '0.78rem', color: '#64748b', fontWeight: 600 }}>Assignee:</span>
           <select
-            value={item.assignee}
-            onChange={(e) => runAction(item.id, 'assign', { assignee: e.target.value })}
+            value={item.assignee || ''}
+            onChange={(e) => e.target.value && runAction(item.id, 'assign', { assignee: e.target.value })}
             style={{ padding: '0.35rem 0.6rem', borderRadius: '0.45rem', border: '1px solid #cbd5e1', background: '#f8fafc', fontSize: '0.82rem', fontWeight: 600, color: '#0f172a' }}
           >
-            <option value="M. Niazi">M. Niazi</option>
-            <option value="Mustafa">Mustafa</option>
+            <option value="">{isDe ? '– nicht zugewiesen –' : '– unassigned –'}</option>
+            {[...staffNames, ...(item.assignee && !staffNames.includes(item.assignee) ? [item.assignee] : [])].map((n) => (
+              <option key={n} value={n}>
+                {n}
+              </option>
+            ))}
           </select>
         </div>
       </div>
@@ -486,9 +536,15 @@ export const AdminPayrollPanel: React.FC<{
           <div style={{ fontSize: '0.75rem', fontWeight: 700, color: '#475569', marginBottom: '0.35rem' }}>Documents</div>
           <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
             {item.documents.map((d, i) => (
-              <span key={i} style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem', padding: '0.4rem 0.7rem', borderRadius: '0.45rem', background: '#f8fafc', border: '1px solid #cbd5e1', fontSize: '0.8rem', fontWeight: 600, color: '#0f172a' }}>
+              <button
+                key={i}
+                type="button"
+                onClick={() => openItemDocument(d)}
+                title={isDe ? 'Dokument öffnen' : 'Open document'}
+                style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem', padding: '0.4rem 0.7rem', borderRadius: '0.45rem', background: '#f8fafc', border: '1px solid #cbd5e1', fontSize: '0.8rem', fontWeight: 600, color: '#0f172a', cursor: 'pointer' }}
+              >
                 <FileText size={14} color="#2563eb" /> {d.filename}
-              </span>
+              </button>
             ))}
           </div>
         </div>
@@ -667,6 +723,47 @@ export const AdminPayrollPanel: React.FC<{
           </div>
         )}
       </div>
+
+      {/* Open question to the client */}
+      {item.status === 'query' && item.query?.text && (
+        <div style={{ background: '#fffbeb', border: '1px solid #fde68a', borderRadius: '0.55rem', padding: '0.65rem 0.85rem', fontSize: '0.84rem', color: '#92400e' }}>
+          <div style={{ fontWeight: 800, marginBottom: '0.2rem' }}>
+            {isDe ? 'Offene Rückfrage an den Mandanten' : 'Open question to the client'}
+            <span style={{ fontWeight: 500, color: '#b45309' }}> · {item.query.asked_by} · {fmtIso(item.query.asked_at)}</span>
+          </div>
+          <div>{item.query.text}</div>
+          <div style={{ marginTop: '0.25rem', fontSize: '0.76rem', color: '#b45309' }}>
+            {isDe ? 'Wartet auf Antwort aus der App.' : 'Waiting for the answer from the app.'}
+          </div>
+        </div>
+      )}
+
+      {/* Answers from the client app */}
+      {(item.client_replies || []).length > 0 && (
+        <div style={{ background: '#ecfdf5', border: '1px solid #a7f3d0', borderRadius: '0.55rem', padding: '0.65rem 0.85rem', display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
+          <div style={{ fontWeight: 800, fontSize: '0.82rem', color: '#065f46' }}>{isDe ? 'Antworten des Mandanten' : 'Client replies'}</div>
+          {(item.client_replies || []).map((r, idx) => (
+            <div key={idx} style={{ fontSize: '0.84rem', color: '#064e3b' }}>
+              <div style={{ fontSize: '0.74rem', color: '#047857' }}>{fmtIso(r.at)}</div>
+              {r.text && <div style={{ whiteSpace: 'pre-wrap' }}>{r.text}</div>}
+              {r.files?.length > 0 && (
+                <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap', marginTop: '0.3rem' }}>
+                  {r.files.map((f, fi) => (
+                    <button
+                      key={fi}
+                      type="button"
+                      onClick={() => openItemDocument(f)}
+                      style={{ display: 'inline-flex', alignItems: 'center', gap: '0.3rem', padding: '0.3rem 0.6rem', borderRadius: '0.4rem', background: '#ffffff', border: '1px solid #a7f3d0', fontSize: '0.78rem', fontWeight: 600, color: '#065f46', cursor: 'pointer' }}
+                    >
+                      <FileText size={13} /> {f.filename}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
 
       {/* Violet client app sync preview */}
       <div style={{ background: '#f5f3ff', border: '1px solid #ddd6fe', color: '#5b21b6', padding: '0.6rem 0.85rem', borderRadius: '0.55rem', fontSize: '0.82rem', fontWeight: 600 }}>

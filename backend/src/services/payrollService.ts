@@ -225,7 +225,10 @@ export const payrollService = {
   },
 
   // Create a new employee in PostgreSQL (and record a NEW_HIRE submission)
-  async createEmployee(payload: Partial<PayrollEmployeeRecord> & { client_id: string; first_name: string; last_name: string }): Promise<PayrollEmployeeRecord> {
+  async createEmployee(
+    payload: Partial<PayrollEmployeeRecord> & { client_id: string; first_name: string; last_name: string },
+    opts: { skipSubmission?: boolean } = {}
+  ): Promise<PayrollEmployeeRecord> {
     await this.initTables();
     const now = new Date();
     const id = `emp_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
@@ -331,6 +334,8 @@ export const payrollService = {
     const created: PayrollEmployeeRecord = res.rows[0];
 
     // Also record a corresponding NEW_HIRE payroll submission for staff/admin visibility
+    // (not for drafts and immediate notifications – those report themselves)
+    if (opts.skipSubmission) return created;
     const period = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
     await this.createSubmission(
       payload.client_id,
@@ -417,6 +422,19 @@ export const payrollService = {
       }
     }
 
+    // The client finished the form (draft or "Data missing" after an immediate notification):
+    // the employee goes to "In review" and the office gets a "New employee" item.
+    let sendForReview = false;
+    let before: PayrollEmployeeRecord | null = null;
+    if (String(updates.onboarding_status || '').toUpperCase() === 'IN_REVIEW') {
+      before = await this.getEmployeeById(id);
+      const ob = String(before?.onboarding_status || '').toUpperCase();
+      if (before && (ob === 'DRAFT' || ob === 'DATA_MISSING')) {
+        sendForReview = true;
+        setClauses.push(`onboarding_status = 'IN_REVIEW'`);
+      }
+    }
+
     if (setClauses.length === 0) {
       return this.getEmployeeById(id);
     }
@@ -431,7 +449,22 @@ export const payrollService = {
       RETURNING *;
     `;
     const res = await pool.query(query, params);
-    return res.rows[0] || null;
+    const updated: PayrollEmployeeRecord | null = res.rows[0] || null;
+    if (updated && sendForReview) {
+      const now = new Date();
+      const period = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+      await this.createSubmission(
+        updated.client_id,
+        `${updated.first_name} ${updated.last_name}`.trim(),
+        'NEW_HIRE',
+        period,
+        {
+          employee_db_id: updated.id,
+          after_immediate_notification: String(before?.onboarding_status || '').toUpperCase() === 'DATA_MISSING',
+        }
+      ).catch((err) => console.warn('[Payroll] Could not log NEW_HIRE submission:', err?.message || err));
+    }
+    return updated;
   },
 
   // Record a lifecycle event (SICK_NOTE, PAY_CHANGE, LEAVING) on an employee
@@ -716,12 +749,15 @@ export const payrollService = {
       }
     }
 
-    const created = await this.createEmployee({
-      ...payload,
-      client_id: clientId,
-      first_name: firstName,
-      last_name: lastName,
-    });
+    const created = await this.createEmployee(
+      {
+        ...payload,
+        client_id: clientId,
+        first_name: firstName,
+        last_name: lastName,
+      },
+      { skipSubmission: true }
+    );
     const res = await pool.query(
       `UPDATE payroll_employees
        SET onboarding_status = 'DRAFT',
@@ -835,7 +871,7 @@ export const payrollService = {
           details: deadlineMet ? 'Deadline met' : 'Short notice (< 24h)',
         },
       ],
-    });
+    }, { skipSubmission: true });
 
     const updatedRes = await pool.query(
       `UPDATE payroll_employees

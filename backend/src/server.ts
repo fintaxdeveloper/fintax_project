@@ -5535,7 +5535,22 @@ app.get('/api/payroll/overview', async (req: AuthenticatedRequest, res) => {
       return res.status(403).json({ error: 'Zugriff verweigert (Access denied).' });
     }
     const overview = await payrollService.getOverview(clientId);
-    return res.json({ success: true, ...overview });
+    let queries: any[] = [];
+    try {
+      queries = await adminPayrollService.listQueriesForClient(clientId);
+    } catch (qErr: any) {
+      console.warn('[Payroll overview] queries failed:', qErr?.message || qErr);
+    }
+    const actionNeeded = [
+      ...queries.map((q) => ({
+        type: 'QUERY',
+        title: `Question from FinTax${q.emp_name ? `: ${q.emp_name}` : ''}`,
+        employee_id: q.emp_id || undefined,
+        query_id: q.id,
+      })),
+      ...(overview.actionNeeded || []),
+    ];
+    return res.json({ success: true, ...overview, actionNeeded, queries });
   } catch (err: any) {
     console.error('Payroll overview error:', err);
     return res.status(500).json({ success: false, error: err.message });
@@ -5740,11 +5755,84 @@ app.post('/api/payroll/timesheets', upload.single('file'), async (req: Authentic
   }
 });
 
+// GET /api/payroll/queries - open questions from FinTax (Ask client) for this client
+app.get('/api/payroll/queries', async (req: AuthenticatedRequest, res) => {
+  try {
+    const clientId = String(req.user?.role === 'CLIENT' ? req.user.id : req.query.client_id || '').trim();
+    if (!clientId || !canAccessClient(req, clientId)) return res.status(403).json({ success: false, error: 'Zugriff verweigert (Access denied).' });
+    const queries = await adminPayrollService.listQueriesForClient(clientId);
+    return res.json({ success: true, queries });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err?.message || 'Failed to load questions' });
+  }
+});
+
+// POST /api/payroll/queries/:itemId/answer - client answers with text and/or photos/files
+app.post('/api/payroll/queries/:itemId/answer', upload.array('files', 5), async (req: AuthenticatedRequest, res) => {
+  try {
+    const clientId = String(req.user?.role === 'CLIENT' ? req.user.id : req.body?.client_id || '').trim();
+    if (!clientId || !canAccessClient(req, clientId)) return res.status(403).json({ success: false, error: 'Zugriff verweigert (Access denied).' });
+    const itemId = String(req.params.itemId || '');
+    const open = await adminPayrollService.listQueriesForClient(clientId);
+    if (!open.some((q) => q.id === itemId)) return res.status(404).json({ success: false, error: 'Question not found or already answered.' });
+
+    const files = (req.files as Express.Multer.File[]) || [];
+    const stored: Array<{ filename: string; document_id: string }> = [];
+    for (const f of files) {
+      const { storedPath, relativePath } = clientFolderService.storeDocumentFile(clientId, '02_LoBu', f.path, f.originalname);
+      const docId = uuidv4();
+      dbService.create({
+        id: docId,
+        client_id: clientId,
+        category: '02_LoBu',
+        sub_types: ['Payroll answer'],
+        original_filename: f.originalname,
+        stored_filename: f.filename,
+        file_path: storedPath,
+        relative_path: relativePath,
+        file_checksum: validationService.calculateChecksum(storedPath),
+        mime_type: f.mimetype,
+        size_bytes: f.size,
+        uploaded_at: new Date().toISOString(),
+        status: 'APPROVED',
+        staff_notes: 'Payroll – answer to FinTax question',
+      });
+      stored.push({ filename: f.originalname, document_id: docId });
+    }
+    const result = await adminPayrollService.answerQuery(clientId, itemId, {
+      text: String(req.body?.answer || req.body?.text || ''),
+      files: stored,
+    });
+    if (!result.ok) return res.status(400).json({ success: false, error: result.error });
+    return res.json({ success: true });
+  } catch (err: any) {
+    console.error('[POST /api/payroll/queries/:itemId/answer] Error:', err);
+    return res.status(500).json({ success: false, error: err?.message || 'Failed to send answer' });
+  }
+});
+
+/** Payroll: a CLIENT always works on its own data; staff must name the client. */
+function payrollClientId(req: AuthenticatedRequest, requested: any): string {
+  if (req.user?.role === 'CLIENT') return String(req.user.id);
+  return String(requested || '').trim();
+}
+
+/** Loads an employee and checks that the caller may see it. */
+async function payrollEmployeeForRequest(req: AuthenticatedRequest, id: string) {
+  const employee = await payrollService.getEmployeeById(id);
+  if (!employee) return { status: 404 as const, employee: null };
+  if (!canAccessClient(req, String(employee.client_id))) return { status: 403 as const, employee: null };
+  return { status: 200 as const, employee };
+}
+
 // POST /api/payroll/employees - Create a new employee in PostgreSQL
-app.post('/api/payroll/employees', async (req, res) => {
+app.post('/api/payroll/employees', async (req: AuthenticatedRequest, res) => {
   try {
     const body = req.body || {};
-    const clientId = String(body.client_id || '').trim();
+    const clientId = payrollClientId(req, body.client_id);
+    if (clientId && !canAccessClient(req, clientId)) {
+      return res.status(403).json({ error: 'Zugriff verweigert (Access denied).' });
+    }
     const firstName = String(body.first_name || '').trim();
     const lastName = String(body.last_name || '').trim();
 
@@ -5771,9 +5859,12 @@ app.post('/api/payroll/employees', async (req, res) => {
 });
 
 // GET /api/payroll/employees - List employees for a client
-app.get('/api/payroll/employees', async (req, res) => {
+app.get('/api/payroll/employees', async (req: AuthenticatedRequest, res) => {
   try {
-    const clientId = req.query.client_id as string | undefined;
+    const clientId = payrollClientId(req, req.query.client_id);
+    if (!clientId || !canAccessClient(req, clientId)) {
+      return res.status(403).json({ error: 'Zugriff verweigert (Access denied).' });
+    }
     const status = req.query.status as string | undefined;
     const employees = await payrollService.listEmployees(clientId, status);
     return res.json(employees);
@@ -5784,11 +5875,11 @@ app.get('/api/payroll/employees', async (req, res) => {
 });
 
 // GET /api/payroll/employees/:id - Get full employee details
-app.get('/api/payroll/employees/:id', async (req, res) => {
+app.get('/api/payroll/employees/:id', async (req: AuthenticatedRequest, res) => {
   try {
-    const employee = await payrollService.getEmployeeById(req.params.id);
+    const { status, employee } = await payrollEmployeeForRequest(req, String(req.params.id));
     if (!employee) {
-      return res.status(404).json({ error: 'Employee not found.' });
+      return res.status(status).json({ error: status === 403 ? 'Zugriff verweigert (Access denied).' : 'Employee not found.' });
     }
     return res.json({ success: true, employee });
   } catch (err: any) {
@@ -5798,9 +5889,14 @@ app.get('/api/payroll/employees/:id', async (req, res) => {
 });
 
 // PUT /api/payroll/employees/:id - Update employee details
-app.put('/api/payroll/employees/:id', async (req, res) => {
+app.put('/api/payroll/employees/:id', async (req: AuthenticatedRequest, res) => {
   try {
-    const employee = await payrollService.updateEmployee(req.params.id, req.body || {});
+    const check = await payrollEmployeeForRequest(req, String(req.params.id));
+    if (!check.employee) {
+      return res.status(check.status).json({ error: check.status === 403 ? 'Zugriff verweigert (Access denied).' : 'Employee not found.' });
+    }
+    const { client_id: _ignoreClient, ...updates } = req.body || {};
+    const employee = await payrollService.updateEmployee(String(req.params.id), updates);
     if (!employee) {
       return res.status(404).json({ error: 'Employee not found.' });
     }
@@ -5812,13 +5908,17 @@ app.put('/api/payroll/employees/:id', async (req, res) => {
 });
 
 // POST /api/payroll/employees/:id/events - Report sick note, pay/hours change, or leaving
-app.post('/api/payroll/employees/:id/events', async (req, res) => {
+app.post('/api/payroll/employees/:id/events', async (req: AuthenticatedRequest, res) => {
   try {
+    const check = await payrollEmployeeForRequest(req, String(req.params.id));
+    if (!check.employee) {
+      return res.status(check.status).json({ error: check.status === 403 ? 'Zugriff verweigert (Access denied).' : 'Employee not found.' });
+    }
     const { type, date, details, wage_amount, hours_per_week, pay_type, leaving_date } = req.body || {};
     if (!type || !['SICK_NOTE', 'PAY_CHANGE', 'LEAVING'].includes(type)) {
       return res.status(400).json({ error: 'Valid event type (SICK_NOTE, PAY_CHANGE, LEAVING) is required.' });
     }
-    const employee = await payrollService.addEmployeeEvent(req.params.id, type, {
+    const employee = await payrollService.addEmployeeEvent(String(req.params.id), type, {
       date,
       details,
       wage_amount,
@@ -5837,9 +5937,13 @@ app.post('/api/payroll/employees/:id/events', async (req, res) => {
 });
 
 // POST /api/payroll/submit - Client submits new employee or monthly variable hours/bonuses
-app.post('/api/payroll/submit', async (req, res) => {
+app.post('/api/payroll/submit', async (req: AuthenticatedRequest, res) => {
   try {
-    const { client_id = 'user_client_1', employee_name, submission_type, period, data } = req.body;
+    const { employee_name, submission_type, period, data } = req.body || {};
+    const client_id = payrollClientId(req, req.body?.client_id);
+    if (!client_id || !canAccessClient(req, client_id)) {
+      return res.status(403).json({ error: 'Zugriff verweigert (Access denied).' });
+    }
     if (!employee_name || !submission_type || !period) {
       return res.status(400).json({ error: 'Mitarbeitername, Typ und Abrechnungsmonat erforderlich.' });
     }
@@ -5855,9 +5959,10 @@ app.post('/api/payroll/submit', async (req, res) => {
 });
 
 // GET /api/payroll/submissions - List submissions (staff or client)
-app.get('/api/payroll/submissions', async (req, res) => {
+app.get('/api/payroll/submissions', async (req: AuthenticatedRequest, res) => {
   try {
-    const clientId = req.query.client_id as string | undefined;
+    const clientId = payrollClientId(req, req.query.client_id) || undefined;
+    if (req.user?.role === 'CLIENT' && !clientId) return res.status(403).json({ error: 'Zugriff verweigert (Access denied).' });
     const submissions = await payrollService.getSubmissions(clientId);
     return res.json(submissions);
   } catch (err: any) {
@@ -5866,10 +5971,13 @@ app.get('/api/payroll/submissions', async (req, res) => {
 });
 
 // PUT /api/payroll/submissions/:id/approve - Staff verifies & creates official payslip
-app.put('/api/payroll/submissions/:id/approve', async (req, res) => {
+app.put('/api/payroll/submissions/:id/approve', async (req: AuthenticatedRequest, res) => {
   try {
+    if (req.user?.role !== 'ADMIN' && req.user?.role !== 'STAFF') {
+      return res.status(403).json({ error: 'Zugriff verweigert (Access denied).' });
+    }
     const { staff_notes } = req.body;
-    const result = await payrollService.approveSubmission(req.params.id, staff_notes);
+    const result = await payrollService.approveSubmission(String(req.params.id), staff_notes);
     return res.json({
       message: 'Lohnabrechnung erfolgreich erstellt und freigegeben (Payslip issued and approved).',
       ...result,
@@ -5881,9 +5989,10 @@ app.put('/api/payroll/submissions/:id/approve', async (req, res) => {
 });
 
 // GET /api/payroll/payslips - View client payslips
-app.get('/api/payroll/payslips', async (req, res) => {
+app.get('/api/payroll/payslips', async (req: AuthenticatedRequest, res) => {
   try {
-    const clientId = req.query.client_id as string | undefined;
+    const clientId = payrollClientId(req, req.query.client_id) || undefined;
+    if (req.user?.role === 'CLIENT' && !clientId) return res.status(403).json({ error: 'Zugriff verweigert (Access denied).' });
     const payslips = await payrollService.getPayslips(clientId);
     return res.json(payslips);
   } catch (err: any) {
@@ -5893,7 +6002,12 @@ app.get('/api/payroll/payslips', async (req, res) => {
 
 // POST /api/payroll/seed-demo - Seed realistic German payroll cases
 app.post('/api/payroll/seed-demo', async (_req, res) => {
+  // Demo data is not allowed on the live system.
+  return res.status(410).json({ error: 'Demo payroll data is disabled.' });
+});
+app.post('/api/payroll/seed-demo-disabled', async (_req, res) => {
   try {
+    if (String(process.env.ALLOW_PAYROLL_DEMO || '') !== 'yes') return res.status(410).json({ error: 'disabled' });
     const items = await payrollService.seedDemoData();
     return res.json({
       message: 'Demo-Lohndaten erfolgreich initialisiert (Demo payroll records initialized).',
@@ -6842,7 +6956,7 @@ app.post('/api/admin/payroll/:clientId/items/:itemId/action', async (req, res) =
     const result = await adminPayrollService.runItemAction(
       String(req.params.clientId || ''),
       String(req.params.itemId || ''),
-      req.body || {}
+      { ...(req.body || {}), actor: String((req as AuthenticatedRequest).user?.name || '').trim() || undefined }
     );
     if (!result.ok) return res.status(400).json(result);
     return res.json(result);
@@ -7022,6 +7136,9 @@ app.get('/api/payroll/payslip-files', async (req: AuthenticatedRequest, res) => 
         net: p.net,
         payout_type: p.payout_type,
         payout_last4: p.payout_last4,
+        payout_bank: p.payout_bank,
+        receipt_status: p.receipt_status,
+        receipt_date: p.receipt_date,
         file_name: p.file_name,
       })),
     });
