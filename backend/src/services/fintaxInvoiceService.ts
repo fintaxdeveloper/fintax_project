@@ -68,6 +68,48 @@ export interface FinTaxInvoiceView extends FinTaxInvoiceRecord {
   badge_color_hex: string;
   status_banner_de?: string;
   status_banner_en?: string;
+  // ---- fields read by the client app ----
+  /** App tab: OPEN | OVERDUE (incl. payment reminder) | REMINDER (dunning 1–3) | PAID | OTHER (credited/cancelled/offset) */
+  computed_status: 'OPEN' | 'OVERDUE' | 'REMINDER' | 'PAID' | 'OTHER';
+  overdue_days: number;
+  badge_label_de: string;
+  badge_label_en: string;
+  badge_bg_color: string;
+  badge_text_color: string;
+  alert_banner_de?: string;
+  alert_banner_en?: string;
+  alert_banner_type?: 'amber' | 'red' | 'green' | 'grey';
+  dunning_stage_label_de?: string;
+  dunning_stage_label_en?: string;
+  /** Bank details for "Pay now" (from settings / .env) */
+  payment?: PaymentDetails;
+}
+
+export interface PaymentDetails {
+  recipient: string;
+  iban: string;
+  bic: string;
+  bank: string;
+}
+
+/** FinTax bank account for client payments – set in backend/.env (no hard-coded account). */
+export function paymentDetails(): PaymentDetails {
+  return {
+    recipient: String(process.env.FINTAX_PAYEE_NAME || 'FinTax').trim(),
+    iban: String(process.env.FINTAX_IBAN || '').trim(),
+    bic: String(process.env.FINTAX_BIC || '').trim(),
+    bank: String(process.env.FINTAX_BANK_NAME || '').trim(),
+  };
+}
+
+function fmtDmy(raw: any): string {
+  const d = raw ? new Date(raw) : null;
+  if (!d || isNaN(d.getTime())) return '';
+  return `${String(d.getDate()).padStart(2, '0')}/${String(d.getMonth() + 1).padStart(2, '0')}/${d.getFullYear()}`;
+}
+
+function money(n: number): string {
+  return `${n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} €`;
 }
 
 export interface FinTaxInvoicesSummary {
@@ -203,6 +245,69 @@ export const fintaxInvoiceService = {
       statusBannerEn = 'The payment deadline has passed. Please transfer the amount. If your payment crossed with this, no action is needed.';
     }
 
+    // ---- app view: tab, badge colours and banner ----
+    const isClosed = CLOSED_STATUSES.includes(recordStatus);
+    let computed: FinTaxInvoiceView['computed_status'] = status;
+    let bannerType: FinTaxInvoiceView['alert_banner_type'];
+    let bg = '#1E3A5F';
+    let fg = '#93C5FD';
+    let badgeDe = dueBadgeDe;
+    let badgeEn = dueBadgeEn;
+    let bannerDe = statusBannerDe;
+    let bannerEn = statusBannerEn;
+    const stageDe = ['', 'Zahlungserinnerung', 'Mahnung 1', 'Mahnung 2', 'Mahnung 3', 'Letzte Mahnung'][Math.min(Math.max(stage, 0), 5)];
+    const stageEn = ['', 'Payment reminder', 'Dunning 1', 'Dunning 2', 'Dunning 3', 'Final reminder'][Math.min(Math.max(stage, 0), 5)];
+    if (isClosed) {
+      computed = 'OTHER';
+      bg = '#1F3B2D';
+      fg = '#6EE7B7';
+      bannerType = 'grey';
+      bannerDe = `Diese Rechnung ist ${dueBadgeDe.toLowerCase()}. Es ist nichts zu zahlen.`;
+      bannerEn = `This invoice is ${dueBadgeEn.toLowerCase()}. Nothing to pay.`;
+    } else if (inv.is_paid) {
+      const paidOn = fmtDmy(inv.paid_at);
+      badgeDe = paidOn ? `bezahlt am ${paidOn}` : 'bezahlt';
+      badgeEn = paidOn ? `paid on ${paidOn}` : 'paid';
+      bg = '#14532D';
+      fg = '#86EFAC';
+      bannerType = 'green';
+      bannerDe = 'Zahlung erhalten. Vielen Dank!';
+      bannerEn = 'Payment received. Thank you!';
+    } else if (stage >= 2) {
+      computed = 'REMINDER';
+      bg = '#7F1D1D';
+      fg = '#FCA5A5';
+      bannerType = 'red';
+      badgeDe = `${stageDe} · ${daysOverdue} Tage überfällig`;
+      badgeEn = `${stageEn} · ${daysOverdue} days overdue`;
+      bannerDe = `${stageDe}: Bitte zahlen Sie den Betrag umgehend.`;
+      bannerEn = `${stageEn}: please pay the amount immediately.`;
+    } else if (stage === 1 || status === 'OVERDUE') {
+      computed = 'OVERDUE';
+      bg = '#78350F';
+      fg = '#FCD34D';
+      bannerType = 'amber';
+      if (stage === 1) {
+        badgeDe = `${stageDe} · ${daysOverdue} Tage überfällig`;
+        badgeEn = `${stageEn} · ${daysOverdue} days overdue`;
+      }
+      bannerDe = 'Die Zahlungsfrist ist abgelaufen. Bitte überweisen Sie den Betrag. Falls sich Ihre Zahlung überschnitten hat, ist nichts weiter zu tun.';
+      bannerEn = 'The payment deadline has passed. Please transfer the amount. If your payment crossed with this, no action is needed.';
+    } else {
+      computed = 'OPEN';
+      if (dueInDays <= 3) {
+        bg = '#78350F';
+        fg = '#FCD34D';
+      } else {
+        bg = '#334155';
+        fg = '#CBD5E1';
+      }
+      badgeDe = dueInDays === 0 ? 'heute fällig' : `fällig in ${dueInDays} ${dueInDays === 1 ? 'Tag' : 'Tagen'}`;
+      badgeEn = dueInDays === 0 ? 'due today' : `due in ${dueInDays} ${dueInDays === 1 ? 'day' : 'days'}`;
+      bannerDe = undefined;
+      bannerEn = undefined;
+    }
+
     return {
       ...inv,
       amount: amt,
@@ -214,6 +319,18 @@ export const fintaxInvoiceService = {
       badge_color_hex: badgeColorHex,
       status_banner_de: statusBannerDe,
       status_banner_en: statusBannerEn,
+      computed_status: computed,
+      overdue_days: daysOverdue,
+      badge_label_de: badgeDe,
+      badge_label_en: badgeEn,
+      badge_bg_color: bg,
+      badge_text_color: fg,
+      alert_banner_de: bannerDe,
+      alert_banner_en: bannerEn,
+      alert_banner_type: bannerType,
+      dunning_stage_label_de: stage > 0 ? stageDe : undefined,
+      dunning_stage_label_en: stage > 0 ? stageEn : undefined,
+      payment: paymentDetails(),
     };
   },
 
@@ -397,22 +514,35 @@ export const fintaxInvoiceService = {
 
     stillToPay = Math.round(stillToPay * 100) / 100;
 
-    // Pick top urgent notification
+    // Latest notice for the top card: the most urgent unpaid invoice (highest dunning stage, then most overdue)
     let topNotif: FinTaxInvoicesSummary['top_notification'] = null;
-    const urgentInv = actionNeeded.sort((a, b) => b.days_overdue - a.days_overdue)[0];
+    const urgentInv = [...actionNeeded].sort(
+      (a, b) => Number(b.dunning_stage || 0) - Number(a.dunning_stage || 0) || b.days_overdue - a.days_overdue
+    )[0];
     if (urgentInv) {
+      const stage = Number(urgentInv.dunning_stage || 0);
+      const amt = money(urgentInv.amount);
+      const textDe =
+        stage > 0
+          ? `${urgentInv.dunning_stage_label_de} zur Rechnung ${urgentInv.invoice_number}: bitte zahlen Sie ${amt} umgehend.`
+          : `Rechnung ${urgentInv.invoice_number} ist überfällig: bitte überweisen Sie ${amt}.`;
+      const textEn =
+        stage > 0
+          ? `${urgentInv.dunning_stage_label_en} for invoice ${urgentInv.invoice_number}: please pay ${amt} immediately.`
+          : `Invoice ${urgentInv.invoice_number} is overdue: please transfer ${amt}.`;
       topNotif = {
         id: urgentInv.id,
         invoice_number: urgentInv.invoice_number,
         amount: urgentInv.amount,
-        title_de: `FinTax • Rechnung ${urgentInv.invoice_number}`,
-        title_en: `FinTax • Invoice ${urgentInv.invoice_number}`,
-        text_de: `Rechnung ${urgentInv.invoice_number} ist überfällig. Bitte überweisen Sie ${urgentInv.amount.toFixed(2)} €.`,
-        text_en: `Invoice ${urgentInv.invoice_number} is overdue. Please transfer ${urgentInv.amount.toFixed(2)} €.`,
-        time_badge_de: urgentInv.status === 'REMINDER' ? 'Dringend' : 'vor wenigen Minuten',
-        time_badge_en: urgentInv.status === 'REMINDER' ? 'Urgent' : 'now',
+        title_de: textDe,
+        title_en: textEn,
+        text_de: textDe,
+        text_en: textEn,
+        time_badge_de: 'FinTax',
+        time_badge_en: 'FinTax',
       };
     }
+    const otherCount = invoices.filter((i) => i.computed_status === 'OTHER').length;
 
     return {
       still_to_pay: stillToPay,
@@ -422,10 +552,22 @@ export const fintaxInvoiceService = {
       reminder_count: reminderCount,
       paid_count: paidCount,
       action_needed_count: actionNeeded.length,
-      top_notification: topNotif,
+      top_notification: topNotif
+        ? { ...topNotif, time_ago_de: 'FinTax', time_ago_en: 'FinTax' } as any
+        : null,
       invoices,
       action_needed_invoices: actionNeeded,
-    };
+      // ---- keys read by the client app ----
+      counts: {
+        open: invoices.filter((i) => i.computed_status === 'OPEN').length,
+        overdue: invoices.filter((i) => i.computed_status === 'OVERDUE').length,
+        reminder: invoices.filter((i) => i.computed_status === 'REMINDER').length,
+        paid: invoices.filter((i) => i.computed_status === 'PAID').length,
+        other: otherCount,
+      },
+      action_needed: actionNeeded,
+      payment: paymentDetails(),
+    } as FinTaxInvoicesSummary;
   },
 
   async getInvoiceById(id: string): Promise<FinTaxInvoiceView | null> {

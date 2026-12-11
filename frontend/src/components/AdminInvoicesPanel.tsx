@@ -139,15 +139,26 @@ export const AdminInvoicesPanel: React.FC<{
     }
   };
 
+  // Only the clients from the Client overview (no staff, no deleted/demo accounts)
   const loadClients = async () => {
     try {
-      const res = await fetch(`${API_BASE}/admin/users`, { headers });
+      const res = await fetch(`${API_BASE}/admin/client-overview`, { headers });
       if (!res.ok) return;
       const data = await res.json();
-      const list: ClientOption[] = (Array.isArray(data) ? data : []).filter(
-        (u: ClientOption) => u.role === 'CLIENT' && u.is_active !== false
+      const list: ClientOption[] = (Array.isArray(data?.clients) ? data.clients : [])
+        .filter((c: any) => c && c.client_id)
+        .map((c: any) => ({
+          id: String(c.client_id),
+          name: String(c.name || c.client_id),
+          client_number: String(c.client_number || ''),
+          role: 'CLIENT',
+          is_active: true,
+        }));
+      list.sort(
+        (a, b) =>
+          String(a.client_number || '').localeCompare(String(b.client_number || ''), undefined, { numeric: true }) ||
+          a.name.localeCompare(b.name)
       );
-      list.sort((a, b) => String(a.client_number || '').localeCompare(String(b.client_number || '')) || a.name.localeCompare(b.name));
       setClients(list);
     } catch {
       // client list is optional for viewing

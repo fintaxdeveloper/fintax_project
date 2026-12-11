@@ -7587,9 +7587,13 @@ app.get('/api/compliance/masked-sample', (_req, res) => {
 // ==========================================
 // --- FINTAX INVOICES TO CLIENT (inv_list & inv) ---
 // ==========================================
-app.get('/api/fintax-invoices', async (req, res) => {
+app.get('/api/fintax-invoices', async (req: AuthenticatedRequest, res) => {
   try {
-    const clientId = (req.query.client_id as string) || (req.headers['x-client-id'] as string) || 'user_1795200870309_dbp9';
+    // a client only ever sees its own invoices; staff must name the client
+    const clientId = req.user?.role === 'CLIENT' ? String(req.user.id) : String(req.query.client_id || '').trim();
+    if (!clientId || !canAccessClient(req, clientId)) {
+      return res.status(403).json({ success: false, error: 'Zugriff verweigert (Access denied).' });
+    }
     const summary = await fintaxInvoiceService.getInvoicesSummaryForClient(clientId);
     res.json({ success: true, ...summary });
   } catch (err: any) {
@@ -7598,10 +7602,10 @@ app.get('/api/fintax-invoices', async (req, res) => {
   }
 });
 
-app.get('/api/fintax-invoices/:id', async (req, res) => {
+app.get('/api/fintax-invoices/:id', async (req: AuthenticatedRequest, res) => {
   try {
-    const inv = await fintaxInvoiceService.getInvoiceById(req.params.id);
-    if (!inv || String(inv.record_status || '').toUpperCase() === 'DRAFT') {
+    const inv = await fintaxInvoiceService.getInvoiceById(String(req.params.id));
+    if (!inv || String(inv.record_status || '').toUpperCase() === 'DRAFT' || !canAccessClient(req, String(inv.client_id))) {
       return res.status(404).json({ success: false, error: 'Invoice not found' });
     }
     res.json({ success: true, invoice: inv });
@@ -7610,10 +7614,11 @@ app.get('/api/fintax-invoices/:id', async (req, res) => {
   }
 });
 
-app.get('/api/fintax-invoices/:id/pdf', async (req, res) => {
+app.get('/api/fintax-invoices/:id/pdf', async (req: AuthenticatedRequest, res) => {
   try {
-    const inv = await fintaxInvoiceService.getInvoiceById(req.params.id);
-    if (!inv) {
+    const inv = await fintaxInvoiceService.getInvoiceById(String(req.params.id));
+    const isDraft = String(inv?.record_status || '').toUpperCase() === 'DRAFT';
+    if (!inv || !canAccessClient(req, String(inv.client_id)) || (isDraft && req.user?.role === 'CLIENT')) {
       return res.status(404).json({ success: false, error: 'Invoice not found' });
     }
     const pdfBuffer = fintaxInvoiceService.buildInvoicePdfBuffer(inv);
@@ -7628,10 +7633,14 @@ app.get('/api/fintax-invoices/:id/pdf', async (req, res) => {
   }
 });
 
-app.post('/api/fintax-invoices/:id/mark-paid', async (req, res) => {
+app.post('/api/fintax-invoices/:id/mark-paid', async (req: AuthenticatedRequest, res) => {
   try {
+    // Only FinTax marks invoices as paid (the client cannot)
+    if (req.user?.role !== 'ADMIN' && req.user?.role !== 'STAFF') {
+      return res.status(403).json({ success: false, error: 'Only FinTax can mark an invoice as paid.' });
+    }
     const isPaid = req.body?.is_paid !== false;
-    const inv = await fintaxInvoiceService.markAsPaid(req.params.id, isPaid);
+    const inv = await fintaxInvoiceService.markAsPaid(String(req.params.id), isPaid, req.user?.email || req.user?.id || 'staff');
     if (!inv) {
       return res.status(404).json({ success: false, error: 'Invoice not found' });
     }
