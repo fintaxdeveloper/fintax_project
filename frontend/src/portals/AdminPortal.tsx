@@ -30,7 +30,6 @@ import {
   FileSpreadsheet,
   FileCode,
   File,
-  ChevronRight,
   FolderOpen,
   HardDrive,
   FileCheck,
@@ -1738,11 +1737,6 @@ export const AdminPortal: React.FC<{
               <h2 style={{ fontSize: '1.125rem', fontWeight: 700, margin: 0, color: '#0f172a' }}>
                 👥 {isDe ? 'Benutzerverwaltung (RBAC Rollen)' : 'User Management (RBAC Roles)'}
               </h2>
-              <div style={{ fontSize: '0.8125rem', color: '#64748b' }}>
-                {isDe
-                  ? 'Klicken Sie auf einen Mandanten, um dessen Belege auf einer eigenen Seite anzuzeigen'
-                  : 'Click on any client to open their dedicated documents page'}
-              </div>
             </div>
 
             <button
@@ -1782,17 +1776,9 @@ export const AdminPortal: React.FC<{
                   return (
                     <tr
                       key={u.id}
-                      onClick={() => {
-                        setSelectedClientForDocs(u);
-                        resetDocFilters();
-                      }}
                       style={{
                         borderBottom: '1px solid #f1f5f9',
-                        transition: 'background 0.15s ease',
-                        cursor: 'pointer',
                       }}
-                      onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = '#f8fafc'; }}
-                      onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = 'transparent'; }}
                     >
                       <td style={{ padding: '0.75rem 1rem' }}>
                         <div
@@ -1803,10 +1789,8 @@ export const AdminPortal: React.FC<{
                             alignItems: 'center',
                             gap: '0.35rem',
                           }}
-                          title={isDe ? 'Klicken, um Belege dieses Mandanten anzuzeigen' : 'Click to open client documents page'}
                         >
-                          <span style={{ color: '#1d4ed8' }}>{u.name}</span>
-                          <ChevronRight size={14} color="#94a3b8" />
+                          <span style={{ color: '#0f172a' }}>{u.name}</span>
                         </div>
                       </td>
                       <td style={{ padding: '0.75rem 1rem', color: '#334155' }}>{u.email}</td>
@@ -1920,10 +1904,6 @@ export const AdminPortal: React.FC<{
               return (
                 <div
                   key={`card_${u.id}`}
-                  onClick={() => {
-                    setSelectedClientForDocs(u);
-                    resetDocFilters();
-                  }}
                   style={{
                     background: '#ffffff',
                     border: '1.5px solid #e2e8f0',
@@ -1933,7 +1913,6 @@ export const AdminPortal: React.FC<{
                     flexDirection: 'column',
                     gap: '10px',
                     boxShadow: '0 2px 6px rgba(15, 23, 42, 0.03)',
-                    cursor: 'pointer',
                   }}
                 >
                   {/* Top Row: Avatar, Name/Email, Status */}
@@ -1959,7 +1938,7 @@ export const AdminPortal: React.FC<{
                         {(u.name || 'U').charAt(0).toUpperCase()}
                       </div>
                       <div style={{ minWidth: 0, flex: 1 }}>
-                        <div style={{ fontWeight: 700, fontSize: '0.95rem', color: '#1d4ed8', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                        <div style={{ fontWeight: 700, fontSize: '0.95rem', color: '#0f172a', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                           {u.name}
                         </div>
                         <div style={{ fontSize: '0.78rem', color: '#64748b', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
