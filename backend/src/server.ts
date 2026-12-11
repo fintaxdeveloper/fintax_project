@@ -5914,7 +5914,7 @@ app.post('/api/payroll/employees/:id/events', async (req: AuthenticatedRequest, 
     if (!check.employee) {
       return res.status(check.status).json({ error: check.status === 403 ? 'Zugriff verweigert (Access denied).' : 'Employee not found.' });
     }
-    const { type, date, details, wage_amount, hours_per_week, pay_type, leaving_date } = req.body || {};
+    const { type, date, details, wage_amount, hours_per_week, pay_type, leaving_date, employment_type } = req.body || {};
     if (!type || !['SICK_NOTE', 'PAY_CHANGE', 'LEAVING'].includes(type)) {
       return res.status(400).json({ error: 'Valid event type (SICK_NOTE, PAY_CHANGE, LEAVING) is required.' });
     }
@@ -5925,6 +5925,7 @@ app.post('/api/payroll/employees/:id/events', async (req: AuthenticatedRequest, 
       hours_per_week,
       pay_type,
       leaving_date,
+      employment_type: employment_type ? String(employment_type).slice(0, 64) : undefined,
     });
     if (!employee) {
       return res.status(404).json({ error: 'Employee not found.' });

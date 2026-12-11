@@ -478,6 +478,7 @@ export const payrollService = {
       hours_per_week?: string;
       pay_type?: string;
       leaving_date?: string;
+      employment_type?: string;
     }
   ): Promise<PayrollEmployeeRecord | null> {
     await this.initTables();
@@ -498,6 +499,7 @@ export const payrollService = {
       if (payload.wage_amount) fieldUpdates.wage_amount = payload.wage_amount;
       if (payload.hours_per_week) fieldUpdates.hours_per_week = payload.hours_per_week;
       if (payload.pay_type) fieldUpdates.pay_type = payload.pay_type;
+      if (payload.employment_type) fieldUpdates.employment_type = payload.employment_type;
       label = payload.details || `Pay/Hours updated: ${payload.wage_amount || emp.wage_amount || ''} € • ${payload.hours_per_week || emp.hours_per_week || ''} h/week`;
     } else if (eventType === 'LEAVING') {
       fieldUpdates.status = 'LEFT';

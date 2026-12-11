@@ -384,11 +384,21 @@ function buildSubmittedData(type: PayrollItemType, data: any, emp: any | null, s
   }
   if (type === 'pay_change') {
     add('Employee', name);
-    add('New pay', data.wage_amount ? `€${data.wage_amount}` : '');
+    add('Valid from', data.date ? fmtDate(data.date) : '');
+    add('Employment', data.employment_type);
     add('Hours/week', data.hours_per_week);
     add('Pay type', data.pay_type);
-    add('From', data.date ? fmtDate(data.date) : '');
-    add('Details', data.details || data.summary);
+    const hourly = !String(data.pay_type || '').toLowerCase().includes('month');
+    add('New pay', data.wage_amount ? `€${data.wage_amount}${hourly ? '/h' : '/month'}` : '');
+    const pay = parseFloat(String(data.wage_amount || '').replace(',', '.'));
+    const hrs = parseFloat(String(data.hours_per_week || '').replace(',', '.'));
+    if (Number.isFinite(pay)) {
+      const monthly = hourly ? (Number.isFinite(hrs) ? pay * hrs * 4.33 : NaN) : pay;
+      if (Number.isFinite(monthly)) {
+        add('Monthly approx.', `€${monthly.toFixed(2)}`);
+        add('Range', monthly <= 603 ? 'Mini-job (≤ €603)' : monthly <= 2000 ? 'Transition range (Midijob)' : 'Regular');
+      }
+    }
     return rows;
   }
   if (type === 'leaving') {
