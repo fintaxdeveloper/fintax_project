@@ -27,6 +27,7 @@ import { clientOverviewService } from './services/clientOverviewService.js';
 import { clientTodoService } from './services/clientTodoService.js';
 import { clientCrmService } from './services/clientCrmService.js';
 import { clientCalendarService } from './services/clientCalendarService.js';
+import { driveDeletionWatcher } from './services/driveDeletionWatcher.js';
 import { adminContractsQueueService } from './services/adminContractsQueueService.js';
 import { adminCorrespondenceQueueService } from './services/adminCorrespondenceQueueService.js';
 import {
@@ -7798,6 +7799,8 @@ app.listen(PORT, async () => {
   await clientTodoService.initTables();
   await clientCrmService.initTables();
   await clientCalendarService.initTables();
+  // Google Drive -> FinTax: client folder deleted in Drive => client deleted here (GDRIVE_DELETE_SYNC=on)
+  driveDeletionWatcher.start();
   await adminContractsQueueService.initTables();
   await adminCorrespondenceQueueService.initTables();
   await adminBookkeepingService.initTables();

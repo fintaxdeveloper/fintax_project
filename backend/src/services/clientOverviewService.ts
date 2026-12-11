@@ -1170,10 +1170,18 @@ export const clientOverviewService = {
     fs.writeFileSync(path.join(backupDir, `${tag}_data.json`), JSON.stringify(dump, null, 2), 'utf-8');
 
     const vaultBase = clientFolderService.getBaseStorageDir();
-    const vaultFolders = safeNames.map((n) => path.join(vaultBase, n)).filter((d) => fs.existsSync(d));
-    for (const dir of vaultFolders) {
+    // back up the vault folder AND the server's Google Drive copy (it can hold older files)
+    const backupRoots = [vaultBase, ...googleDriveService.getAllClientsRoots()];
+    const vaultFolders: { dir: string; label: string }[] = [];
+    backupRoots.forEach((root, i) => {
+      for (const n of safeNames) {
+        const dir = path.join(root, n);
+        if (fs.existsSync(dir)) vaultFolders.push({ dir, label: i === 0 ? n : `${n}_drive${i}` });
+      }
+    });
+    for (const { dir, label } of vaultFolders) {
       await new Promise<void>((resolve) => {
-        execFile('tar', ['-czf', path.join(backupDir, `${tag}_${path.basename(dir)}.tar.gz`), '-C', path.dirname(dir), path.basename(dir)], (err) => {
+        execFile('tar', ['-czf', path.join(backupDir, `${tag}_${label}.tar.gz`), '-C', path.dirname(dir), path.basename(dir)], (err) => {
           if (err) console.warn('[Client Delete] vault backup warning:', err.message);
           resolve();
         });
