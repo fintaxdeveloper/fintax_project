@@ -705,7 +705,7 @@ export const fintaxInvoiceService = {
     await pool.query(
       `INSERT INTO fintax_invoices (id, client_id, invoice_number, title, service_description, amount, currency,
          invoice_date, due_date, is_paid, record_status, dunning_stage, sent_at, created_by)
-       VALUES ($1, $2, $3, $4, $4, $5, 'EUR', $6, $7, FALSE, $8, 0, $9, $10)`,
+       VALUES ($1, $2, $3, $4, $11, $5, 'EUR', $6, $7, FALSE, $8, 0, $9, $10)`,
       [
         id,
         input.client_id,
@@ -717,6 +717,7 @@ export const fintaxInvoiceService = {
         input.send ? 'SENT' : 'DRAFT',
         input.send ? now.toISOString() : null,
         input.created_by || null,
+        input.service, // service_description (own parameter – same value, different column type)
       ]
     );
     console.log(`[Invoices] ${number} for ${input.client_id}: ${input.amount.toFixed(2)} EUR, ${input.send ? 'sent' : 'draft'}`);
