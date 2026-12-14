@@ -642,8 +642,12 @@ export const AdminBookkeepingPanel: React.FC<{
                                             ).catch(() => info(`Preview: ${ent.receipt_filename}`));
                                             return;
                                           }
-                                          const r = month.receipts.find((x) => x.matched_entry_id === ent.id);
-                                          if (r && ent.status === 'problem') {
+                                          const r = month.receipts.find(
+                                            (x) =>
+                                              x.matched_entry_id === ent.id ||
+                                              (ent.receipt_filename && x.filename === ent.receipt_filename)
+                                          );
+                                          if (r) {
                                             setHighlightedReceiptId(r.id);
                                             setSubTab('receipts');
                                           } else {
@@ -674,7 +678,31 @@ export const AdminBookkeepingPanel: React.FC<{
                                         {isDe ? 'Lohnabrechnung folgt aus der Lohnbuchhaltung' : 'Payslip follows from payroll'}
                                       </span>
                                     ) : isMatched ? (
-                                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, padding: '2px 8px', borderRadius: 6, background: '#dcfce7', color: '#15803d', fontSize: '0.72rem', fontWeight: 800 }}>
+                                      <span
+                                        onClick={() => {
+                                          const r = month.receipts.find(
+                                            (x) =>
+                                              x.matched_entry_id === ent.id ||
+                                              (ent.receipt_filename && x.filename === ent.receipt_filename)
+                                          );
+                                          if (r) {
+                                            setHighlightedReceiptId(r.id);
+                                            setSubTab('receipts');
+                                          }
+                                        }}
+                                        style={{
+                                          display: 'inline-flex',
+                                          alignItems: 'center',
+                                          gap: 4,
+                                          padding: '2px 8px',
+                                          borderRadius: 6,
+                                          background: '#dcfce7',
+                                          color: '#15803d',
+                                          fontSize: '0.72rem',
+                                          fontWeight: 800,
+                                          cursor: ent.receipt_filename ? 'pointer' : 'default',
+                                        }}
+                                      >
                                         <Check size={13} strokeWidth={3} />
                                         {ent.status === 'no_receipt_needed'
                                           ? (isDe ? 'Kein Beleg nötig' : 'No receipt needed')
@@ -795,7 +823,8 @@ export const AdminBookkeepingPanel: React.FC<{
                                 padding: '0.75rem 0.9rem',
                                 borderRadius: 10,
                                 border: isHigh ? '2px solid #f59e0b' : isProb ? '1px solid #fca5a5' : '1px solid #a7f3d0',
-                                background: isProb ? '#fef2f2' : '#ecfdf5',
+                                background: isHigh ? '#fef3c7' : isProb ? '#fef2f2' : '#ecfdf5',
+                                boxShadow: isHigh ? '0 0 0 2px rgba(245, 158, 11, 0.22)' : undefined,
                                 display: 'flex',
                                 flexWrap: 'wrap',
                                 alignItems: 'center',

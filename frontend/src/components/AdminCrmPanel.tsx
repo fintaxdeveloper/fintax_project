@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useSnackbar } from '../context/SnackbarContext';
+import { openAuthenticatedFileInNewTab } from '../utils/authFile';
 import type { Language } from '../translations';
 
 const API_BASE =
@@ -152,9 +153,12 @@ export const AdminCrmPanel: React.FC<{
 
   // Appointment modal fields
   const [apptTitle, setApptTitle] = useState('');
-  const [apptDate, setApptDate] = useState(() =>
-    new Date(Date.now() + 86400000).toISOString().slice(0, 16)
-  );
+  const [apptDate, setApptDate] = useState(() => {
+    const d = new Date(Date.now() + 86400000);
+    const pad = (n: number) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  });
+  const [apptDateConfirmed, setApptDateConfirmed] = useState(false);
   const [apptChannel, setApptChannel] = useState('Phone');
 
   const loadClientList = async (pickClientId?: string) => {
@@ -230,6 +234,7 @@ export const AdminCrmPanel: React.FC<{
     setContactEmail('');
     setContactWaConsent(true);
     setApptTitle('');
+    setApptDateConfirmed(false);
     setModalType(type);
   };
 
@@ -775,10 +780,22 @@ export const AdminCrmPanel: React.FC<{
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '0.65rem' }}>
                   {filteredTimeline.map((item) => {
                     const meta = channelMeta[item.channel] || channelMeta.note;
+                    // invoice entries open the invoice PDF
+                    const invoiceId = item.channel === 'invoice' && item.id.startsWith('auto_inv_') ? item.id.slice(9) : '';
                     return (
                       <div
                         key={item.id}
+                        onClick={
+                          invoiceId
+                            ? () =>
+                                openAuthenticatedFileInNewTab(`${API_BASE}/fintax-invoices/${encodeURIComponent(invoiceId)}/pdf`).catch((e) =>
+                                  error(e?.message || (isDe ? 'Rechnung konnte nicht geöffnet werden' : 'Invoice could not be opened'))
+                                )
+                            : undefined
+                        }
+                        title={invoiceId ? (isDe ? 'Rechnung öffnen (PDF)' : 'Open invoice (PDF)') : undefined}
                         style={{
+                          cursor: invoiceId ? 'pointer' : undefined,
                           padding: '0.8rem 0.9rem',
                           borderRadius: 10,
                           border: '1px solid #e2e8f0',
@@ -939,7 +956,56 @@ export const AdminCrmPanel: React.FC<{
               ) : modalType === 'appointment' ? (
                 <>
                   <input required placeholder={isDe ? 'Betreff / Titel *' : 'Appointment title *'} value={apptTitle} onChange={(e) => setApptTitle(e.target.value)} style={{ padding: '0.55rem 0.75rem', borderRadius: 8, border: '1px solid #cbd5e1', fontSize: '0.84rem' }} />
-                  <input type="datetime-local" required value={apptDate} onChange={(e) => setApptDate(e.target.value)} style={{ padding: '0.55rem 0.75rem', borderRadius: 8, border: '1px solid #cbd5e1', fontSize: '0.84rem' }} />
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '0.45rem', padding: '0.6rem 0.75rem', borderRadius: 8, border: '1px solid #cbd5e1', background: '#f8fafc' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: '0.75rem', fontWeight: 700, color: '#475569' }}>
+                      <span>{isDe ? 'Datum & Uhrzeit wählen' : 'Select date & time'}</span>
+                      {apptDateConfirmed && (
+                        <span style={{ color: '#059669', fontWeight: 800 }}>
+                          ✓ {isDe ? 'Bestätigt' : 'OK'}
+                        </span>
+                      )}
+                    </div>
+                    <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center', flexWrap: 'wrap' }}>
+                      <input
+                        type="date"
+                        required
+                        value={apptDate.slice(0, 10)}
+                        onChange={(e) => {
+                          const timePart = apptDate.slice(11, 16) || '10:00';
+                          setApptDate(`${e.target.value}T${timePart}`);
+                          setApptDateConfirmed(false);
+                        }}
+                        style={{ flex: '1 1 130px', padding: '0.45rem 0.6rem', borderRadius: 7, border: '1px solid #cbd5e1', fontSize: '0.84rem', background: '#ffffff' }}
+                      />
+                      <input
+                        type="time"
+                        required
+                        value={apptDate.slice(11, 16)}
+                        onChange={(e) => {
+                          const datePart = apptDate.slice(0, 10) || new Date().toISOString().slice(0, 10);
+                          setApptDate(`${datePart}T${e.target.value}`);
+                          setApptDateConfirmed(false);
+                        }}
+                        style={{ flex: '0 1 110px', padding: '0.45rem 0.6rem', borderRadius: 7, border: '1px solid #cbd5e1', fontSize: '0.84rem', background: '#ffffff' }}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setApptDateConfirmed(true)}
+                        style={{
+                          padding: '0.45rem 0.85rem',
+                          borderRadius: 7,
+                          border: 'none',
+                          background: apptDateConfirmed ? '#059669' : '#2563eb',
+                          color: '#ffffff',
+                          fontWeight: 800,
+                          fontSize: '0.8rem',
+                          cursor: 'pointer',
+                        }}
+                      >
+                        OK
+                      </button>
+                    </div>
+                  </div>
                   <select value={apptChannel} onChange={(e) => setApptChannel(e.target.value)} style={{ padding: '0.55rem 0.75rem', borderRadius: 8, border: '1px solid #cbd5e1', fontSize: '0.84rem' }}>
                     <option value="Phone">Phone</option>
                     <option value="Video">Video</option>

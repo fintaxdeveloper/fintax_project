@@ -103,6 +103,13 @@ function formatDayDateInZone(iso: string, timeZone: string): string {
   }
 }
 
+function toLocalDateKey(date: Date): string {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
 function getDateKeyInZone(date: Date, timeZone: string): string {
   try {
     const parts = new Intl.DateTimeFormat('en-CA', {
@@ -794,7 +801,7 @@ export const AdminCalendarPanel: React.FC<{
                 <tr style={{ borderBottom: '1px solid #e2e8f0', background: '#f8fafc' }}>
                   <th style={{ width: 64, padding: '0.65rem 0.5rem', fontSize: '0.72rem', color: '#94a3b8' }} />
                   {weekDays.map((d) => {
-                    const key = getDateKeyInZone(d, viewerTz);
+                    const key = toLocalDateKey(d);
                     const isToday = key === todayKey;
                     return (
                       <th
@@ -822,7 +829,7 @@ export const AdminCalendarPanel: React.FC<{
                       {String(hour).padStart(2, '0')}:00
                     </td>
                     {weekDays.map((d) => {
-                      const dayKey = getDateKeyInZone(d, viewerTz);
+                      const dayKey = toLocalDateKey(d);
                       const cellEvents = events.filter((ev) => {
                         const evDay = getDateKeyInZone(new Date(ev.start_utc), viewerTz);
                         if (evDay !== dayKey) return false;
@@ -913,7 +920,7 @@ export const AdminCalendarPanel: React.FC<{
                   {Array.from({ length: totalCells }, (_, i) => {
                     const dt = new Date(year, month, i - startOffset + 1);
                     const isCurrentMonth = dt.getMonth() === month;
-                    const k = getDateKeyInZone(dt, viewerTz);
+                    const k = toLocalDateKey(dt);
                     const dayEvs = events.filter((ev) => getDateKeyInZone(new Date(ev.start_utc), viewerTz) === k);
                     return (
                       <div
