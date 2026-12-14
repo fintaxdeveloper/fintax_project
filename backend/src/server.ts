@@ -445,6 +445,49 @@ app.post('/api/auth/change-password', async (req, res) => {
   }
 });
 
+// POST /api/auth/forgot-password - Step 1: Send OTP to email
+app.post('/api/auth/forgot-password', async (req, res) => {
+  try {
+    const { email } = req.body;
+    const result = await authService.requestPasswordReset(email);
+    if (!result.success) {
+      return res.status(400).json({ error: result.error });
+    }
+    return res.json(result);
+  } catch (err: any) {
+    return res.status(500).json({ error: err.message || 'Server error' });
+  }
+});
+
+// POST /api/auth/forgot-password/verify-otp - Step 2: Verify OTP
+app.post('/api/auth/forgot-password/verify-otp', (req, res) => {
+  try {
+    const { email, otp } = req.body;
+    const result = authService.verifyPasswordResetOtp(email, otp);
+    if (!result.success) {
+      return res.status(400).json({ error: result.error });
+    }
+    return res.json(result);
+  } catch (err: any) {
+    return res.status(500).json({ error: err.message || 'Server error' });
+  }
+});
+
+// POST /api/auth/forgot-password/reset - Step 3: Set new password
+app.post('/api/auth/forgot-password/reset', async (req, res) => {
+  try {
+    const { email, resetToken, newPassword } = req.body;
+    const ip = req.ip || req.socket.remoteAddress || '127.0.0.1';
+    const result = await authService.resetPasswordWithToken(email, resetToken, newPassword, ip);
+    if (!result.success) {
+      return res.status(400).json({ error: result.error });
+    }
+    return res.json(result);
+  } catch (err: any) {
+    return res.status(500).json({ error: err.message || 'Server error' });
+  }
+});
+
 // POST /api/auth/accept-privacy - GDPR privacy notice acceptance
 app.post('/api/auth/accept-privacy', async (req, res) => {
   try {

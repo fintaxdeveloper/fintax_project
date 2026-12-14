@@ -30,13 +30,30 @@ export const LoginModal: React.FC<LoginModalProps> = ({ lang, onClose }) => {
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
-  // 2FA State
-  const [step, setStep] = useState<'CREDENTIALS' | 'OTP'>('CREDENTIALS');
+  // 2FA & Forgot Password State
+  const [step, setStep] = useState<'CREDENTIALS' | 'OTP' | 'FORGOT_EMAIL' | 'FORGOT_OTP' | 'FORGOT_NEW_PASSWORD'>('CREDENTIALS');
   const [tempToken, setTempToken] = useState<string>('');
   const [maskedEmail, setMaskedEmail] = useState<string>('');
   const [demoOtp, setDemoOtp] = useState<string>('');
   const [otpInput, setOtpInput] = useState<string>('');
   const [resending, setResending] = useState(false);
+
+  // Forgot Password State
+  const [forgotEmail, setForgotEmail] = useState('');
+  const [forgotOtp, setForgotOtp] = useState('');
+  const [forgotDemoOtp, setForgotDemoOtp] = useState('');
+  const [forgotMaskedEmail, setForgotMaskedEmail] = useState('');
+  const [resetToken, setResetToken] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [forgotSuccess, setForgotSuccess] = useState<string | null>(null);
+
+  const authApiBase =
+    typeof window !== 'undefined' &&
+    window.location.hostname !== 'localhost' &&
+    window.location.hostname !== '127.0.0.1'
+      ? '/api'
+      : 'http://localhost:5000/api';
 
   // Carousel State
   const [activeSlide, setActiveSlide] = useState(0);
@@ -481,6 +498,108 @@ export const LoginModal: React.FC<LoginModalProps> = ({ lang, onClose }) => {
     }
   };
 
+  const handleForgotSendEmail = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    if (!forgotEmail.trim()) {
+      setError(lang === 'de' ? 'Bitte geben Sie Ihre E-Mail-Adresse ein.' : 'Please enter your email address.');
+      return;
+    }
+    setError(null);
+    setForgotSuccess(null);
+    setLoading(true);
+    try {
+      const res = await fetch(`${authApiBase}/auth/forgot-password`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: forgotEmail.trim() }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        setError(data.error || (lang === 'de' ? 'E-Mail nicht gefunden.' : 'Email not found.'));
+        return;
+      }
+      setForgotMaskedEmail(data.maskedEmail || forgotEmail.trim());
+      setForgotDemoOtp(data.demoOtp || '');
+      setForgotOtp('');
+      setStep('FORGOT_OTP');
+    } catch {
+      setError(lang === 'de' ? 'Verbindungsfehler zum Server.' : 'Server connection error.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleForgotVerifyOtp = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!forgotOtp.trim()) {
+      setError(lang === 'de' ? 'Bitte geben Sie den OTP-Code ein.' : 'Please enter the OTP code.');
+      return;
+    }
+    setError(null);
+    setLoading(true);
+    try {
+      const res = await fetch(`${authApiBase}/auth/forgot-password/verify-otp`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: forgotEmail.trim(), otp: forgotOtp.trim() }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        setError(data.error || (lang === 'de' ? 'OTP-Code ungültig.' : 'Invalid OTP code.'));
+        return;
+      }
+      setResetToken(data.resetToken || '');
+      setNewPassword('');
+      setConfirmPassword('');
+      setStep('FORGOT_NEW_PASSWORD');
+    } catch {
+      setError(lang === 'de' ? 'Verbindungsfehler zum Server.' : 'Server connection error.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleForgotResetPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (newPassword.length < 8) {
+      setError(lang === 'de' ? 'Das Passwort muss mindestens 8 Zeichen lang sein.' : 'Password must be at least 8 characters.');
+      return;
+    }
+    if (newPassword !== confirmPassword) {
+      setError(lang === 'de' ? 'Die Passwörter stimmen nicht überein.' : 'Passwords do not match.');
+      return;
+    }
+    setError(null);
+    setLoading(true);
+    try {
+      const res = await fetch(`${authApiBase}/auth/forgot-password/reset`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          email: forgotEmail.trim(),
+          resetToken,
+          newPassword,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        setError(data.error || (lang === 'de' ? 'Passwort konnte nicht geändert werden.' : 'Failed to change password.'));
+        return;
+      }
+      setForgotSuccess(
+        lang === 'de'
+          ? 'Passwort erfolgreich geändert! Sie können sich jetzt anmelden.'
+          : 'Password changed successfully! You can now log in.'
+      );
+      setPassword('');
+      setStep('CREDENTIALS');
+    } catch {
+      setError(lang === 'de' ? 'Verbindungsfehler zum Server.' : 'Server connection error.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
   const currentSlide = slides[activeSlide];
 
   return (
@@ -594,6 +713,12 @@ export const LoginModal: React.FC<LoginModalProps> = ({ lang, onClose }) => {
             >
               {step === 'OTP'
                 ? (lang === 'de' ? 'Sicherheitscode' : 'Security Code')
+                : step === 'FORGOT_EMAIL'
+                ? (lang === 'de' ? 'Passwort vergessen' : 'Forgot Password')
+                : step === 'FORGOT_OTP'
+                ? (lang === 'de' ? 'OTP bestätigen' : 'Verify OTP')
+                : step === 'FORGOT_NEW_PASSWORD'
+                ? (lang === 'de' ? 'Neues Passwort' : 'New Password')
                 : (lang === 'de' ? 'Welcome back!' : 'Welcome back!')}
             </h1>
             <p
@@ -606,11 +731,38 @@ export const LoginModal: React.FC<LoginModalProps> = ({ lang, onClose }) => {
             >
               {step === 'OTP'
                 ? (lang === 'de' ? `6-stelligen Code an ${maskedEmail} gesendet` : `One-time code sent to ${maskedEmail}`)
+                : step === 'FORGOT_EMAIL'
+                ? (lang === 'de' ? 'Geben Sie Ihre E-Mail-Adresse ein, um einen OTP-Code zu erhalten.' : 'Enter your email address to receive a one-time OTP code.')
+                : step === 'FORGOT_OTP'
+                ? (lang === 'de' ? `6-stelligen Code an ${forgotMaskedEmail} gesendet` : `Enter the 6-digit OTP sent to ${forgotMaskedEmail}`)
+                : step === 'FORGOT_NEW_PASSWORD'
+                ? (lang === 'de' ? 'Legen Sie Ihr neues Passwort fest (mind. 8 Zeichen).' : 'Set your new password (minimum 8 characters).')
                 : (lang === 'de'
                   ? 'Verwalten Sie Ihre Buchhaltung und Steuerbelege mit FinTax.'
                   : "Simplify your tax workflow and boost your productivity with FinTax's Cloud.")}
             </p>
           </div>
+
+          {/* Success Message */}
+          {forgotSuccess && (
+            <div
+              style={{
+                background: '#f0fdf4',
+                color: '#166534',
+                padding: '0.75rem 1rem',
+                borderRadius: 14,
+                fontSize: '0.85rem',
+                marginBottom: '1.25rem',
+                border: '1px solid #bbf7d0',
+                display: 'flex',
+                alignItems: 'center',
+                gap: 8,
+              }}
+            >
+              <span>✓</span>
+              <span>{forgotSuccess}</span>
+            </div>
+          )}
 
           {/* Error Message */}
           {error && (
@@ -730,7 +882,13 @@ export const LoginModal: React.FC<LoginModalProps> = ({ lang, onClose }) => {
               <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: -4 }}>
                 <a
                   href="#forgot"
-                  onClick={(e) => { e.preventDefault(); alert(lang === 'de' ? 'Bitte kontaktieren Sie Ihren Kanzlei-Administrator.' : 'Please contact your accounting administrator.'); }}
+                  onClick={(e) => {
+                    e.preventDefault();
+                    setError(null);
+                    setForgotSuccess(null);
+                    setForgotEmail(identifier.includes('@') ? identifier : '');
+                    setStep('FORGOT_EMAIL');
+                  }}
                   style={{
                     fontSize: '0.8rem',
                     color: '#64748b',
@@ -884,6 +1042,208 @@ export const LoginModal: React.FC<LoginModalProps> = ({ lang, onClose }) => {
                   {lang === 'de' ? 'Code erneut senden' : 'Resend code'}
                 </button>
               </div>
+            </form>
+          )}
+
+          {/* FORGOT PASSWORD STEP 1: ENTER EMAIL */}
+          {step === 'FORGOT_EMAIL' && (
+            <form onSubmit={handleForgotSendEmail} style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+              <input
+                type="email"
+                value={forgotEmail}
+                onChange={(e) => setForgotEmail(e.target.value)}
+                placeholder={lang === 'de' ? 'E-Mail-Adresse eingeben' : 'Enter your email address'}
+                required
+                autoFocus
+                style={{
+                  width: '100%',
+                  padding: '14px 22px',
+                  borderRadius: 999,
+                  border: '1px solid #cbd5e1',
+                  fontSize: '0.92rem',
+                  color: '#0f172a',
+                  outline: 'none',
+                  boxSizing: 'border-box',
+                }}
+              />
+              <button
+                type="submit"
+                disabled={loading}
+                style={{
+                  width: '100%',
+                  background: '#0f172a',
+                  color: '#ffffff',
+                  border: 'none',
+                  padding: '14px 24px',
+                  borderRadius: 999,
+                  fontSize: '0.95rem',
+                  fontWeight: 700,
+                  cursor: loading ? 'not-allowed' : 'pointer',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: 8,
+                }}
+              >
+                {loading
+                  ? (lang === 'de' ? 'Wird gesendet...' : 'Sending OTP...')
+                  : (lang === 'de' ? 'OTP an E-Mail senden' : 'Send OTP to Email')}
+              </button>
+              <button
+                type="button"
+                onClick={() => { setError(null); setStep('CREDENTIALS'); }}
+                style={{ background: 'none', border: 'none', color: '#64748b', cursor: 'pointer', fontSize: '0.85rem', textDecoration: 'underline' }}
+              >
+                ← {lang === 'de' ? 'Zurück zum Login' : 'Back to Login'}
+              </button>
+            </form>
+          )}
+
+          {/* FORGOT PASSWORD STEP 2: VERIFY OTP */}
+          {step === 'FORGOT_OTP' && (
+            <form onSubmit={handleForgotVerifyOtp} style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+              {forgotDemoOtp && (
+                <div
+                  style={{
+                    background: '#f0fdf4',
+                    border: '1px solid #bbf7d0',
+                    borderRadius: 14,
+                    padding: '0.75rem 1rem',
+                    textAlign: 'center',
+                    fontSize: '0.85rem',
+                    color: '#166534',
+                  }}
+                >
+                  <span>{lang === 'de' ? 'OTP-Code:' : 'OTP Code:'} </span>
+                  <strong style={{ letterSpacing: 3, fontFamily: 'monospace', fontSize: '1rem' }}>{forgotDemoOtp}</strong>
+                </div>
+              )}
+              <input
+                type="text"
+                maxLength={6}
+                value={forgotOtp}
+                onChange={(e) => setForgotOtp(e.target.value)}
+                placeholder="6-digit OTP"
+                required
+                autoFocus
+                style={{
+                  width: '100%',
+                  padding: '14px 22px',
+                  borderRadius: 999,
+                  border: '1px solid #cbd5e1',
+                  fontSize: '1.15rem',
+                  fontWeight: 700,
+                  letterSpacing: 6,
+                  textAlign: 'center',
+                  color: '#0f172a',
+                  outline: 'none',
+                  boxSizing: 'border-box',
+                  fontFamily: 'monospace',
+                }}
+              />
+              <button
+                type="submit"
+                disabled={loading}
+                style={{
+                  width: '100%',
+                  background: '#0f172a',
+                  color: '#ffffff',
+                  border: 'none',
+                  padding: '14px 24px',
+                  borderRadius: 999,
+                  fontSize: '0.95rem',
+                  fontWeight: 700,
+                  cursor: loading ? 'not-allowed' : 'pointer',
+                }}
+              >
+                {loading
+                  ? (lang === 'de' ? 'Wird geprüft...' : 'Verifying...')
+                  : (lang === 'de' ? 'OTP bestätigen' : 'Verify OTP')}
+              </button>
+              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.82rem' }}>
+                <button
+                  type="button"
+                  onClick={() => { setError(null); setStep('FORGOT_EMAIL'); }}
+                  style={{ background: 'none', border: 'none', color: '#64748b', cursor: 'pointer', textDecoration: 'underline' }}
+                >
+                  ← {lang === 'de' ? 'Zurück' : 'Back'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleForgotSendEmail()}
+                  disabled={loading}
+                  style={{ background: 'none', border: 'none', color: '#2563eb', cursor: 'pointer', fontWeight: 600 }}
+                >
+                  {lang === 'de' ? 'Code erneut senden' : 'Resend code'}
+                </button>
+              </div>
+            </form>
+          )}
+
+          {/* FORGOT PASSWORD STEP 3: NEW PASSWORD */}
+          {step === 'FORGOT_NEW_PASSWORD' && (
+            <form onSubmit={handleForgotResetPassword} style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+              <input
+                type="password"
+                value={newPassword}
+                onChange={(e) => setNewPassword(e.target.value)}
+                placeholder={lang === 'de' ? 'Neues Passwort (mind. 8 Zeichen)' : 'New Password (min 8 chars)'}
+                required
+                autoFocus
+                style={{
+                  width: '100%',
+                  padding: '14px 22px',
+                  borderRadius: 999,
+                  border: '1px solid #cbd5e1',
+                  fontSize: '0.92rem',
+                  color: '#0f172a',
+                  outline: 'none',
+                  boxSizing: 'border-box',
+                }}
+              />
+              <input
+                type="password"
+                value={confirmPassword}
+                onChange={(e) => setConfirmPassword(e.target.value)}
+                placeholder={lang === 'de' ? 'Passwort bestätigen' : 'Confirm New Password'}
+                required
+                style={{
+                  width: '100%',
+                  padding: '14px 22px',
+                  borderRadius: 999,
+                  border: '1px solid #cbd5e1',
+                  fontSize: '0.92rem',
+                  color: '#0f172a',
+                  outline: 'none',
+                  boxSizing: 'border-box',
+                }}
+              />
+              <button
+                type="submit"
+                disabled={loading}
+                style={{
+                  width: '100%',
+                  background: '#0f172a',
+                  color: '#ffffff',
+                  border: 'none',
+                  padding: '14px 24px',
+                  borderRadius: 999,
+                  fontSize: '0.95rem',
+                  fontWeight: 700,
+                  cursor: loading ? 'not-allowed' : 'pointer',
+                }}
+              >
+                {loading
+                  ? (lang === 'de' ? 'Wird gespeichert...' : 'Updating...')
+                  : (lang === 'de' ? 'Passwort ändern' : 'Change Password')}
+              </button>
+              <button
+                type="button"
+                onClick={() => { setError(null); setStep('CREDENTIALS'); }}
+                style={{ background: 'none', border: 'none', color: '#64748b', cursor: 'pointer', fontSize: '0.85rem', textDecoration: 'underline' }}
+              >
+                ← {lang === 'de' ? 'Zurück zum Login' : 'Back to Login'}
+              </button>
             </form>
           )}
 

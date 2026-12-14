@@ -38,6 +38,17 @@ interface PendingOtpSession {
 // In-memory 2FA session cache (10 minutes TTL)
 const pendingOtpSessions = new Map<string, PendingOtpSession>();
 
+interface PasswordResetSession {
+  userId: string;
+  email: string;
+  otp: string;
+  verified: boolean;
+  resetToken?: string;
+  expiresAt: number;
+}
+
+const passwordResetSessions = new Map<string, PasswordResetSession>();
+
 function maskEmail(email: string): string {
   const [local, domain] = email.split('@');
   if (!domain) return email;
@@ -384,6 +395,135 @@ export const authService = {
       success: true,
       demoOtp: newOtp,
       message: `Neuer Einmalcode an ${maskEmail(session.user.email)} generiert.`,
+    };
+  },
+
+  /**
+   * Step 1: Request Password Reset OTP by Email
+   */
+  async requestPasswordReset(email: string): Promise<{
+    success: boolean;
+    maskedEmail?: string;
+    demoOtp?: string;
+    message?: string;
+    error?: string;
+  }> {
+    const cleanEmail = (email || '').trim().toLowerCase();
+    if (!cleanEmail || !cleanEmail.includes('@')) {
+      return { success: false, error: 'Bitte geben Sie eine gültige E-Mail-Adresse ein (Please enter a valid email address).' };
+    }
+
+    let userRow: { id: string; email: string; is_active: boolean } | null = null;
+    try {
+      const res = await pool.query(
+        'SELECT id, email, is_active FROM users WHERE LOWER(email) = $1 LIMIT 1',
+        [cleanEmail]
+      );
+      if (res.rows.length > 0) {
+        userRow = res.rows[0];
+      }
+    } catch (e) {
+      console.warn('[PostgreSQL] Forgot password query error:', (e as any)?.message || e);
+    }
+
+    if (!userRow || !userRow.is_active) {
+      return { success: false, error: 'Kein aktives Konto mit dieser E-Mail gefunden (No active account found with this email).' };
+    }
+
+    const otp = Math.floor(100000 + Math.random() * 900000).toString();
+    passwordResetSessions.set(cleanEmail, {
+      userId: userRow.id,
+      email: userRow.email,
+      otp,
+      verified: false,
+      expiresAt: Date.now() + 10 * 60 * 1000,
+    });
+
+    console.log(`[FinTax Password Reset] Email OTP for ${userRow.email}: [ ${otp} ] (Valid for 10 min)`);
+    return {
+      success: true,
+      maskedEmail: maskEmail(userRow.email),
+      demoOtp: otp,
+      message: `OTP-Code an ${maskEmail(userRow.email)} gesendet (OTP code sent to ${maskEmail(userRow.email)}).`,
+    };
+  },
+
+  /**
+   * Step 2: Verify Password Reset OTP
+   */
+  verifyPasswordResetOtp(email: string, otp: string): {
+    success: boolean;
+    resetToken?: string;
+    error?: string;
+  } {
+    const cleanEmail = (email || '').trim().toLowerCase();
+    const session = passwordResetSessions.get(cleanEmail);
+    if (!session) {
+      return { success: false, error: 'Keine aktive Anfrage gefunden. Bitte erneut anfordern (No active request found).' };
+    }
+    if (Date.now() > session.expiresAt) {
+      passwordResetSessions.delete(cleanEmail);
+      return { success: false, error: 'OTP-Code abgelaufen. Bitte neuen Code anfordern (OTP expired).' };
+    }
+    if (session.otp !== (otp || '').trim()) {
+      return { success: false, error: 'Ungültiger OTP-Code (Invalid OTP code).' };
+    }
+
+    const resetToken = `rst_${crypto.randomBytes(16).toString('hex')}`;
+    session.verified = true;
+    session.resetToken = resetToken;
+    passwordResetSessions.set(cleanEmail, session);
+
+    return { success: true, resetToken };
+  },
+
+  /**
+   * Step 3: Set New Password after OTP Verification
+   */
+  async resetPasswordWithToken(
+    email: string,
+    resetToken: string,
+    newPassword: string,
+    ip = '127.0.0.1'
+  ): Promise<{ success: boolean; message?: string; error?: string }> {
+    const cleanEmail = (email || '').trim().toLowerCase();
+    const session = passwordResetSessions.get(cleanEmail);
+    if (!session || !session.verified || !session.resetToken || session.resetToken !== resetToken) {
+      return { success: false, error: 'Ungültige oder nicht verifizierte Anfrage (Invalid or unverified reset session).' };
+    }
+    if (Date.now() > session.expiresAt) {
+      passwordResetSessions.delete(cleanEmail);
+      return { success: false, error: 'Sitzung abgelaufen. Bitte erneut versuchen (Session expired).' };
+    }
+    if (!newPassword || newPassword.length < 8) {
+      return { success: false, error: 'Neues Passwort muss mindestens 8 Zeichen lang sein (Minimum 8 characters).' };
+    }
+
+    const hashed = this.hashPassword(newPassword);
+    await pool.query(
+      'UPDATE users SET password_hash = $1, first_login_done = TRUE WHERE id = $2',
+      [hashed, session.userId]
+    );
+
+    try {
+      await pool.query(
+        `INSERT INTO audit_logs (id, user_id, action, module, ip_address, details)
+         VALUES ($1, $2, 'PASSWORD_RESET_OTP', 'AUTH', $3, $4)`,
+        [
+          `audit_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`,
+          session.userId,
+          ip,
+          JSON.stringify({ email: session.email }),
+        ]
+      );
+    } catch {
+      // ignore audit failure
+    }
+
+    passwordResetSessions.delete(cleanEmail);
+    return {
+      success: true,
+      message: 'Passwort erfolgreich geändert (Password changed successfully).',
     };
   },
 };

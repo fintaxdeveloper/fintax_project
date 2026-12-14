@@ -250,7 +250,12 @@ export const clientCrmService = {
       if (res?.rows?.length > 0) {
         for (const row of res.rows) {
           if (row.payload && typeof row.payload === 'object' && !SEED_IDS_TO_PURGE.has(String(row.client_id))) {
-            store[row.client_id] = row.payload as StoredClientCrmRecord;
+            // keep the newer copy: a note saved locally must not be replaced by an older DB copy
+            const dbRec = row.payload as StoredClientCrmRecord;
+            const localRec = store[row.client_id];
+            const dbTime = Date.parse(String(dbRec.updated_at || '')) || 0;
+            const localTime = Date.parse(String(localRec?.updated_at || '')) || 0;
+            if (!localRec || dbTime >= localTime) store[row.client_id] = dbRec;
           }
         }
       }
@@ -276,10 +281,11 @@ export const clientCrmService = {
              updated_at = CURRENT_TIMESTAMP`,
           [rec.client_id, JSON.stringify(rec)]
         ),
-        new Promise((_, reject) => setTimeout(() => reject(new Error('DB write timeout')), 2500)),
+        new Promise((_, reject) => setTimeout(() => reject(new Error('DB write timeout')), 8000)),
       ]);
-    } catch {
-      // local store already persisted
+    } catch (err: any) {
+      // local store already persisted; the newer local copy wins when reading
+      console.warn('[ClientCrm] DB write failed (kept locally):', err?.message || err);
     }
   },
 
@@ -461,62 +467,66 @@ export const clientCrmService = {
       });
     }
 
-    // Live FinTax invoices from DB
+    // Live FinTax invoices of this client (all of them, newest first)
     try {
+      const ids = [String(client.client_id || '')].filter(Boolean);
+      // the dossier id and the login id can differ – also match the user with the same client number
+      if (client.client_number) {
+        try {
+          const u = await pool.query(`SELECT id FROM users WHERE role = 'CLIENT' AND TRIM(client_number) = $1`, [
+            String(client.client_number).trim(),
+          ]);
+          for (const r of u.rows) if (!ids.includes(String(r.id))) ids.push(String(r.id));
+        } catch {}
+      }
       const invRes: any = await Promise.race([
         pool.query(
-          `SELECT id, invoice_number, title, amount, currency,
+          `SELECT id, client_id, invoice_number, title, amount, currency,
                   to_char(invoice_date, 'YYYY-MM-DD') AS invoice_date,
                   to_char(due_date, 'YYYY-MM-DD') AS due_date,
-                  is_paid
+                  is_paid, paid_at, record_status, dunning_stage, sent_at, created_at
            FROM fintax_invoices
-           WHERE client_id = $1
-           ORDER BY invoice_date DESC
-           LIMIT 10`,
-          [client.client_id]
+           WHERE client_id = ANY($1::text[])
+           ORDER BY invoice_date DESC, created_at DESC`,
+          [ids]
         ),
-        new Promise<null>((r) => setTimeout(() => r(null), 1000)),
+        new Promise<null>((r) => setTimeout(() => r(null), 4000)),
       ]);
-      if (invRes?.rows?.length > 0) {
-        for (const row of invRes.rows) {
-          const view = fintaxInvoiceService.computeStatus(
-            {
-              id: row.id,
-              client_id: client.client_id,
-              invoice_number: row.invoice_number,
-              title: row.title,
-              amount: Number(row.amount || 0),
-              currency: row.currency || 'EUR',
-              invoice_date: row.invoice_date,
-              due_date: row.due_date,
-              is_paid: Boolean(row.is_paid),
-            },
-            now
-          );
-          const invDt = new Date(`${row.invoice_date}T12:28:00`);
-          const tagLabel =
-            view.status === 'PAID'
-              ? 'Paid'
-              : view.status === 'REMINDER'
-                ? 'Dunning 1'
-                : view.status === 'OVERDUE'
-                  ? 'Overdue'
-                  : 'Open';
-          combinedTimeline.push({
-            id: `auto_inv_${row.id}`,
-            channel: 'invoice',
-            timestamp_iso: isNaN(invDt.getTime()) ? now.toISOString() : invDt.toISOString(),
-            timestamp_display: isNaN(invDt.getTime()) ? row.invoice_date : formatShortDateTime(invDt),
-            direction: 'automatic',
-            actor: 'automatic',
-            title: `${row.invoice_number} · ${row.title} · €${Number(row.amount || 0).toFixed(2)}`,
-            tag: tagLabel,
-            read_only: true,
-            open_target: 'invoices',
-          });
-        }
+      for (const row of invRes?.rows || []) {
+        const recordStatus = String(row.record_status || 'SENT').toUpperCase();
+        const view: any = fintaxInvoiceService.computeStatus(
+          {
+            ...row,
+            amount: Number(row.amount || 0),
+            currency: row.currency || 'EUR',
+            is_paid: Boolean(row.is_paid),
+          } as any,
+          now
+        );
+        const tagLabel =
+          recordStatus === 'DRAFT'
+            ? 'Draft (not visible to client)'
+            : view.computed_status === 'OTHER'
+              ? String(view.due_badge_en || recordStatus)
+              : String(view.badge_label_en || view.status || 'Open');
+        const when = row.sent_at || row.created_at || `${row.invoice_date}T12:00:00`;
+        const invDt = new Date(when);
+        combinedTimeline.push({
+          id: `auto_inv_${row.id}`,
+          channel: 'invoice',
+          timestamp_iso: isNaN(invDt.getTime()) ? now.toISOString() : invDt.toISOString(),
+          timestamp_display: isNaN(invDt.getTime()) ? row.invoice_date : formatShortDateTime(invDt),
+          direction: 'automatic',
+          actor: `due ${String(row.due_date || '').split('-').reverse().join('/')}`,
+          title: `${row.invoice_number} · ${row.title} · €${Number(row.amount || 0).toFixed(2)}`,
+          tag: tagLabel,
+          read_only: true,
+          open_target: 'invoices',
+        });
       }
-    } catch {}
+    } catch (invErr: any) {
+      console.warn('[CRM] invoices not loaded:', invErr?.message || invErr);
+    }
 
     combinedTimeline.sort((a, b) => b.timestamp_iso.localeCompare(a.timestamp_iso));
 
@@ -682,19 +692,48 @@ export const clientCrmService = {
     if (!input.title?.trim() || !input.date_iso) {
       return { ok: false, error: 'Appointment title and date/time are required.' };
     }
-    const store = await this.loadAllCrmRecords();
-    const rec = this.getOrCreateSync(store, client);
 
-    rec.appointments.push({
-      id: `ap_${crypto.randomUUID().slice(0, 8)}`,
+    const startDt = new Date(input.date_iso);
+    if (isNaN(startDt.getTime())) {
+      return { ok: false, error: 'Invalid appointment date/time.' };
+    }
+    const startUtc = startDt.toISOString();
+    const endUtc = new Date(startDt.getTime() + 30 * 60 * 1000).toISOString();
+    const channelRaw = String(input.channel || 'Phone').trim();
+    const calType =
+      channelRaw === 'Video' || channelRaw === 'Phone' || channelRaw === 'At the office'
+        ? channelRaw
+        : 'Phone';
+    const assignee = (input.assignee || 'M. Niazi').trim() || 'M. Niazi';
+    const clientName = (client.name || client.client_number || client.client_id).trim();
+
+    const calRes = await clientCalendarService.createEvent({
       title: input.title.trim(),
-      date_iso: input.date_iso,
-      display_time: formatApptDisplay(input.date_iso),
-      channel: input.channel || 'Phone',
-      assignee: input.assignee || 'M. Niazi',
+      start_utc: startUtc,
+      end_utc: endUtc,
+      type: calType,
+      people: [assignee],
+      client_id: client.client_id,
+      client_number: client.client_number,
+      client_name: clientName,
+      is_prospect: false,
+      clients: [
+        {
+          client_id: client.client_id,
+          client_number: client.client_number,
+          client_name: clientName,
+          is_prospect: false,
+        },
+      ],
+      note: 'Booked via CRM',
+      created_by: assignee,
+      status: 'confirmed',
     });
 
-    await this.persistCrmRecord(rec);
+    if (!calRes.ok) {
+      return { ok: false, error: calRes.error || 'Failed to create calendar appointment.' };
+    }
+
     return { ok: true };
   },
 };

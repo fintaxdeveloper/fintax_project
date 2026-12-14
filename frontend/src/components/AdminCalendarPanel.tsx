@@ -290,6 +290,7 @@ export const AdminCalendarPanel: React.FC<{
   })();
 
   const weekRangeLabel = `${weekDays[0].toLocaleDateString('en-GB', { weekday: 'short', day: '2-digit', month: '2-digit' })} – ${weekDays[6].toLocaleDateString('en-GB', { weekday: 'short', day: '2-digit', month: '2-digit' })}`;
+  const monthLabel = anchorDate.toLocaleDateString(isDe ? 'de-DE' : 'en-GB', { month: 'long', year: 'numeric' });
 
   const shiftPeriod = (dir: -1 | 1) => {
     const d = new Date(anchorDate);
@@ -576,7 +577,7 @@ export const AdminCalendarPanel: React.FC<{
             </div>
 
             <span style={{ fontWeight: 900, fontSize: '0.88rem', color: '#0f172a' }}>
-              {weekRangeLabel}
+              {viewType === 'month' ? monthLabel : weekRangeLabel}
             </span>
 
             <div style={{ display: 'inline-flex', background: '#f1f5f9', padding: 3, borderRadius: 9, border: '1px solid #e2e8f0' }}>
@@ -878,54 +879,90 @@ export const AdminCalendarPanel: React.FC<{
             </table>
           </div>
         ) : viewType === 'month' ? (
-          <div style={{ padding: '1rem', display: 'grid', gridTemplateColumns: 'repeat(7, 1fr)', gap: '0.5rem' }}>
-            {Array.from({ length: 30 }, (_, i) => {
-              const dt = new Date(anchorDate.getFullYear(), anchorDate.getMonth(), i + 1);
-              const k = getDateKeyInZone(dt, viewerTz);
-              const dayEvs = events.filter((ev) => getDateKeyInZone(new Date(ev.start_utc), viewerTz) === k);
-              return (
-                <div
-                  key={k}
-                  onClick={() => openNewModal(k, 10)}
-                  style={{
-                    minHeight: 82,
-                    padding: '0.45rem',
-                    borderRadius: 8,
-                    border: k === todayKey ? '1.5px solid #2563eb' : '1px solid #e2e8f0',
-                    background: k === todayKey ? '#eff6ff' : '#f8fafc',
-                    cursor: 'pointer',
-                  }}
-                >
-                  <div style={{ fontSize: '0.74rem', fontWeight: 900, color: '#334155', marginBottom: 4 }}>
-                    {i + 1}
-                  </div>
-                  {dayEvs.map((ev) => (
+          (() => {
+            const year = anchorDate.getFullYear();
+            const month = anchorDate.getMonth();
+            const firstOfMonth = new Date(year, month, 1);
+            const daysInMonth = new Date(year, month + 1, 0).getDate();
+            const startOffset = (firstOfMonth.getDay() + 6) % 7; // Monday = 0
+            const totalCells = Math.ceil((startOffset + daysInMonth) / 7) * 7;
+            const weekdayHeaders = isDe
+              ? ['Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa', 'So']
+              : ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+
+            return (
+              <div style={{ padding: '1rem' }}>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(7, 1fr)', gap: '0.5rem', marginBottom: '0.45rem' }}>
+                  {weekdayHeaders.map((wd) => (
                     <div
-                      key={ev.id}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setSelectedEvent(ev);
-                      }}
+                      key={wd}
                       style={{
-                        marginBottom: 3,
-                        padding: '2px 5px',
-                        borderRadius: 5,
-                        background: ev.color_hex,
-                        color: '#ffffff',
-                        fontSize: '0.67rem',
+                        textAlign: 'center',
+                        fontSize: '0.72rem',
                         fontWeight: 800,
-                        whiteSpace: 'nowrap',
-                        overflow: 'hidden',
-                        textOverflow: 'ellipsis',
+                        color: '#64748b',
+                        textTransform: 'uppercase',
+                        padding: '0.2rem 0',
                       }}
                     >
-                      {formatTimeInZone(ev.start_utc, viewerTz)} {ev.title}
+                      {wd}
                     </div>
                   ))}
                 </div>
-              );
-            })}
-          </div>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(7, 1fr)', gap: '0.5rem' }}>
+                  {Array.from({ length: totalCells }, (_, i) => {
+                    const dt = new Date(year, month, i - startOffset + 1);
+                    const isCurrentMonth = dt.getMonth() === month;
+                    const k = getDateKeyInZone(dt, viewerTz);
+                    const dayEvs = events.filter((ev) => getDateKeyInZone(new Date(ev.start_utc), viewerTz) === k);
+                    return (
+                      <div
+                        key={k}
+                        onClick={() => openNewModal(k, 10)}
+                        style={{
+                          minHeight: 88,
+                          padding: '0.45rem',
+                          borderRadius: 8,
+                          border: k === todayKey ? '1.5px solid #2563eb' : '1px solid #e2e8f0',
+                          background: k === todayKey ? '#eff6ff' : isCurrentMonth ? '#ffffff' : '#f1f5f9',
+                          opacity: isCurrentMonth ? 1 : 0.55,
+                          cursor: 'pointer',
+                        }}
+                      >
+                        <div style={{ fontSize: '0.74rem', fontWeight: 900, color: k === todayKey ? '#1d4ed8' : '#334155', marginBottom: 4 }}>
+                          {dt.getDate()}
+                        </div>
+                        {dayEvs.map((ev) => (
+                          <div
+                            key={ev.id}
+                            title={`${formatTimeInZone(ev.start_utc, viewerTz)} ${ev.title}${ev.client_name ? ` — ${ev.client_name}` : ''}`}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setSelectedEvent(ev);
+                            }}
+                            style={{
+                              marginBottom: 3,
+                              padding: '2px 5px',
+                              borderRadius: 5,
+                              background: ev.color_hex,
+                              color: '#ffffff',
+                              fontSize: '0.67rem',
+                              fontWeight: 800,
+                              whiteSpace: 'nowrap',
+                              overflow: 'hidden',
+                              textOverflow: 'ellipsis',
+                            }}
+                          >
+                            {formatTimeInZone(ev.start_utc, viewerTz)} {ev.title}
+                          </div>
+                        ))}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            );
+          })()
         ) : (
           <div style={{ padding: '1rem', display: 'flex', flexDirection: 'column', gap: '0.55rem' }}>
             {(() => {

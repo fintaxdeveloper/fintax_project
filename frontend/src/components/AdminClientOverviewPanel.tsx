@@ -850,6 +850,33 @@ export const AdminClientOverviewPanel: React.FC<{
                     {c.industry}
                   </span>
                 </div>
+
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '0.75rem',
+                    marginTop: '0.55rem',
+                    flexWrap: 'wrap',
+                    fontSize: '0.8rem',
+                    color: '#475569',
+                  }}
+                >
+                  <span style={{ fontWeight: 700, color: '#64748b' }}>
+                    {isDe ? 'Login-Daten:' : 'Login info:'}
+                  </span>
+                  <span>
+                    <strong style={{ color: '#0f172a' }}>{isDe ? 'Name:' : 'Name:'}</strong> {c.name || '—'}
+                  </span>
+                  <span style={{ color: '#cbd5e1' }}>•</span>
+                  <span>
+                    <strong style={{ color: '#0f172a' }}>{isDe ? 'Mandanten-Nr.:' : 'Client No:'}</strong> {c.client_number || '—'}
+                  </span>
+                  <span style={{ color: '#cbd5e1' }}>•</span>
+                  <span>
+                    <strong style={{ color: '#0f172a' }}>Email:</strong> {c.email || '—'}
+                  </span>
+                </div>
               </div>
             </div>
 

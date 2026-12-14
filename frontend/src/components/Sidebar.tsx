@@ -16,7 +16,6 @@ import {
   Building2,
   CalendarClock,
   CalendarDays,
-  FileText,
   MessageSquare,
   X,
 } from 'lucide-react';
@@ -279,20 +278,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
               active={adminTab === 'FOLDERS'}
               collapsed={collapsed}
               onClick={() => handleAdminTab('FOLDERS')}
-            />
-            <NavItem
-              icon={<Building2 size={18} />}
-              label={lang === 'de' ? 'Unternehmensdetails' : 'Company details'}
-              active={adminTab === 'COMPANY_DETAILS'}
-              collapsed={collapsed}
-              onClick={() => handleAdminTab('COMPANY_DETAILS')}
-            />
-            <NavItem
-              icon={<FileText size={18} />}
-              label={lang === 'de' ? 'Verträge' : 'Contracts'}
-              active={adminTab === 'CONTRACTS'}
-              collapsed={collapsed}
-              onClick={() => handleAdminTab('CONTRACTS')}
             />
             <NavItem
               icon={<Mail size={18} />}
