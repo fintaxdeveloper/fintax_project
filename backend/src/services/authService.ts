@@ -178,7 +178,7 @@ export const authService = {
     demoOtp?: string; // provided for development & testing convenience
     message: string;
   } | null> {
-    const cleanId = identifier.trim().toLowerCase();
+    const cleanId = identifier.trim().toLowerCase().replace(/^kdnr\s+/i, '');
 
     // Query user by email OR client_number OR id
     let dbUser: any = null;
@@ -193,7 +193,7 @@ export const authService = {
                 COALESCE(first_login_done, false) as first_login_done,
                 (privacy_accepted_at IS NOT NULL) as privacy_accepted
          FROM users 
-         WHERE LOWER(email) = $1 OR LOWER(COALESCE(client_number, '')) = $1 OR LOWER(id) = $1`,
+         WHERE LOWER(TRIM(email)) = $1 OR LOWER(TRIM(COALESCE(client_number, ''))) = $1 OR LOWER(id) = $1`,
         [cleanId]
       );
       const timeoutPromise = new Promise<null>((resolve) => setTimeout(() => resolve(null), 3000));

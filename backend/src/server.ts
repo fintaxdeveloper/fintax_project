@@ -445,46 +445,51 @@ app.post('/api/auth/change-password', async (req, res) => {
   }
 });
 
-// POST /api/auth/forgot-password - Step 1: Send OTP to email
-app.post('/api/auth/forgot-password', async (req, res) => {
-  try {
-    const { email } = req.body;
-    const result = await authService.requestPasswordReset(email);
-    if (!result.success) {
-      return res.status(400).json({ error: result.error });
-    }
-    return res.json(result);
-  } catch (err: any) {
-    return res.status(500).json({ error: err.message || 'Server error' });
-  }
+// POST /api/auth/forgot-password* - Disabled for clients; only Admin can change client passwords
+app.post('/api/auth/forgot-password', (_req, res) => {
+  return res.status(403).json({
+    success: false,
+    error: 'Only your administrator can reset your password. Please contact FinTax.',
+  });
 });
 
-// POST /api/auth/forgot-password/verify-otp - Step 2: Verify OTP
-app.post('/api/auth/forgot-password/verify-otp', (req, res) => {
-  try {
-    const { email, otp } = req.body;
-    const result = authService.verifyPasswordResetOtp(email, otp);
-    if (!result.success) {
-      return res.status(400).json({ error: result.error });
-    }
-    return res.json(result);
-  } catch (err: any) {
-    return res.status(500).json({ error: err.message || 'Server error' });
-  }
+app.post('/api/auth/forgot-password/verify-otp', (_req, res) => {
+  return res.status(403).json({
+    success: false,
+    error: 'Only your administrator can reset your password. Please contact FinTax.',
+  });
 });
 
-// POST /api/auth/forgot-password/reset - Step 3: Set new password
-app.post('/api/auth/forgot-password/reset', async (req, res) => {
+app.post('/api/auth/forgot-password/reset', (_req, res) => {
+  return res.status(403).json({
+    success: false,
+    error: 'Only your administrator can reset your password. Please contact FinTax.',
+  });
+});
+
+// POST /api/admin/clients/:clientId/password - Admin-only client password change
+app.post('/api/admin/clients/:clientId/password', requireAuth, requireRole('ADMIN'), async (req: AuthenticatedRequest, res) => {
   try {
-    const { email, resetToken, newPassword } = req.body;
+    const clientId = String(req.params.clientId || '').trim();
+    const newPassword = String(req.body?.newPassword || '');
+    const dossier = await clientOverviewService.getClientDossier(clientId);
     const ip = req.ip || req.socket.remoteAddress || '127.0.0.1';
-    const result = await authService.resetPasswordWithToken(email, resetToken, newPassword, ip);
+    const result = await adminService.adminSetClientPassword(
+      {
+        clientId,
+        clientNumber: dossier?.client_number || req.body?.clientNumber,
+        email: dossier?.email || req.body?.email,
+      },
+      newPassword,
+      req.user?.id || 'admin',
+      ip
+    );
     if (!result.success) {
-      return res.status(400).json({ error: result.error });
+      return res.status(400).json({ ok: false, error: result.error });
     }
-    return res.json(result);
+    return res.json({ ok: true, message: 'Client password updated successfully.' });
   } catch (err: any) {
-    return res.status(500).json({ error: err.message || 'Server error' });
+    return res.status(500).json({ ok: false, error: err?.message || 'Failed to update password' });
   }
 });
 

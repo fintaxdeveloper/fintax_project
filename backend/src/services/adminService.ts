@@ -389,6 +389,54 @@ export const adminService = {
     return { success: true };
   },
 
+  async adminSetClientPassword(
+    lookup: { clientId?: string; clientNumber?: string; email?: string },
+    newPassword: string,
+    actorId = 'admin',
+    ip = '127.0.0.1'
+  ): Promise<{ success: boolean; userId?: string; error?: string }> {
+    const cleanPass = String(newPassword || '');
+    if (cleanPass.length < 6) {
+      return { success: false, error: 'Password must be at least 6 characters.' };
+    }
+
+    const keys = [lookup.clientId, lookup.clientNumber, lookup.email]
+      .map((v) => String(v || '').trim().toLowerCase())
+      .filter(Boolean);
+    if (keys.length === 0) {
+      return { success: false, error: 'Client identifier required.' };
+    }
+
+    const userRes = await pool.query(
+      `SELECT id, email, client_number
+       FROM users
+       WHERE LOWER(id) = ANY($1)
+          OR LOWER(TRIM(COALESCE(client_number, ''))) = ANY($1)
+          OR LOWER(TRIM(email)) = ANY($1)
+       LIMIT 1`,
+      [keys]
+    );
+    if (userRes.rows.length === 0) {
+      return { success: false, error: 'Client login account not found in database.' };
+    }
+
+    const target = userRes.rows[0];
+    const { authService: auth } = await import('./authService.js');
+    const hashedNew = auth.hashPassword(cleanPass);
+    await pool.query(
+      'UPDATE users SET password_hash = $1, first_login_done = TRUE WHERE id = $2',
+      [hashedNew, target.id]
+    );
+
+    await this.recordAudit(actorId, 'ADMIN_SET_CLIENT_PASSWORD', 'AUTH', ip, {
+      target_user_id: target.id,
+      target_email: target.email,
+      target_client_number: target.client_number,
+    });
+
+    return { success: true, userId: target.id };
+  },
+
   // 1d. Accept Privacy Notice (PDF: GDPR privacy acceptance)
   async acceptPrivacy(userId: string, ip = '127.0.0.1'): Promise<{ success: boolean }> {
     await pool.query(

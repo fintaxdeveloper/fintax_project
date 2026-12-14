@@ -794,7 +794,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({ lang, onClose }) => {
                   type="text"
                   value={identifier}
                   onChange={(e) => setIdentifier(e.target.value)}
-                  placeholder={lang === 'de' ? 'Benutzername oder E-Mail' : 'Username or Email'}
+                  placeholder={lang === 'de' ? 'Mandanten-Nr. oder E-Mail' : 'Client No. or Email'}
                   required
                   style={{
                     width: '100%',
@@ -884,10 +884,12 @@ export const LoginModal: React.FC<LoginModalProps> = ({ lang, onClose }) => {
                   href="#forgot"
                   onClick={(e) => {
                     e.preventDefault();
-                    setError(null);
                     setForgotSuccess(null);
-                    setForgotEmail(identifier.includes('@') ? identifier : '');
-                    setStep('FORGOT_EMAIL');
+                    setError(
+                      lang === 'de'
+                        ? 'Nur Ihr Administrator kann Ihr Passwort ändern. Bitte kontaktieren Sie FinTax.'
+                        : 'Only your administrator can change your password. Please contact FinTax.'
+                    );
                   }}
                   style={{
                     fontSize: '0.8rem',

@@ -320,7 +320,30 @@ class _LoginScreenState extends State<LoginScreen> {
 
                         ForgotPasswordLink(
                           label: Tr.get('forgotPassword'),
-                          onPressed: () {},
+                          onPressed: () {
+                            final isDe = Tr.languageNotifier.value == 'de';
+                            showDialog<void>(
+                              context: context,
+                              builder: (dCtx) => AlertDialog(
+                                backgroundColor: AppColors.surface,
+                                title: Text(
+                                  Tr.get('forgotPassword'),
+                                  style: const TextStyle(fontWeight: FontWeight.w800),
+                                ),
+                                content: Text(
+                                  isDe
+                                      ? 'Nur Ihr Administrator kann Ihr Passwort ändern. Bitte kontaktieren Sie FinTax.'
+                                      : 'Only your administrator can change your password. Please contact FinTax.',
+                                ),
+                                actions: [
+                                  TextButton(
+                                    onPressed: () => Navigator.pop(dCtx),
+                                    child: const Text('OK'),
+                                  ),
+                                ],
+                              ),
+                            );
+                          },
                         ),
                         const SizedBox(height: 18),
 
