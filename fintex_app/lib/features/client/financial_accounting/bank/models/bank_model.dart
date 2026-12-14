@@ -112,6 +112,7 @@ class BankEntryModel {
 
 class BankReceiptModel {
   final String id;
+  final String? documentId;
   final String date;
   final String filename;
   final String counterparty;
@@ -123,6 +124,7 @@ class BankReceiptModel {
 
   const BankReceiptModel({
     required this.id,
+    this.documentId,
     required this.date,
     required this.filename,
     required this.counterparty,
@@ -135,6 +137,7 @@ class BankReceiptModel {
 
   factory BankReceiptModel.fromMap(Map<String, dynamic> m) => BankReceiptModel(
         id: (m['id'] ?? '').toString(),
+        documentId: m['document_id']?.toString(),
         date: (m['date'] ?? '').toString(),
         filename: (m['filename'] ?? '').toString(),
         counterparty: (m['counterparty'] ?? '').toString(),
@@ -151,6 +154,7 @@ class BankMonthModel {
   final String labelEn;
   final String labelDe;
   final String? statementPdf;
+  final String? statementDocumentId;
   final String? statementProcessingStatus;
   final String? statementProcessingError;
   final bool csvGenerated;
@@ -162,6 +166,7 @@ class BankMonthModel {
     required this.labelEn,
     required this.labelDe,
     this.statementPdf,
+    this.statementDocumentId,
     this.statementProcessingStatus,
     this.statementProcessingError,
     required this.csvGenerated,
@@ -185,6 +190,7 @@ class BankMonthModel {
       labelEn: (m['label_en'] ?? m['month_key'] ?? '').toString(),
       labelDe: (m['label_de'] ?? m['month_key'] ?? '').toString(),
       statementPdf: m['statement_pdf']?.toString(),
+      statementDocumentId: m['statement_document_id']?.toString(),
       statementProcessingStatus: m['statement_processing_status']?.toString(),
       statementProcessingError: m['statement_processing_error']?.toString(),
       csvGenerated: m['csv_generated'] == true,

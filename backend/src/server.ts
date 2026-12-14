@@ -851,7 +851,7 @@ app.get('/api/bank/account-months', async (req: AuthenticatedRequest, res) => {
         const rDoc = (r.document_id && docById.get(String(r.document_id))) ||
           docByFilename.get(String(r.filename || r.source_file || '').toLowerCase());
         const rProc = processingMetaOf(rDoc);
-        return { ...r, ...rProc };
+        return { ...r, document_id: rDoc?.id || r.document_id || null, ...rProc };
       });
       const entries = m.entries.map((e) => {
         const eDoc = e.receipt_filename ? docByFilename.get(String(e.receipt_filename).toLowerCase()) : undefined;
@@ -905,6 +905,7 @@ app.get('/api/bank/account-months', async (req: AuthenticatedRequest, res) => {
       });
       return {
         ...m,
+        statement_document_id: stmtDoc?.id || null,
         statement_processing_status: stmtProc.processing_status,
         statement_processing_error: stmtProc.processing_error,
         receipts,

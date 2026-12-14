@@ -10,6 +10,7 @@ class BankMonthAccordionWidget extends StatefulWidget {
   final Future<String?> Function()? onUploadReceipt;
   final void Function(BankEntryModel entry) onAnswerItem;
   final Future<bool> Function(BankEntryModel entry, String text, {String? documentId})? onSendQuestionAnswer;
+  final void Function(String documentId, String filename)? onViewDocument;
 
   const BankMonthAccordionWidget({
     super.key,
@@ -20,6 +21,7 @@ class BankMonthAccordionWidget extends StatefulWidget {
     this.onUploadReceipt,
     required this.onAnswerItem,
     this.onSendQuestionAnswer,
+    this.onViewDocument,
   });
 
   @override
@@ -216,6 +218,26 @@ class _BankMonthAccordionWidgetState extends State<BankMonthAccordionWidget> {
                             if (m.statementProcessingStatus != null) ...[
                               const SizedBox(width: 6),
                               _processingChip(m.statementProcessingStatus!, m.statementProcessingError, de),
+                            ],
+                            if (m.statementDocumentId != null &&
+                                m.statementDocumentId!.isNotEmpty &&
+                                widget.onViewDocument != null) ...[
+                              const SizedBox(width: 8),
+                              OutlinedButton(
+                                onPressed: () => widget.onViewDocument!(m.statementDocumentId!, m.statementPdf!),
+                                style: OutlinedButton.styleFrom(
+                                  foregroundColor: const Color(0xFF15803D),
+                                  side: const BorderSide(color: Color(0xFF86EFAC)),
+                                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                                  minimumSize: const Size(0, 28),
+                                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                                ),
+                                child: Text(
+                                  de ? 'Ansehen' : 'View',
+                                  style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800),
+                                ),
+                              ),
                             ],
                           ],
                         ),
@@ -559,36 +581,59 @@ class _BankMonthAccordionWidgetState extends State<BankMonthAccordionWidget> {
   Widget _buildReceiptRow(BankReceiptModel r) {
     final isProblem = r.status == 'problem';
     final de = widget.isDe;
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 4),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Icon(
-                isProblem ? Icons.warning_amber_rounded : Icons.receipt_long_rounded,
-                size: 16,
-                color: isProblem ? const Color(0xFFB45309) : AppColors.blueIcon,
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  '${r.date} · ${r.filename}',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+    final canView = r.documentId != null && r.documentId!.isNotEmpty && widget.onViewDocument != null;
+    return InkWell(
+      borderRadius: BorderRadius.circular(8),
+      onTap: canView ? () => widget.onViewDocument!(r.documentId!, r.filename) : null,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 5, horizontal: 2),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Icon(
+                  isProblem ? Icons.warning_amber_rounded : Icons.receipt_long_rounded,
+                  size: 16,
+                  color: isProblem ? const Color(0xFFB45309) : AppColors.blueIcon,
                 ),
-              ),
-              Text('${r.amount.toStringAsFixed(2)} €', style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700)),
-            ],
-          ),
-          if (r.processingStatus != null)
-            Padding(
-              padding: const EdgeInsets.only(left: 24, top: 3),
-              child: _processingChip(r.processingStatus!, r.processingError, de),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    '${r.date} · ${r.filename}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                  ),
+                ),
+                Text('${r.amount.toStringAsFixed(2)} €', style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700)),
+                if (canView) ...[
+                  const SizedBox(width: 8),
+                  OutlinedButton(
+                    onPressed: () => widget.onViewDocument!(r.documentId!, r.filename),
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: AppColors.primary,
+                      side: const BorderSide(color: AppColors.border),
+                      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
+                      minimumSize: const Size(0, 26),
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                    ),
+                    child: Text(
+                      de ? 'Ansehen' : 'View',
+                      style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w800),
+                    ),
+                  ),
+                ],
+              ],
             ),
-        ],
+            if (r.processingStatus != null)
+              Padding(
+                padding: const EdgeInsets.only(left: 24, top: 3),
+                child: _processingChip(r.processingStatus!, r.processingError, de),
+              ),
+          ],
+        ),
       ),
     );
   }

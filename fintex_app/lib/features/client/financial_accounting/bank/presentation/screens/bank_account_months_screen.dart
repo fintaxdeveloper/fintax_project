@@ -4,8 +4,10 @@ import 'package:get/get.dart';
 import '../../../../../../core/l10n/translations.dart';
 import '../../../../../../core/theme/app_colors.dart';
 import '../../../../../../core/widgets/app_snackbar.dart';
+import '../../../../../../models/document_item.dart';
 import '../../../../../../services/api_service.dart';
 import '../../../../authentication/models/user_model.dart';
+import '../../../../documents/presentation/screens/document_viewer_screen.dart';
 import '../../logic/controllers/bank_controller.dart';
 import '../../models/bank_model.dart';
 import '../widgets/bank_month_accordion_widget.dart';
@@ -233,6 +235,24 @@ class _BankAccountMonthsScreenState extends State<BankAccountMonthsScreen> {
                           );
                         },
                         onAnswerItem: (entry) => _showAnswerDialog(m, entry, isDe),
+                        onViewDocument: (docId, filename) {
+                          Navigator.push(
+                            context,
+                            MaterialPageRoute(
+                              builder: (_) => DocumentViewerScreen(
+                                document: DocumentItem(
+                                  id: docId,
+                                  originalFilename: filename,
+                                  category: '01_FiBu',
+                                  sectionName: isDe ? 'Finanzbuchhaltung' : 'Bookkeeping',
+                                  date: m.monthKey,
+                                  status: 'PROCESSED',
+                                  sizeBytes: 0,
+                                ),
+                              ),
+                            ),
+                          );
+                        },
                         onSendQuestionAnswer: (entry, text, {String? documentId}) async {
                           final res = await ApiService.answerBankPaperworkQuestion(
                             clientId: widget.controller.clientId,
