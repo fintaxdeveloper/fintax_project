@@ -475,6 +475,65 @@ export const adminBookkeepingService = {
           };
         });
 
+        const mergedReceipts: any[] = [...m.receipts];
+        const seenReceiptNames = new Set(
+          mergedReceipts.map((r: any) => String(r.filename || '').trim().toLowerCase()).filter(Boolean)
+        );
+        const seenReceiptDocIds = new Set(
+          mergedReceipts.map((r: any) => String(r.document_id || '')).filter(Boolean)
+        );
+        for (const d of docs) {
+          const fname = String(d.original_filename || '');
+          const fnameLc = fname.trim().toLowerCase();
+          if (!fnameLc || seenReceiptDocIds.has(d.id) || seenReceiptNames.has(fnameLc)) continue;
+          const ed: any = d.extracted_data || {};
+          const docType = String(ed.document_type || '').toUpperCase();
+          if (
+            d.paymentChannel === 'statement' ||
+            d.uploadSlot === 'Kontoauszug' ||
+            docType === 'BANK_STATEMENT' ||
+            /kontoauszug|bank.?statement/i.test(fname)
+          ) {
+            continue;
+          }
+          if (
+            d.paymentChannel === 'kasse' ||
+            d.uploadSlot === 'Kassebelege' ||
+            docType === 'KASSENBUCH' ||
+            docType === 'KASSENBELEG' ||
+            /kasse/i.test(fname)
+          ) {
+            continue;
+          }
+          if (d.category && d.category !== '01_FiBu') continue;
+          const ym = docYearMonth(d);
+          if (!ym || ym.year !== yNum || ym.month !== mNum) continue;
+
+          // Match account if multiple bank accounts exist
+          if (accounts.length > 1) {
+            const matchesThisLast4 = Boolean(acc.last4 && fname.includes(`(${acc.last4})`));
+            const matchesOtherLast4 = accounts.some(
+              (other, oIdx) => oIdx !== idx && other.last4 && fname.includes(`(${other.last4})`)
+            );
+            if (!matchesThisLast4 && (matchesOtherLast4 || idx !== 0)) continue;
+          }
+
+          seenReceiptDocIds.add(d.id);
+          seenReceiptNames.add(fnameLc);
+          mergedReceipts.push({
+            id: `doc_${d.id}`,
+            document_id: d.id,
+            date: ed.invoice_date ? String(ed.invoice_date).slice(0, 10) : String(d.uploaded_at || '').slice(0, 10),
+            filename: fname,
+            ai_type: docType || 'INVOICE',
+            counterparty: ed.supplier_name || '',
+            skr03_suggestion: ed.skr03_account || '—',
+            amount: Number(ed.total_amount) || 0,
+            status: d.processing_status === 'failed' ? 'problem' : 'matched',
+            problem_reason: d.processing_error || undefined,
+          });
+        }
+
         return {
           month_key: m.month_key,
           label_en: m.label_en,
@@ -491,7 +550,7 @@ export const adminBookkeepingService = {
           client_answers: answers,
           submission,
           entries,
-          receipts: m.receipts,
+          receipts: mergedReceipts,
           paperwork_questions: paperworkQuestions,
           review_calculating: reviewCalculating,
           open_paperwork_count: openPaperworkCount,
