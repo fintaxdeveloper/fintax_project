@@ -644,6 +644,100 @@ export const AdminClientOverviewPanel: React.FC<{
 
     return (
       <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
+        {/* Change client password modal */}
+        {passwordTarget && (
+          <div
+            style={{
+              position: 'fixed',
+              inset: 0,
+              background: 'rgba(15, 23, 42, 0.55)',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              zIndex: 9999,
+              padding: '1rem',
+            }}
+          >
+            <div style={{ background: '#ffffff', borderRadius: 14, width: '100%', maxWidth: 420, padding: '1.25rem', boxShadow: '0 20px 50px rgba(0,0,0,0.25)' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.75rem' }}>
+                <h3 style={{ margin: 0, fontSize: '1rem', fontWeight: 900, color: '#0f172a' }}>
+                  {isDe ? 'Kunden-Passwort ändern' : 'Change Client Password'}
+                </h3>
+                <button type="button" onClick={() => setPasswordTarget(null)} style={{ border: 'none', background: 'none', cursor: 'pointer', color: '#64748b' }}>
+                  <X size={18} />
+                </button>
+              </div>
+              <p style={{ margin: '0 0 0.75rem', fontSize: '0.8rem', color: '#475569' }}>
+                <strong>{passwordTarget.name}</strong> · KdNr {passwordTarget.client_number} ({passwordTarget.email || '—'})
+              </p>
+              <input
+                type="text"
+                value={newClientPassword}
+                onChange={(e) => setNewClientPassword(e.target.value)}
+                placeholder={isDe ? 'Neues Passwort (mind. 6 Zeichen)' : 'New password (min 6 chars)'}
+                autoFocus
+                style={{ width: '100%', padding: '0.55rem 0.75rem', borderRadius: 8, border: '1px solid #cbd5e1', fontSize: '0.85rem', boxSizing: 'border-box', marginBottom: '0.9rem' }}
+              />
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.5rem' }}>
+                <button
+                  type="button"
+                  onClick={() => setPasswordTarget(null)}
+                  style={{ padding: '0.45rem 0.9rem', borderRadius: 8, border: '1px solid #cbd5e1', background: '#ffffff', fontWeight: 700, cursor: 'pointer' }}
+                >
+                  {isDe ? 'Abbrechen' : 'Cancel'}
+                </button>
+                <button
+                  type="button"
+                  disabled={savingPassword || newClientPassword.trim().length < 6}
+                  onClick={async () => {
+                    const target = passwordTarget;
+                    const pass = newClientPassword.trim();
+                    if (!target || pass.length < 6) return;
+                    setSavingPassword(true);
+                    try {
+                      const res = await fetch(`${API_BASE}/admin/clients/${encodeURIComponent(target.client_id)}/password`, {
+                        method: 'POST',
+                        headers: {
+                          'Content-Type': 'application/json',
+                          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+                        },
+                        body: JSON.stringify({
+                          newPassword: pass,
+                          clientNumber: target.client_number,
+                          email: target.email,
+                        }),
+                      });
+                      const data = await res.json();
+                      if (!res.ok || !data.ok) {
+                        error(data.error || 'Failed to update password');
+                      } else {
+                        setSavedPasswordsByClient((prev) => ({ ...prev, [target.client_id]: pass }));
+                        setPasswordTarget(null);
+                        success(isDe ? 'Passwort geändert' : 'Password updated');
+                      }
+                    } catch {
+                      error(isDe ? 'Verbindungsfehler' : 'Connection error');
+                    } finally {
+                      setSavingPassword(false);
+                    }
+                  }}
+                  style={{
+                    padding: '0.45rem 1rem',
+                    borderRadius: 8,
+                    border: 'none',
+                    background: newClientPassword.trim().length < 6 ? '#94a3b8' : '#1d4ed8',
+                    color: '#ffffff',
+                    fontWeight: 800,
+                    cursor: savingPassword || newClientPassword.trim().length < 6 ? 'not-allowed' : 'pointer',
+                  }}
+                >
+                  {savingPassword ? '...' : (isDe ? 'Speichern' : 'Save')}
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
         {/* Delete client confirmation */}
         {deleteTarget && (
           <div
@@ -2231,98 +2325,6 @@ export const AdminClientOverviewPanel: React.FC<{
               </button>
             </div>
           </form>
-        </div>
-      )}
-      {passwordTarget && (
-        <div
-          style={{
-            position: 'fixed',
-            inset: 0,
-            background: 'rgba(15, 23, 42, 0.55)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            zIndex: 9999,
-            padding: '1rem',
-          }}
-        >
-          <div style={{ background: '#ffffff', borderRadius: 14, width: '100%', maxWidth: 420, padding: '1.25rem', boxShadow: '0 20px 50px rgba(0,0,0,0.25)' }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.75rem' }}>
-              <h3 style={{ margin: 0, fontSize: '1rem', fontWeight: 900, color: '#0f172a' }}>
-                {isDe ? 'Kunden-Passwort ändern' : 'Change Client Password'}
-              </h3>
-              <button type="button" onClick={() => setPasswordTarget(null)} style={{ border: 'none', background: 'none', cursor: 'pointer', color: '#64748b' }}>
-                <X size={18} />
-              </button>
-            </div>
-            <p style={{ margin: '0 0 0.75rem', fontSize: '0.8rem', color: '#475569' }}>
-              <strong>{passwordTarget.name}</strong> · KdNr {passwordTarget.client_number} ({passwordTarget.email || '—'})
-            </p>
-            <input
-              type="text"
-              value={newClientPassword}
-              onChange={(e) => setNewClientPassword(e.target.value)}
-              placeholder={isDe ? 'Neues Passwort (mind. 6 Zeichen)' : 'New password (min 6 chars)'}
-              autoFocus
-              style={{ width: '100%', padding: '0.55rem 0.75rem', borderRadius: 8, border: '1px solid #cbd5e1', fontSize: '0.85rem', boxSizing: 'border-box', marginBottom: '0.9rem' }}
-            />
-            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.5rem' }}>
-              <button
-                type="button"
-                onClick={() => setPasswordTarget(null)}
-                style={{ padding: '0.45rem 0.9rem', borderRadius: 8, border: '1px solid #cbd5e1', background: '#ffffff', fontWeight: 700, cursor: 'pointer' }}
-              >
-                {isDe ? 'Abbrechen' : 'Cancel'}
-              </button>
-              <button
-                type="button"
-                disabled={savingPassword || newClientPassword.trim().length < 6}
-                onClick={async () => {
-                  const target = passwordTarget;
-                  const pass = newClientPassword.trim();
-                  if (!target || pass.length < 6) return;
-                  setSavingPassword(true);
-                  try {
-                    const res = await fetch(`${API_BASE}/admin/clients/${encodeURIComponent(target.client_id)}/password`, {
-                      method: 'POST',
-                      headers: {
-                        'Content-Type': 'application/json',
-                        ...(token ? { Authorization: `Bearer ${token}` } : {}),
-                      },
-                      body: JSON.stringify({
-                        newPassword: pass,
-                        clientNumber: target.client_number,
-                        email: target.email,
-                      }),
-                    });
-                    const data = await res.json();
-                    if (!res.ok || !data.ok) {
-                      error(data.error || 'Failed to update password');
-                    } else {
-                      setSavedPasswordsByClient((prev) => ({ ...prev, [target.client_id]: pass }));
-                      setPasswordTarget(null);
-                      success(isDe ? 'Passwort geändert' : 'Password updated');
-                    }
-                  } catch {
-                    error(isDe ? 'Verbindungsfehler' : 'Connection error');
-                  } finally {
-                    setSavingPassword(false);
-                  }
-                }}
-                style={{
-                  padding: '0.45rem 1rem',
-                  borderRadius: 8,
-                  border: 'none',
-                  background: newClientPassword.trim().length < 6 ? '#94a3b8' : '#1d4ed8',
-                  color: '#ffffff',
-                  fontWeight: 800,
-                  cursor: savingPassword || newClientPassword.trim().length < 6 ? 'not-allowed' : 'pointer',
-                }}
-              >
-                {savingPassword ? '...' : (isDe ? 'Speichern' : 'Save')}
-              </button>
-            </div>
-          </div>
         </div>
       )}
     </div>
