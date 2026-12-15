@@ -894,13 +894,27 @@ app.get('/api/bank/account-months', async (req: AuthenticatedRequest, res) => {
               requested_at: pwMatch.requested_at,
             };
           }
-          const wf = wfMap[e.id];
+          const wf: any = wfMap[e.id];
           if (wf && (wf.what === 'request' || wf.what === 'ask_client' || wf.what === 'ask_all_open')) {
+            if (wf.status === 'answered') {
+              return {
+                ...e,
+                ...eProc,
+                status: 'answered' as const,
+                line_key: e.id,
+                fintax_query: wf.query_text || null,
+                requested_at: wf.when,
+                client_answer: wf.client_answer || e.client_answer || null,
+                answered_at: wf.answered_at || null,
+                client_document_id: wf.client_document_id || null,
+              };
+            }
             openQueries++;
             return {
               ...e,
               ...eProc,
               status: e.status === 'missing' ? ('requested' as const) : e.status,
+              line_key: e.id,
               fintax_query: wf.query_text || null,
               requested_at: wf.when,
             };

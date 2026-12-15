@@ -274,28 +274,63 @@ export function answerPaperworkQuestion(
   lineKey: string,
   payload: { text?: string; documentId?: string }
 ): { ok: boolean; error?: string; question?: PaperworkQuestionRecord } {
-  const wfStore = loadWorkflowStore() as Record<string, any>;
-  const key = paperworkKey(clientId, monthKey, lineKey);
-  const existing = wfStore[key] as PaperworkQuestionRecord | undefined;
-  if (!existing) {
-    return { ok: false, error: 'Paperwork question not found.' };
-  }
   const cleanText = payload.text ? String(payload.text).trim().slice(0, 1000) : '';
   const cleanDocId = payload.documentId ? String(payload.documentId).trim() : '';
   if (!cleanText && !cleanDocId) {
     return { ok: false, error: 'text or documentId is required.' };
   }
   const answerSummary = cleanText || (cleanDocId ? `Receipt uploaded (${cleanDocId})` : '');
-  const updated: PaperworkQuestionRecord = {
-    ...existing,
-    status: 'answered',
-    client_answer: answerSummary,
-    client_document_id: cleanDocId || existing.client_document_id || null,
-    answered_at: new Date().toISOString(),
-  };
-  wfStore[key] = updated;
-  saveWorkflowStore(wfStore);
-  return { ok: true, question: updated };
+
+  const wfStore = loadWorkflowStore() as Record<string, any>;
+  const key = paperworkKey(clientId, monthKey, lineKey);
+  const existing = wfStore[key] as PaperworkQuestionRecord | undefined;
+  if (existing) {
+    const updated: PaperworkQuestionRecord = {
+      ...existing,
+      status: 'answered',
+      client_answer: answerSummary,
+      client_document_id: cleanDocId || existing.client_document_id || null,
+      answered_at: new Date().toISOString(),
+    };
+    wfStore[key] = updated;
+    saveWorkflowStore(wfStore);
+    return { ok: true, question: updated };
+  }
+
+  // Fallback: single-row "Request" button creates a workflow entry under workflowKey(clientId, monthKey, entryId)
+  const wfKey = workflowKey(clientId, monthKey, lineKey);
+  const wfEntry = wfStore[wfKey];
+  if (wfEntry) {
+    const nowIso = new Date().toISOString();
+    wfStore[wfKey] = {
+      ...wfEntry,
+      status: 'answered',
+      client_answer: answerSummary,
+      client_document_id: cleanDocId || wfEntry.client_document_id || null,
+      answered_at: nowIso,
+    };
+    saveWorkflowStore(wfStore);
+    bankMonthService.saveAnswer(clientId, monthKey, lineKey, answerSummary);
+    return {
+      ok: true,
+      question: {
+        lineKey,
+        monthKey,
+        date: '',
+        amount: 0,
+        text: '',
+        type: 'missing_receipt',
+        fintax_query: wfEntry.query_text || '',
+        requested_at: wfEntry.when || nowIso,
+        status: 'answered',
+        client_answer: answerSummary,
+        client_document_id: cleanDocId || null,
+        answered_at: nowIso,
+      },
+    };
+  }
+
+  return { ok: false, error: 'Paperwork question not found.' };
 }
 
 export function getWorkflowForMonth(
