@@ -196,6 +196,7 @@ export const AdminClientOverviewPanel: React.FC<{
   // Selected Single Client View ("Screen: client")
   const [selectedClient, setSelectedClient] = useState<ClientOverviewRow | null>(null);
   const [highlightedField, setHighlightedField] = useState<string | null>(null);
+  const [hoveredCellKey, setHoveredCellKey] = useState<string | null>(null);
   const [highlightActionBar, setHighlightActionBar] = useState(false);
   const [commentDraft, setCommentDraft] = useState('');
   const [localDocValues, setLocalDocValues] = useState<Record<string, string>>({});
@@ -1266,11 +1267,20 @@ export const AdminClientOverviewPanel: React.FC<{
                 return (
                   <div
                     key={meta.key}
+                    ref={(el) => {
+                      if (isHighlighted && el) {
+                        el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                      }
+                    }}
                     style={{
-                      padding: '0.65rem 0.5rem',
-                      borderTop: idx > 0 ? '1px solid #f1f5f9' : 'none',
-                      background: isHighlighted ? '#fef9c3' : 'transparent',
+                      padding: '0.65rem 0.65rem',
+                      borderTop: isHighlighted ? '2px solid #f59e0b' : idx > 0 ? '1px solid #f1f5f9' : 'none',
+                      borderRight: isHighlighted ? '2px solid #f59e0b' : 'none',
+                      borderBottom: isHighlighted ? '2px solid #f59e0b' : 'none',
+                      borderLeft: isHighlighted ? '2px solid #f59e0b' : 'none',
+                      background: isHighlighted ? '#fef3c7' : 'transparent',
                       borderRadius: isHighlighted ? 8 : 0,
+                      boxShadow: isHighlighted ? '0 0 0 2px rgba(245, 158, 11, 0.2)' : 'none',
                       display: 'flex',
                       flexDirection: 'column',
                       gap: '0.45rem',
@@ -1467,11 +1477,20 @@ export const AdminClientOverviewPanel: React.FC<{
                 return (
                   <div
                     key={meta.key}
+                    ref={(el) => {
+                      if (isHighlighted && el) {
+                        el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                      }
+                    }}
                     style={{
-                      padding: '0.72rem 0.5rem',
-                      borderTop: idx > 0 ? '1px solid #f1f5f9' : 'none',
-                      background: isHighlighted ? '#fef9c3' : 'transparent',
+                      padding: '0.72rem 0.65rem',
+                      borderTop: isHighlighted ? '2px solid #f59e0b' : idx > 0 ? '1px solid #f1f5f9' : 'none',
+                      borderRight: isHighlighted ? '2px solid #f59e0b' : 'none',
+                      borderBottom: isHighlighted ? '2px solid #f59e0b' : 'none',
+                      borderLeft: isHighlighted ? '2px solid #f59e0b' : 'none',
+                      background: isHighlighted ? '#fef3c7' : 'transparent',
                       borderRadius: isHighlighted ? 8 : 0,
+                      boxShadow: isHighlighted ? '0 0 0 2px rgba(245, 158, 11, 0.2)' : 'none',
                       display: 'flex',
                       alignItems: 'center',
                       justifyContent: 'space-between',
@@ -1931,46 +1950,88 @@ export const AdminClientOverviewPanel: React.FC<{
                     </td>
 
                     {/* 7 Document Check/Cross Cells */}
-                    {docCells.map((cell, idx) => (
-                      <td
-                        key={cell.key}
-                        onClick={() => openClientPage(c, { fieldKey: cell.key })}
-                        title={isDe ? 'Klicken zum Öffnen & Hervorheben' : 'Click to open client at this field'}
-                        style={{
-                          textAlign: 'center',
-                          cursor: 'pointer',
-                          borderLeft: idx === 0 ? '1px solid #e2e8f0' : 'none',
-                        }}
-                      >
-                        {cell.ok ? (
-                          <Check size={15} strokeWidth={3} color="#059669" style={{ display: 'inline-block' }} />
-                        ) : (
-                          <X size={15} strokeWidth={2.6} color="#dc2626" style={{ display: 'inline-block' }} />
-                        )}
-                      </td>
-                    ))}
+                    {docCells.map((cell, idx) => {
+                      const cellHoverId = `${c.client_id}_doc_${cell.key}`;
+                      const isHov = hoveredCellKey === cellHoverId;
+                      return (
+                        <td
+                          key={cell.key}
+                          onClick={() => openClientPage(c, { fieldKey: cell.key })}
+                          onMouseEnter={() => setHoveredCellKey(cellHoverId)}
+                          onMouseLeave={() => setHoveredCellKey((prev) => (prev === cellHoverId ? null : prev))}
+                          title={isDe ? 'Klicken zum Öffnen & Hervorheben' : 'Click to open client at this field'}
+                          style={{
+                            textAlign: 'center',
+                            cursor: 'pointer',
+                            borderLeft: idx === 0 ? '1px solid #e2e8f0' : 'none',
+                          }}
+                        >
+                          <span
+                            style={{
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                              width: 28,
+                              height: 28,
+                              borderRadius: 7,
+                              background: isHov ? (cell.ok ? '#dcfce7' : '#fee2e2') : 'transparent',
+                              border: isHov ? `1px solid ${cell.ok ? '#86efac' : '#fca5a5'}` : '1px solid transparent',
+                              transform: isHov ? 'scale(1.08)' : 'scale(1)',
+                              transition: 'all 0.12s ease',
+                            }}
+                          >
+                            {cell.ok ? (
+                              <Check size={15} strokeWidth={3} color="#059669" />
+                            ) : (
+                              <X size={15} strokeWidth={2.6} color="#dc2626" />
+                            )}
+                          </span>
+                        </td>
+                      );
+                    })}
 
                     {/* 3 Internal Check/Cross Cells */}
-                    {intCells.map((cell, idx) => (
-                      <td
-                        key={cell.key}
-                        onClick={() => openClientPage(c, { fieldKey: cell.key })}
-                        title={isDe ? 'Klicken zum Öffnen & Hervorheben' : 'Click to open client at this task'}
-                        style={{
-                          textAlign: 'center',
-                          cursor: 'pointer',
-                          background: isRed ? 'rgba(254, 226, 226, 0.45)' : '#f8fafc',
-                          borderLeft: idx === 0 ? '1px solid #e2e8f0' : 'none',
-                          borderRight: idx === 2 ? '1px solid #e2e8f0' : 'none',
-                        }}
-                      >
-                        {cell.ok ? (
-                          <Check size={15} strokeWidth={3} color="#059669" style={{ display: 'inline-block' }} />
-                        ) : (
-                          <X size={15} strokeWidth={2.6} color="#dc2626" style={{ display: 'inline-block' }} />
-                        )}
-                      </td>
-                    ))}
+                    {intCells.map((cell, idx) => {
+                      const cellHoverId = `${c.client_id}_int_${cell.key}`;
+                      const isHov = hoveredCellKey === cellHoverId;
+                      return (
+                        <td
+                          key={cell.key}
+                          onClick={() => openClientPage(c, { fieldKey: cell.key })}
+                          onMouseEnter={() => setHoveredCellKey(cellHoverId)}
+                          onMouseLeave={() => setHoveredCellKey((prev) => (prev === cellHoverId ? null : prev))}
+                          title={isDe ? 'Klicken zum Öffnen & Hervorheben' : 'Click to open client at this task'}
+                          style={{
+                            textAlign: 'center',
+                            cursor: 'pointer',
+                            background: isRed ? 'rgba(254, 226, 226, 0.45)' : '#f8fafc',
+                            borderLeft: idx === 0 ? '1px solid #e2e8f0' : 'none',
+                            borderRight: idx === 2 ? '1px solid #e2e8f0' : 'none',
+                          }}
+                        >
+                          <span
+                            style={{
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                              width: 28,
+                              height: 28,
+                              borderRadius: 7,
+                              background: isHov ? (cell.ok ? '#dcfce7' : '#fee2e2') : 'transparent',
+                              border: isHov ? `1px solid ${cell.ok ? '#86efac' : '#fca5a5'}` : '1px solid transparent',
+                              transform: isHov ? 'scale(1.08)' : 'scale(1)',
+                              transition: 'all 0.12s ease',
+                            }}
+                          >
+                            {cell.ok ? (
+                              <Check size={15} strokeWidth={3} color="#059669" />
+                            ) : (
+                              <X size={15} strokeWidth={2.6} color="#dc2626" />
+                            )}
+                          </span>
+                        </td>
+                      );
+                    })}
 
                     {/* Progress Bar */}
                     <td
