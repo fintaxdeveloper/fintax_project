@@ -12,13 +12,16 @@ export interface OllamaVisionRequest {
 
 let resolvedVisionModelCache: string | null = null;
 
+const PREFERRED_VISION_MODEL = 'qwen2.5vl:7b';
+const LEGACY_VISION_MODEL = 'minicpm-v';
+
 export const ollamaClient = {
   getBaseUrl(): string {
     return process.env.OLLAMA_HOST || 'http://127.0.0.1:11434';
   },
 
   getVisionModel(): string {
-    return resolvedVisionModelCache || process.env.OLLAMA_VISION_MODEL || 'minicpm-v';
+    return resolvedVisionModelCache || process.env.OLLAMA_VISION_MODEL || PREFERRED_VISION_MODEL;
   },
 
   async resolveVisionModel(): Promise<string> {
@@ -34,20 +37,21 @@ export const ollamaClient = {
         const names: string[] = Array.isArray(data?.models)
           ? data.models.map((m: any) => String(m?.name || '').toLowerCase())
           : [];
-        if (names.some((n) => n === 'qwen2.5vl:7b' || n.startsWith('qwen2.5vl:7b'))) {
-          resolvedVisionModelCache = 'qwen2.5vl:7b';
-          return resolvedVisionModelCache;
-        }
-        if (configured && names.some((n) => n === configured.toLowerCase() || n.startsWith(configured.toLowerCase()))) {
-          resolvedVisionModelCache = configured;
-          return resolvedVisionModelCache;
+        const installed = (m: string) => names.some((n) => n === m.toLowerCase() || n.startsWith(m.toLowerCase()));
+        // 1. the model set in .env (if it is installed), 2. qwen2.5vl:7b, 3. legacy minicpm-v
+        for (const candidate of [configured, PREFERRED_VISION_MODEL, LEGACY_VISION_MODEL]) {
+          if (candidate && installed(candidate)) {
+            resolvedVisionModelCache = candidate;
+            console.log(`[OllamaClient] Vision model: ${candidate}`);
+            return resolvedVisionModelCache;
+          }
         }
       }
     } catch {
       // fallback below
     }
-    resolvedVisionModelCache = configured || 'minicpm-v';
-    return resolvedVisionModelCache;
+    // Ollama not reachable right now: do not cache, try again on the next call
+    return configured || PREFERRED_VISION_MODEL;
   },
 
   getTextModel(): string {
@@ -93,7 +97,9 @@ export const ollamaClient = {
       throw new Error('[OllamaClient] Ollama server is not reachable — skipping AI call.');
     }
     const hasImages = Boolean(options.images && options.images.length > 0);
-    const model = options.model || (hasImages ? await this.resolveVisionModel() : this.getTextModel());
+    // Image calls always use the resolved vision model (qwen2.5vl:7b when installed). Callers pass
+    // getVisionModel(), which can be a stale default before the first resolve – that sent pages to minicpm-v.
+    const model = hasImages ? await this.resolveVisionModel() : options.model || this.getTextModel();
     const url = `${this.getBaseUrl()}/api/generate`;
 
     const body: Record<string, any> = {
@@ -107,7 +113,8 @@ export const ollamaClient = {
       keep_alive: process.env.OLLAMA_KEEP_ALIVE || '30m',
       options: {
         num_ctx: 8192,
-        num_predict: 2048,
+        // receipts with many line items need room – 2048 cut JSON answers off mid-string
+        num_predict: hasImages ? 4096 : 2048,
         temperature: typeof options.temperature === 'number' ? options.temperature : 0,
         seed: 42,
       },

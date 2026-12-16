@@ -1204,7 +1204,8 @@ function classifyBelegPage(rawText: string, filename: string, clientId?: string)
     // If Verkäufer is QA24 and this is an explicit sales invoice or QA24's own sales contract ("Kaufvertrag für folgendes Fahrzeug"):
     const isKaeuferOwn = /(?:käufer|kaeufer|k\s*ä\s*u\s*f\s*e\s*r|kufer)\s*[:.\s]{0,50}(?:qa2[4qc]|oa24|industriestr|indusrie|65439|flörsheim|florsheim)/i.test(lower) || isOwnIssuerText(lower, clientId);
     const isExplicitSaleInvoice =
-      /(?:rechnung\s+für\s+den\s+verkauf|rechnung\s+nr\.?\s*0[1-9]\/2024|rechnungsnummer:\s*0[1-9]\/2024)/i.test(lower) ||
+      // OCR-tolerant: "für" is often read as "fiir" / "fur" / "fuer"
+      /(?:rechnung\s+f.{1,3}r\s+den\s+verkauf|rechnung\s+nr\.?\s*0[1-9]\/2024|rechnungsnummer:\s*0[1-9]\/2024)/i.test(lower) ||
       (isOwnIssuer && !isKaeuferOwn && !/ankauf/i.test(lower) && /kaufve.{1,4}g\s+f.{1,2}r\s+folgendes\s+fahrzeug/i.test(lower));
     if (isExplicitSaleInvoice) {
       return 'QA24_SALE';
@@ -1237,7 +1238,8 @@ function classifyBelegPage(rawText: string, filename: string, clientId?: string)
     if (/ankaufvertrag|verbindliche\s+bestellung/i.test(lower)) {
       return 'QA24_PURCHASE';
     }
-    if (/(?:verkauf\s+nach\s+[§s5]?\s*25a)/i.test(lower)) {
+    // "§ 25a" is often OCR'd as "825a" / "s25a" / "525a"
+    if (/(?:verkauf\s+nach\s+(?:[§s58]\s*)?25\s*a\b)/i.test(lower)) {
       return 'QA24_SALE';
     }
     if (/adac\s+kaufvertrag|kaufvertrag\s+für\s+ein\s+gebrauchtes/i.test(lower)) {
