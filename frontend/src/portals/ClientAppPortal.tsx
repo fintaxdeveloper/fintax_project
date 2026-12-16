@@ -7,6 +7,7 @@ import type { ClientTabType } from '../components/Sidebar';
 import { openAuthenticatedFileInNewTab } from '../utils/authFile';
 import { ClientBankModule } from '../components/clientApp/ClientBankModule';
 import { ClientCorrespondenceModule } from '../components/clientApp/ClientCorrespondenceModule';
+import { ClientPayrollModule } from '../components/clientApp/ClientPayrollModule';
 import { API_BASE, C, apiGet, apiPost, fmtDmy, fmtEur } from '../components/clientApp/clientApi';
 
 /**
@@ -23,6 +24,7 @@ type Screen =
   | { id: 'contracts' }
   | { id: 'appointments' }
   | { id: 'correspondence' }
+  | { id: 'payroll' }
   | { id: 'documents' }
   | { id: 'legacy'; tab: ClientTabType; title: string };
 
@@ -463,6 +465,7 @@ export function ClientAppPortal({ lang, renderLegacy, onSwitchToClassic }: Clien
     () => ({
       fibu: { t: isDe ? 'Finanzbuchhaltung' : 'Financial Accounting', s: isDe ? 'Bank & Kasse' : 'Bank & Cash' },
       bank: { t: isDe ? 'Bank' : 'Bank', s: isDe ? 'Kontoauszüge & Belege' : 'Statements & receipts' },
+      payroll: { t: isDe ? 'Lohn & Team' : 'Payroll & Team', s: isDe ? 'Mitarbeiter, Stundenzettel, Abrechnungen' : 'Employees, timesheets, payslips' },
       correspondence: { t: isDe ? 'Schriftverkehr' : 'Correspondence', s: isDe ? 'Briefe von Ämtern & Kassen' : 'Letters from authorities' },
       invoices: { t: isDe ? 'Rechnungen von FinTax' : 'Invoices from FinTax' },
       contracts: { t: isDe ? 'Verträge' : 'Contracts' },
@@ -511,7 +514,7 @@ export function ClientAppPortal({ lang, renderLegacy, onSwitchToClassic }: Clien
           </div>
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(260px, 1fr))', gap: 12 }}>
             <Tile icon="📊" boxBg="#d1fae5" title={isDe ? 'Finanzbuchhaltung' : 'Financial Accounting'} subtitle={isDe ? 'Rechnungen & Kontoauszüge' : 'Invoices & bank statements'} badge={isDe ? 'Aktiv' : 'Active'} badgeBg="#d1fae5" badgeFg="#047857" action={isDe ? 'Einreichen' : 'Submit'} actionColor="#047857" onClick={() => go({ id: 'fibu' })} />
-            <Tile icon="👥" boxBg="#ede9fe" title={isDe ? 'Lohn & Team' : 'Payroll & Team'} subtitle={isDe ? 'Stundenzettel & Lohnabrechnungen' : 'Timesheets & payslips'} badge={isDe ? 'Fällig: 25.' : 'Due: 25th'} badgeBg="#ede9fe" badgeFg="#6d28d9" action={isDe ? 'Einreichen' : 'Submit'} actionColor="#6d28d9" onClick={() => go({ id: 'legacy', tab: 'PAYROLL', title: isDe ? 'Lohn & Team' : 'Payroll & Team' })} />
+            <Tile icon="👥" boxBg="#ede9fe" title={isDe ? 'Lohn & Team' : 'Payroll & Team'} subtitle={isDe ? 'Stundenzettel & Lohnabrechnungen' : 'Timesheets & payslips'} badge={isDe ? 'Fällig: 25.' : 'Due: 25th'} badgeBg="#ede9fe" badgeFg="#6d28d9" action={isDe ? 'Einreichen' : 'Submit'} actionColor="#6d28d9" onClick={() => go({ id: 'payroll' })} />
             <Tile icon="✉️" boxBg="#ffedd5" title={isDe ? 'Schriftverkehr' : 'Correspondence'} subtitle={isDe ? 'Steuerbriefe & Fristen' : 'Tax letters & deadlines'} badge={isDe ? 'Steuerbescheide' : 'Tax notices'} badgeBg="#ffedd5" badgeFg="#c2410c" action={isDe ? 'Hochladen' : 'Upload'} actionColor="#c2410c" onClick={() => go({ id: 'correspondence' })} />
             <Tile icon="🏢" boxBg="#e0e7ff" title={isDe ? 'Stammdaten' : 'Master Records'} subtitle={isDe ? 'Register, Gewerbe & Satzung' : 'Register, Gewerbe & bylaws'} badge={`${masterCount} ${isDe ? 'gespeichert' : 'saved'}`} badgeBg="#e0e7ff" badgeFg="#4338ca" action={isDe ? 'Verwalten' : 'Manage'} actionColor="#4338ca" onClick={() => go({ id: 'legacy', tab: 'FORMATION', title: isDe ? 'Stammdaten' : 'Master Records' })} />
             <Tile
@@ -591,7 +594,7 @@ export function ClientAppPortal({ lang, renderLegacy, onSwitchToClassic }: Clien
   const head =
     screen.id === 'legacy'
       ? { t: screen.title, s: undefined as string | undefined }
-      : (screen.id === 'bank' || screen.id === 'correspondence') && subTitle
+      : (screen.id === 'bank' || screen.id === 'correspondence' || screen.id === 'payroll') && subTitle
         ? { t: subTitle.title, s: subTitle.subtitle }
         : titles[screen.id] || { t: '' };
 
@@ -605,6 +608,8 @@ export function ClientAppPortal({ lang, renderLegacy, onSwitchToClassic }: Clien
     );
   } else if (screen.id === 'bank') {
     body = <ClientBankModule isDe={isDe} clientId={clientId} onTitleChange={onBankTitle} />;
+  } else if (screen.id === 'payroll') {
+    body = <ClientPayrollModule isDe={isDe} clientId={clientId} onTitleChange={onBankTitle} />;
   } else if (screen.id === 'correspondence') {
     body = <ClientCorrespondenceModule isDe={isDe} clientId={clientId} onTitleChange={onBankTitle} />;
   } else if (screen.id === 'invoices') {
