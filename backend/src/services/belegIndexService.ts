@@ -912,6 +912,16 @@ function extractPartner(text: string, type: BelegRecordType, clientId?: string):
     }
   }
 
+  // 3. Legal entity further down the page (e.g. letterhead under an upside-down / garbled header block):
+  //    take just the company name, e.g. "ABC AUTOGLAS GmbH « In den Nassen 5" -> "ABC AUTOGLAS GmbH"
+  for (const line of lines.slice(12, 40)) {
+    if (isOwnOrNoise(line)) continue;
+    const m = line.match(/([A-ZÄÖÜ0-9][A-Za-zÄÖÜäöüß0-9&.\- ]{1,40}?\s(?:GmbH|AG|KG|OHG|UG|GbR)\b)/);
+    if (m && isCleanPersonOrCompany(m[1].trim())) {
+      return m[1].trim().slice(0, 60);
+    }
+  }
+
   for (const line of lines.slice(0, 8)) {
     if (!isOwnOrNoise(line) && /[a-zäöüß]{3,}/i.test(line)) {
       return line.slice(0, 60);
@@ -1221,7 +1231,12 @@ function classifyBelegPage(rawText: string, filename: string, clientId?: string)
     ) {
       return 'OTHER';
     }
-    if (/rechnungskorrektur|rundung-?gutschn?rift/i.test(lower) && /-?\s*0[,.]0[1-5]\b/.test(lower)) {
+    // A pure 1-cent rounding credit note is not a booking. But when it was scanned together with its invoice
+    // (invoice 400,01 + Gutschrift -0,01 = bank 400,00), the record is still that invoice.
+    const realInvoiceTotal = [...lower.matchAll(/rechnungsbetrag\s*[:.]?\s*(\d{1,3}(?:\.\d{3})*,\d{2})/g)].some(
+      (m) => parseFloat(m[1].replace(/\./g, '').replace(',', '.')) >= 1
+    );
+    if (/rechnungskorrektur|rundung-?gutschn?rift/i.test(lower) && /-?\s*0[,.]0[1-5]\b/.test(lower) && !realInvoiceTotal) {
       return 'OTHER';
     }
 
@@ -2310,6 +2325,27 @@ export const belegIndexService = {
         if (sharedTokens.length > 0 && txAmount <= (r.amount || Infinity) + 500) {
           return { record: r, matchedBy: `Vertragspartner ${r.partner}` };
         }
+      }
+    }
+
+    // 3b. Split payment of a vehicle purchase: the contract itself names this exact amount
+    //     (e.g. "12.147,11 EUR wurden an die VW Bank abgelöst, 152,89 EUR wurden an den Kunden überwiesen")
+    if (sh === 'H' && txAmount >= 50) {
+      const fixed = txAmount.toFixed(2);
+      const [intPart, frac] = fixed.split('.');
+      const intDots = intPart.replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+      const amtRe = new RegExp(`(?<![\\d.,])(?:${intDots.replace(/\./g, '\\.')}|${intPart}),${frac}(?!\\d)`);
+      const txDayS = parseInt((txBelegdatum || '').slice(0, 2), 10) || 1;
+      const txMonS = parseInt((txBelegdatum || '').slice(2, 4), 10) || 1;
+      const splitHit = records.find((r) => {
+        if (r.type !== 'QA24_PURCHASE' || !(r.amount > txAmount + 0.05)) return false;
+        const rDay = parseInt((r.belegdatum || '').slice(0, 2), 10) || 1;
+        const rMon = parseInt((r.belegdatum || '').slice(2, 4), 10) || 1;
+        if (Math.abs(rMon * 31 + rDay - (txMonS * 31 + txDayS)) > 10) return false;
+        return amtRe.test((r.rawText || '').replace(/\s+/g, ' '));
+      });
+      if (splitHit) {
+        return { record: splitHit, matchedBy: `Teilzahlung/Ablösung laut Beleg ${txAmount.toFixed(2)} € (${splitHit.partner})` };
       }
     }
 
