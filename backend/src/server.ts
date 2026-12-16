@@ -8041,7 +8041,7 @@ app.post('/api/contracts/:id/report-change', async (req: AuthenticatedRequest, r
       return res.status(404).json({ success: false, error: 'Contract not found' });
     }
     const { amount, notes, runs_until } = req.body;
-    const contract = await contractService.reportChange(req.params.id, {
+    const contract = await contractService.reportChange(String(req.params.id), {
       amount: amount !== undefined ? parseFloat(amount) : undefined,
       notes,
       runs_until,
@@ -8061,7 +8061,7 @@ app.post('/api/contracts/:id/end', async (req: AuthenticatedRequest, res) => {
       return res.status(404).json({ success: false, error: 'Contract not found' });
     }
     const { ended_date } = req.body;
-    const contract = await contractService.endContract(req.params.id, ended_date);
+    const contract = await contractService.endContract(String(req.params.id), ended_date);
     if (!contract) {
       return res.status(404).json({ success: false, error: 'Contract not found' });
     }
