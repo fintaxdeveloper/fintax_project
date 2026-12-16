@@ -34,6 +34,7 @@ import { LoginModal } from './components/LoginModal';
 import { FirstLoginModal } from './components/FirstLoginModal';
 import { FileExplorer } from './components/FileExplorer';
 import { ClientPortal } from './portals/ClientPortal';
+import { ClientAppPortal } from './portals/ClientAppPortal';
 import { AdminPortal } from './portals/AdminPortal';
 import { parseRoute, buildPath, canOpenPortal } from './utils/urlRoutes';
 import { BankReconciliationModal } from './components/BankReconciliationModal';
@@ -107,6 +108,23 @@ function MainAppContent() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [adminNavTab, setAdminNavTab] = useState<AdminTabType>('CLIENT_OVERVIEW');
   const [clientNavTab, setClientNavTab] = useState<ClientTabType>('OVERVIEW');
+  // Client portal: new app-style flow by default; the previous web view stays available ("fintax_client_classic" = '1').
+  const [clientClassic, setClientClassic] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('fintax_client_classic') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const setClientClassicMode = (on: boolean) => {
+    setClientClassic(on);
+    try {
+      localStorage.setItem('fintax_client_classic', on ? '1' : '0');
+    } catch {
+      // storage not available
+    }
+  };
+  const clientAppMode = activePortal === 'CLIENT' && !clientClassic;
   const [lang, setLang] = useState<Language>(() => {
     const userSelected = localStorage.getItem('fintax_lang_user_selected');
     if (userSelected === 'de') return 'de';
@@ -589,7 +607,7 @@ function MainAppContent() {
       )}
 
       {/* ── Left Sidebar Navigation (Admin, Staff & Client) ── */}
-      {user && (
+      {user && !clientAppMode && (
         <Sidebar
           lang={lang}
           collapsed={sidebarCollapsed}
@@ -633,16 +651,44 @@ function MainAppContent() {
         )}
 
         {/* PORTAL VIEW 1: CLIENT PORTAL */}
-        {user && activePortal === 'CLIENT' && (
-          <ClientPortal
+        {user && activePortal === 'CLIENT' && clientAppMode && (
+          <ClientAppPortal
             lang={lang}
-            documents={documents}
-            onUpload={async (file) => uploadFileToServer(file)}
-            uploading={uploading}
-            externalTab={clientNavTab}
-            onTabChange={setClientNavTab}
-            onLanguageChange={handleLangChange}
+            onSwitchToClassic={() => setClientClassicMode(true)}
+            renderLegacy={(tab) => (
+              <ClientPortal
+                lang={lang}
+                documents={documents}
+                onUpload={async (file) => uploadFileToServer(file)}
+                uploading={uploading}
+                externalTab={tab}
+                onTabChange={() => {}}
+                onLanguageChange={handleLangChange}
+              />
+            )}
           />
+        )}
+        {user && activePortal === 'CLIENT' && !clientAppMode && (
+          <>
+            <div style={{ display: 'flex', justifyContent: 'flex-end', padding: '8px 20px 0' }}>
+              <button
+                type="button"
+                onClick={() => setClientClassicMode(false)}
+                style={{ background: '#0f5257', color: '#ffffff', border: 'none', borderRadius: 999, padding: '6px 14px', fontWeight: 700, fontSize: 13, cursor: 'pointer' }}
+              >
+                {lang === 'de' ? 'Neue App-Ansicht' : 'New app view'}
+              </button>
+            </div>
+            <ClientPortal
+              lang={lang}
+              documents={documents}
+              onUpload={async (file) => uploadFileToServer(file)}
+              uploading={uploading}
+              externalTab={clientNavTab}
+              onTabChange={setClientNavTab}
+              onLanguageChange={handleLangChange}
+            />
+          </>
         )}
 
         {/* PORTAL VIEW 2: ADMIN PORTAL */}
@@ -2232,7 +2278,7 @@ function MainAppContent() {
       )}
 
       {/* ── NATIVE-STYLE MOBILE BOTTOM NAVIGATION BAR (≤ 768px) ── */}
-      {user && (
+      {user && !clientAppMode && (
         <nav className="fintax-mobile-bottom-nav" aria-label="Mobile Navigation">
           {activePortal === 'CLIENT' && (
             <>

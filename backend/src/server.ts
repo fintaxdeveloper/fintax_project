@@ -2999,7 +2999,12 @@ app.post('/api/documents/upload', upload.single('document'), async (req, res) =>
         } catch (gErr) {
           console.warn('[Upload] Google Drive correspondence sync error:', gErr);
         }
-        const letterRecord = await correspondenceService.processLetter(storedPath, mimetype, docId);
+        const letterRecord = await correspondenceService.processLetter(storedPath, mimetype, docId, {
+          clientId,
+          originalFilename: originalname,
+          receivedDate: req.body?.received_date,
+          whatToDo: req.body?.what_to_do,
+        });
         const updated = dbService.update(docId, {
           status: 'NEEDS_ATTENTION',
           staff_notes: `Behördenschreiben erkannt (${letterRecord.sender}): ${letterRecord.letter_type}. Frist: ${letterRecord.deadline || 'Keine'}`,
@@ -5416,8 +5421,11 @@ app.get('/api/correspondence', async (req: AuthenticatedRequest, res) => {
     if (clientId && !canAccessClient(req, clientId)) {
       return res.status(403).json({ error: 'Zugriff verweigert.' });
     }
+    if (!clientId && req.user?.role !== 'ADMIN') {
+      return res.status(400).json({ error: 'client_id is required.' });
+    }
     const letters = await correspondenceService.getAll(clientId);
-    res.json(letters);
+    res.json(letters.map((l) => correspondenceService.toClientView(l)));
   } catch (err: any) {
     res.status(500).json({ error: err.message });
   }
@@ -5444,11 +5452,9 @@ app.post('/api/correspondence/upload', upload.single('letter'), async (req: Auth
           : req.file.mimetype
         : req.file.mimetype;
     const requestedClientId = String(req.body?.client_id || '').trim();
-    const clientId =
-      req.user?.role === 'CLIENT'
-        ? req.user.id
-        : requestedClientId || req.user?.id || 'user_client_1';
-    if (!canAccessClient(req, clientId)) {
+    const clientId = req.user?.role === 'CLIENT' ? req.user.id : requestedClientId;
+    if (!clientId || !canAccessClient(req, clientId)) {
+      try { fs.unlinkSync(tempFilePath); } catch {}
       return res.status(403).json({ error: 'Zugriff verweigert.' });
     }
 
@@ -5493,7 +5499,7 @@ app.post('/api/correspondence/upload', upload.single('letter'), async (req: Auth
       return res.status(201).json({
         success: true,
         message: 'Behördenschreiben erfolgreich verarbeitet (Official letter processed successfully).',
-        correspondence: letterRecord,
+        correspondence: correspondenceService.toClientView(letterRecord),
       });
     } catch (aiError: any) {
       console.error('Correspondence AI processing error:', aiError);
@@ -5515,14 +5521,81 @@ app.post('/api/correspondence/upload', upload.single('letter'), async (req: Auth
 });
 
 // PUT /api/correspondence/:id/mark-paid - Mark a payable letter as paid
+async function correspondenceIfAllowed(req: AuthenticatedRequest, id: string) {
+  const letter = await correspondenceService.getById(id);
+  if (!letter || !canAccessClient(req, String(letter.client_id))) return null;
+  return letter;
+}
+
+// GET /api/correspondence/:id - one letter (client app detail)
+app.get('/api/correspondence/:id', async (req: AuthenticatedRequest, res) => {
+  try {
+    const letter = await correspondenceIfAllowed(req, String(req.params.id));
+    if (!letter) return res.status(404).json({ error: 'Letter not found.' });
+    return res.json({ success: true, correspondence: correspondenceService.toClientView(letter) });
+  } catch (err: any) {
+    return res.status(500).json({ error: err.message });
+  }
+});
+
+// POST /api/correspondence/:id/answer - client answers a FinTax query (text "answer" and/or file "file")
+app.post('/api/correspondence/:id/answer', upload.single('file'), async (req: AuthenticatedRequest, res) => {
+  const tmp = req.file?.path;
+  try {
+    const letter = await correspondenceIfAllowed(req, String(req.params.id));
+    if (!letter) {
+      if (tmp) { try { fs.unlinkSync(tmp); } catch {} }
+      return res.status(404).json({ success: false, error: 'Letter not found.' });
+    }
+    let documentId: string | null = null;
+    let filename: string | null = null;
+    if (req.file) {
+      const { originalname, filename: storedName, size } = req.file;
+      const mime = req.file.mimetype || 'application/octet-stream';
+      const { storedPath, relativePath } = clientFolderService.storeDocumentFile(letter.client_id, '00_Schriftverkehr', req.file.path, originalname);
+      documentId = uuidv4();
+      filename = originalname;
+      dbService.create({
+        id: documentId,
+        client_id: letter.client_id,
+        category: '00_Schriftverkehr',
+        sub_types: ['Antwort auf Rückfrage'],
+        original_filename: originalname,
+        stored_filename: storedName,
+        file_path: storedPath,
+        relative_path: relativePath,
+        file_checksum: validationService.calculateChecksum(storedPath),
+        mime_type: mime,
+        size_bytes: size,
+        uploaded_at: new Date().toISOString(),
+        status: 'NEEDS_ATTENTION',
+        staff_notes: `Antwort auf Rückfrage zu Schreiben: ${letter.letter_type}`,
+      } as DocumentRecord);
+    }
+    const result = await correspondenceService.answerQuery(letter.id, {
+      text: String(req.body?.answer || req.body?.text || ''),
+      documentId,
+      filename,
+    });
+    if (!result.ok) return res.status(400).json({ success: false, error: result.error });
+    return res.json({ success: true, correspondence: correspondenceService.toClientView(result.letter!) });
+  } catch (err: any) {
+    console.error('[POST /api/correspondence/:id/answer] Error:', err);
+    return res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// PUT /api/correspondence/:id/mark-paid - client information "I paid" (never changes the status)
 app.put('/api/correspondence/:id/mark-paid', async (req: AuthenticatedRequest, res) => {
   try {
+    const letter = await correspondenceIfAllowed(req, String(req.params.id));
+    if (!letter) return res.status(404).json({ error: 'Letter not found.' });
     const isPaid = req.body?.is_paid !== undefined ? Boolean(req.body.is_paid) : true;
-    const updated = await correspondenceService.markPaid(String(req.params.id), isPaid);
+    const updated = await correspondenceService.markPaid(letter.id, isPaid, req.user?.role === 'CLIENT' ? 'Client' : req.user?.name || 'FinTax');
     if (!updated) {
       return res.status(404).json({ error: 'Letter not found.' });
     }
-    return res.json({ success: true, correspondence: updated });
+    return res.json({ success: true, correspondence: correspondenceService.toClientView(updated) });
   } catch (err: any) {
     return res.status(500).json({ error: err.message });
   }
@@ -5531,6 +5604,8 @@ app.put('/api/correspondence/:id/mark-paid', async (req: AuthenticatedRequest, r
 // PUT /api/correspondence/:id - Update letter details, status (NEW/IN_PROGRESS/DONE), or FinTax reply
 app.put('/api/correspondence/:id', async (req: AuthenticatedRequest, res) => {
   try {
+    if (req.user?.role === 'CLIENT') return res.status(403).json({ error: 'Only FinTax can change a letter.' });
+    if (!(await correspondenceIfAllowed(req, String(req.params.id)))) return res.status(404).json({ error: 'Letter not found.' });
     const updated = await correspondenceService.updateLetter(String(req.params.id), req.body || {});
     if (!updated) {
       return res.status(404).json({ error: 'Letter not found.' });
@@ -5542,22 +5617,17 @@ app.put('/api/correspondence/:id', async (req: AuthenticatedRequest, res) => {
 });
 
 // POST /api/correspondence/seed-demo - Seed demo Finanzamt letter (PDF Page 10 example)
+// Demo letters are disabled (no demo data in client accounts).
 app.post('/api/correspondence/seed-demo', async (_req, res) => {
-  try {
-    const result = await correspondenceService.seedDemoLetter();
-    res.json({
-      message: 'Demo Finanzamt-Schreiben erfolgreich geladen (Demo tax office letter seeded).',
-      ...result,
-    });
-  } catch (err: any) {
-    res.status(500).json({ error: err.message });
-  }
+  res.status(410).json({ error: 'Demo data is disabled.' });
 });
 
 // POST /api/correspondence/:id/create-task - 1-Click convert letter to assigned task
-app.post('/api/correspondence/:id/create-task', async (req, res) => {
+app.post('/api/correspondence/:id/create-task', async (req: AuthenticatedRequest, res) => {
   try {
-    const result = await correspondenceService.convertToTask(req.params.id);
+    if (req.user?.role === 'CLIENT') return res.status(403).json({ error: 'Access denied.' });
+    if (!(await correspondenceIfAllowed(req, String(req.params.id)))) return res.status(404).json({ error: 'Letter not found.' });
+    const result = await correspondenceService.convertToTask(String(req.params.id), req.user?.id || 'staff');
     res.json({
       message: 'Aufgabe aus Behördenschreiben erstellt (Task created from official letter).',
       ...result,
@@ -6661,7 +6731,7 @@ app.get('/api/admin/correspondence-queue', async (req, res) => {
     const status = req.query.status ? String(req.query.status) : 'open';
     const search = req.query.search ? String(req.query.search) : '';
     const clientId = req.query.clientId ? String(req.query.clientId) : '';
-    const data = await adminCorrespondenceQueueService.listQueue({ status, search, clientId });
+    const data = await adminCorrespondenceQueueService.listQueue({ status, search, clientId, overview: await overviewClientList() });
     return res.json(data);
   } catch (err: any) {
     console.error('[GET /api/admin/correspondence-queue] Error:', err);
@@ -6669,9 +6739,12 @@ app.get('/api/admin/correspondence-queue', async (req, res) => {
   }
 });
 
-app.patch('/api/admin/correspondence-queue/:id', async (req, res) => {
+app.patch('/api/admin/correspondence-queue/:id', async (req: AuthenticatedRequest, res) => {
   try {
-    const result = await adminCorrespondenceQueueService.updateItem(String(req.params.id || ''), req.body || {});
+    const result = await adminCorrespondenceQueueService.updateItem(String(req.params.id || ''), {
+      ...(req.body || {}),
+      actor: req.user?.name || req.body?.actor || 'FinTax',
+    });
     if (!result.ok) return res.status(400).json(result);
     return res.json(result);
   } catch (err: any) {
@@ -7844,9 +7917,22 @@ app.post('/api/admin/invoices/:id/status', async (req: AuthenticatedRequest, res
 // ==========================================
 // --- CLIENT CONTRACTS (vert, contract, upVert) ---
 // ==========================================
-app.get('/api/contracts', async (req, res) => {
+// Contracts: a client only ever reaches its own contracts; staff/admin must name a client they may access.
+function contractClientIdOf(req: AuthenticatedRequest, requested: unknown): string | null {
+  const clientId = req.user?.role === 'CLIENT' ? String(req.user.id) : String(requested || '').trim();
+  if (!clientId || !canAccessClient(req, clientId)) return null;
+  return clientId;
+}
+async function contractIfAllowed(req: AuthenticatedRequest, id: string) {
+  const contract = await contractService.getContractById(id);
+  if (!contract || !canAccessClient(req, String(contract.client_id))) return null;
+  return contract;
+}
+
+app.get('/api/contracts', async (req: AuthenticatedRequest, res) => {
   try {
-    const clientId = (req.query.client_id as string) || (req.headers['x-client-id'] as string) || 'user_1795200870309_dbp9';
+    const clientId = contractClientIdOf(req, req.query.client_id || req.headers['x-client-id']);
+    if (!clientId) return res.status(403).json({ success: false, error: 'Access denied.' });
     const summary = await contractService.getSummaryForClient(clientId);
     res.json({ success: true, ...summary });
   } catch (err: any) {
@@ -7896,9 +7982,9 @@ app.post('/api/contracts/queries/:id/answer', upload.single('file'), async (req:
   }
 });
 
-app.get('/api/contracts/:id', async (req, res) => {
+app.get('/api/contracts/:id', async (req: AuthenticatedRequest, res) => {
   try {
-    const contract = await contractService.getContractById(req.params.id);
+    const contract = await contractIfAllowed(req, String(req.params.id));
     if (!contract) {
       return res.status(404).json({ success: false, error: 'Contract not found' });
     }
@@ -7930,9 +8016,10 @@ app.post('/api/contracts/upload-read', upload.single('contract_file'), async (re
   }
 });
 
-app.post('/api/contracts', async (req, res) => {
+app.post('/api/contracts', async (req: AuthenticatedRequest, res) => {
   try {
-    const clientId = req.body?.client_id || (req.headers['x-client-id'] as string) || 'user_1795200870309_dbp9';
+    const clientId = contractClientIdOf(req, req.body?.client_id || req.headers['x-client-id']);
+    if (!clientId) return res.status(403).json({ success: false, error: 'Access denied.' });
     // Only accept a document path that the upload step stored in the vault (never a path from elsewhere).
     const body = { ...(req.body || {}) };
     if (body.document_path) {
@@ -7948,8 +8035,11 @@ app.post('/api/contracts', async (req, res) => {
   }
 });
 
-app.post('/api/contracts/:id/report-change', async (req, res) => {
+app.post('/api/contracts/:id/report-change', async (req: AuthenticatedRequest, res) => {
   try {
+    if (!(await contractIfAllowed(req, String(req.params.id)))) {
+      return res.status(404).json({ success: false, error: 'Contract not found' });
+    }
     const { amount, notes, runs_until } = req.body;
     const contract = await contractService.reportChange(req.params.id, {
       amount: amount !== undefined ? parseFloat(amount) : undefined,
@@ -7965,8 +8055,11 @@ app.post('/api/contracts/:id/report-change', async (req, res) => {
   }
 });
 
-app.post('/api/contracts/:id/end', async (req, res) => {
+app.post('/api/contracts/:id/end', async (req: AuthenticatedRequest, res) => {
   try {
+    if (!(await contractIfAllowed(req, String(req.params.id)))) {
+      return res.status(404).json({ success: false, error: 'Contract not found' });
+    }
     const { ended_date } = req.body;
     const contract = await contractService.endContract(req.params.id, ended_date);
     if (!contract) {
@@ -7978,9 +8071,9 @@ app.post('/api/contracts/:id/end', async (req, res) => {
   }
 });
 
-app.get('/api/contracts/:id/document', async (req, res) => {
+app.get('/api/contracts/:id/document', async (req: AuthenticatedRequest, res) => {
   try {
-    const contract = await contractService.getContractById(req.params.id);
+    const contract = await contractIfAllowed(req, String(req.params.id));
     if (!contract) {
       return res.status(404).json({ success: false, error: 'Contract not found' });
     }
@@ -8005,10 +8098,11 @@ app.get('/api/contracts/:id/document', async (req, res) => {
   }
 });
 
-app.post('/api/contracts/seed-demo', async (req, res) => {
+// Demo contracts are disabled: no demo data in client accounts. Returns the real summary only.
+app.post('/api/contracts/seed-demo', async (req: AuthenticatedRequest, res) => {
   try {
-    const clientId = req.body?.client_id || 'user_1795200870309_dbp9';
-    await contractService.seedDemoContractsIfEmpty(clientId);
+    const clientId = contractClientIdOf(req, req.body?.client_id);
+    if (!clientId) return res.status(403).json({ success: false, error: 'Access denied.' });
     const summary = await contractService.getSummaryForClient(clientId);
     res.json({ success: true, summary });
   } catch (err: any) {

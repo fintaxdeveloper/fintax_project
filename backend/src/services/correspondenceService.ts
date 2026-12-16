@@ -13,35 +13,79 @@ const apiKey = ALLOW_CLOUD_AI ? (process.env.GEMINI_API_KEY || '') : '';
 const genAI = ALLOW_CLOUD_AI && apiKey ? new GoogleGenerativeAI(apiKey) : null;
 const AI_PROVIDER = (process.env.AI_PROVIDER || 'ollama').toLowerCase();
 
-export type CorrespondenceStatus = 'NEW' | 'IN_PROGRESS' | 'DONE';
+/**
+ * Correspondence (letters from authorities uploaded by the client in the app / web portal).
+ * The `correspondence` table is the single source of truth for the client app AND the admin screen "a_post":
+ *   NEW -> IN_PROGRESS -> QUERY (question to the client) -> DONE. Only staff change the status.
+ */
+export type CorrespondenceStatus = 'NEW' | 'IN_PROGRESS' | 'QUERY' | 'DONE';
+
+/** What the client asks FinTax to do with the letter. */
+export const CLIENT_REQUESTS = ['For information only', 'Please check', 'Please reply', 'Objection'] as const;
+
+export interface CorrespondenceHistoryEntry {
+  at: string;
+  action: string;
+  actor: string;
+}
 
 export interface CorrespondenceRecord {
   id: string;
   client_id: string;
   document_id: string;
   letter_type: string;
+  /** Category label (Tax office, Health insurer, …) */
   sender: string;
-  sender_category: string; // 'Tax office' | 'Health insurer' | 'Employers’ liability insurance' | 'City / municipality'
-  initials: string; // 'FA' | 'KK' | 'BG' | 'ST'
+  sender_category: string;
+  /** Real sender as read from the letter, e.g. "AOK Hessen", "Finanzamt Hofheim" */
+  sender_name?: string | null;
+  initials: string;
   tax_number?: string;
   reference_no?: string;
-  letter_date?: string; // YYYY-MM-DD
+  letter_date?: string; // YYYY-MM-DD ('' = not read)
   received_date?: string; // YYYY-MM-DD
   deadline?: string; // YYYY-MM-DD
+  deadline_source?: 'letter' | 'objection_rule' | 'staff' | null;
   urgency: 'HIGH' | 'MEDIUM' | 'LOW';
   ai_summary: string;
   action_proposed: string;
-  what_to_do: string; // 'Please reply' | 'Please check' | 'For information only'
-  status: CorrespondenceStatus; // 'NEW' | 'IN_PROGRESS' | 'DONE'
+  what_to_do: string;
+  status: CorrespondenceStatus;
   fintax_reply?: string | null;
   amount_to_pay?: number | null;
-  due_date?: string | null; // YYYY-MM-DD
+  due_date?: string | null;
   is_paid: boolean;
+  paid_at?: string | null;
+  assignee?: string | null;
+  query_message?: string | null;
+  query_at?: string | null;
+  query_by?: string | null;
+  client_answer?: string | null;
+  client_answer_at?: string | null;
+  client_answer_document_id?: string | null;
+  client_answer_filename?: string | null;
+  history?: CorrespondenceHistoryEntry[];
+  created_at?: string | null;
+  updated_at?: string | null;
   task_id?: string;
   original_filename?: string;
 }
 
+/** Extra fields the client app / web portal reads. */
+export interface CorrespondenceClientView extends CorrespondenceRecord {
+  status_index: 0 | 1 | 2;
+  status_label_de: string;
+  status_label_en: string;
+  days_left: number | null;
+  has_open_query: boolean;
+  what_to_do_de: string;
+  sender_category_de: string;
+}
+
 let tableInitialized = false;
+
+/** Old demo rows ("ensureClientSeeded") – never shown to anybody. */
+const DEMO_ROW_SQL = `NOT (c.id ~ '^cor_.+_(kk_1|fa_2|st_3|bg_4)$' AND COALESCE(c.document_id, '') ~ '^doc_.+_(kk_1|fa_2|st_3|bg_4)$')`;
 
 function normalizeDateToIso(raw?: string | null): string | undefined {
   if (!raw) return undefined;
@@ -57,78 +101,115 @@ function normalizeDateToIso(raw?: string | null): string | undefined {
   return undefined;
 }
 
-function classifySenderCategory(text: string, senderHint = ''): {
-  sender_category: string;
-  initials: string;
-  defaultSender: string;
-} {
-  const combined = `${senderHint} ${text}`.toLowerCase();
-  if (/krankenkasse|aok|techniker|\btk\b|barmer|dak|ikk|bkk|knappschaft|beitragsnachweis|health\s*insur/i.test(combined)) {
-    return {
-      sender_category: 'Health insurer',
-      initials: 'KK',
-      defaultSender: 'Health insurer',
-    };
+function addMonthsIso(isoDate: string, months: number): string {
+  const [y, m, d] = isoDate.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1 + months, d));
+  // e.g. 31.01. + 1 month -> last day of February
+  if (dt.getUTCDate() !== d) dt.setUTCDate(0);
+  return dt.toISOString().slice(0, 10);
+}
+
+function todayIso(): string {
+  return new Date().toISOString().slice(0, 10);
+}
+
+/** Normalises the client request to one of CLIENT_REQUESTS. */
+export function normalizeClientRequest(raw?: string | null): string {
+  const l = String(raw || '').toLowerCase();
+  if (/objection|einspruch|widerspruch/.test(l)) return 'Objection';
+  if (/info/.test(l)) return 'For information only';
+  if (/check|prüf|pruef/.test(l)) return 'Please check';
+  if (/reply|antwort/.test(l)) return 'Please reply';
+  return 'Please check';
+}
+
+const SENDER_PATTERNS: Array<{ re: RegExp; category: string; initials: string }> = [
+  { re: /\b(Finanzamt\s+[A-ZÄÖÜ][\wäöüß.-]+(?:\s+[A-ZÄÖÜ][\wäöüß.-]+)?)/, category: 'Tax office', initials: 'FA' },
+  { re: /\b(Bundeszentralamt\s+für\s+Steuern)/i, category: 'Tax office', initials: 'FA' },
+  { re: /\b(Hauptzollamt\s+[A-ZÄÖÜ][\wäöüß.-]+|Zollamt\s+[A-ZÄÖÜ][\wäöüß.-]+)/, category: 'Customs', initials: 'ZA' },
+  { re: /\b(AOK\s+[A-ZÄÖÜ][\wäöüß.-]+(?:\s*[-–]\s*[A-ZÄÖÜ][\wäöüß.-]+)?)/, category: 'Health insurer', initials: 'KK' },
+  {
+    re: /\b(Techniker\s+Krankenkasse|BARMER|Barmer|DAK[-\s]Gesundheit|IKK\s+[A-Za-zäöü]+|BKK\s+[A-Za-zäöü]+|KKH\s+Kaufmännische\s+Krankenkasse|Knappschaft)/,
+    category: 'Health insurer',
+    initials: 'KK',
+  },
+  { re: /\b(Deutsche\s+Rentenversicherung(?:\s+[A-ZÄÖÜ][\wäöüß-]+)?)/, category: 'Pension insurance', initials: 'RV' },
+  { re: /\b(Bundesagentur\s+für\s+Arbeit|Agentur\s+für\s+Arbeit\s+[A-ZÄÖÜ][\wäöüß-]+|Familienkasse\s+[A-ZÄÖÜ][\wäöüß-]+)/, category: 'Employment agency', initials: 'AA' },
+  { re: /\b(Berufsgenossenschaft\s+[A-ZÄÖÜ][\wäöüß-]+(?:\s+[A-ZÄÖÜ][\wäöüß-]+)?|BG\s+(?:BAU|ETEM|RCI|HW|Verkehr|Nahrungsmittel[\wäöüß-]*))/, category: 'Employers’ liability insurance', initials: 'BG' },
+  { re: /\b((?:Industrie-\s*und\s*Handelskammer|IHK)\s+[A-ZÄÖÜ][\wäöüß-]+(?:\s+[A-ZÄÖÜ][\wäöüß-]+)?|Handwerkskammer\s+[A-ZÄÖÜ][\wäöüß-]+)/, category: 'Chamber (IHK/HWK)', initials: 'IHK' },
+  { re: /\b((?:Stadt|Gemeinde|Kreisstadt|Magistrat\s+der\s+Stadt)\s+[A-ZÄÖÜ][\wäöüß.-]+(?:\s+[A-ZÄÖÜ][\wäöüß.-]+)?)/, category: 'City / municipality', initials: 'ST' },
+];
+
+/** Category from text when no clear sender line was found. Tax office first: tax letters often mention other bodies. */
+function classifySenderCategory(text: string, senderHint = ''): { sender_category: string; initials: string; defaultSender: string } {
+  const hint = String(senderHint || '').toLowerCase();
+  const combined = `${hint} ${text}`.toLowerCase();
+  const pick = (category: string, initials: string) => ({ sender_category: category, initials, defaultSender: category });
+  // an explicit category label (e.g. stored value "Health insurer") wins
+  if (/^health insurer|^employers’ liability|^city \/ municipality|^pension insurance|^employment agency|^customs|^chamber/.test(hint.trim())) {
+    if (hint.startsWith('health')) return pick('Health insurer', 'KK');
+    if (hint.startsWith('employers')) return pick('Employers’ liability insurance', 'BG');
+    if (hint.startsWith('city')) return pick('City / municipality', 'ST');
+    if (hint.startsWith('pension')) return pick('Pension insurance', 'RV');
+    if (hint.startsWith('employment')) return pick('Employment agency', 'AA');
+    if (hint.startsWith('customs')) return pick('Customs', 'ZA');
+    if (hint.startsWith('chamber')) return pick('Chamber (IHK/HWK)', 'IHK');
   }
-  if (/berufsgenossenschaft|\bbg\b|unfallversicherung|bghw|bgbau|bgetem|bgn|employers.*liability/i.test(combined)) {
-    return {
-      sender_category: 'Employers’ liability insurance',
-      initials: 'BG',
-      defaultSender: 'Employers’ liability insurance',
-    };
+  if (/finanzamt|steuernummer|tax office|bundeszentralamt/.test(combined)) return pick('Tax office', 'FA');
+  if (/krankenkasse|\baok\b|techniker|barmer|\bdak\b|\bikk\b|\bbkk\b|knappschaft|beitragsnachweis|health\s*insur/.test(combined)) return pick('Health insurer', 'KK');
+  if (/rentenversicherung|pension\s*insur/.test(combined)) return pick('Pension insurance', 'RV');
+  if (/agentur für arbeit|bundesagentur|familienkasse|employment agency/.test(combined)) return pick('Employment agency', 'AA');
+  if (/berufsgenossenschaft|unfallversicherung|bghw|bgbau|bgetem|employers.*liability/.test(combined)) return pick('Employers’ liability insurance', 'BG');
+  if (/zollamt|\bzoll\b|customs/.test(combined)) return pick('Customs', 'ZA');
+  if (/\bihk\b|handelskammer|handwerkskammer|chamber/.test(combined)) return pick('Chamber (IHK/HWK)', 'IHK');
+  if (/\bstadt\b|gemeinde|gewerbesteuer|stadtkasse|kommunal|rathaus|magistrat|city|municipality/.test(combined)) return pick('City / municipality', 'ST');
+  return pick('Tax office', 'FA');
+}
+
+function detectSender(text: string): { sender_name: string | null; category?: string; initials?: string } {
+  const head = text.slice(0, 1500);
+  for (const p of SENDER_PATTERNS) {
+    const m = head.match(p.re);
+    if (m) return { sender_name: m[1].replace(/\s+/g, ' ').trim().slice(0, 80), category: p.category, initials: p.initials };
   }
-  if (/stadt\b|gemeinde|gewerbesteuer|stadtkasse|kommunal|rathaus|magistrat|city|municipality/i.test(combined)) {
-    return {
-      sender_category: 'City / municipality',
-      initials: 'ST',
-      defaultSender: 'City / municipality',
-    };
-  }
-  return {
-    sender_category: 'Tax office',
-    initials: 'FA',
-    defaultSender: 'Tax office',
-  };
+  return { sender_name: null };
 }
 
 function extractDeterministicLetterFields(rawText: string, originalFilename = '') {
   const text = (rawText || '').trim();
-  const cat = classifySenderCategory(text, originalFilename);
+  const sender = detectSender(text);
+  const cat = sender.category
+    ? { sender_category: sender.category, initials: sender.initials || 'FA', defaultSender: sender.category }
+    : classifySenderCategory(text, originalFilename);
 
-  // Reference / Tax Number
+  // Reference / tax number (only what is printed on the letter – nothing invented)
   const refMatch =
     text.match(
       /(?:Aktenzeichen|Steuernummer|St\.-?Nr\.?|Beitragsnummer|Kassenzeichen|Referenz|Reference|Az\.?)[:\s#.-]*([A-Z0-9]{2,6}[-/\s][A-Z0-9-/\s]{3,20}|\d{2,3}\/\d{3}\/\d{4,6}|\d{3}\s+\d{3}\s+\d{4,6})/i
     ) || text.match(/\b(BN-\d{4}-\d{2}-\d{3,6}|GewSt\s*\d{4}\/\d{2,5})\b/i);
-  const reference_no = refMatch ? refMatch[1].trim().slice(0, 40) : `REF-${new Date().getFullYear()}-${String(Date.now()).slice(-4)}`;
+  const reference_no = refMatch ? refMatch[1].trim().slice(0, 40) : '';
 
-  // Dates
+  // Dates printed in the letter
   const allDates: string[] = [];
   for (const m of text.matchAll(/\b(\d{1,2}[./-]\d{1,2}[./-]20\d{2}|20\d{2}-\d{2}-\d{2})\b/g)) {
     const iso = normalizeDateToIso(m[1]);
     if (iso && !allDates.includes(iso)) allDates.push(iso);
   }
-  const todayIso = new Date().toISOString().split('T')[0];
-  const letter_date = allDates[0] || todayIso;
+  const datumMatch = text.match(/(?:Datum|Date|vom)[:\s]*(\d{1,2}[./-]\d{1,2}[./-]20\d{2})/i);
+  const letter_date = normalizeDateToIso(datumMatch?.[1]) || allDates[0] || '';
 
-  // Deadline / Due Date
+  // Deadline only when the letter names one (no invented "+14 days")
   let deadline: string | undefined;
   const deadlineMatch = text.match(
-    /(?:Frist|bis\s+zum|spätestens|deadline|due\s+by|by|fällig\s+am|Zahlung\s+bis)[:\s]*(\d{1,2}[./-]\d{1,2}[./-]20\d{2}|20\d{2}-\d{2}-\d{2})/i
+    /(?:Frist|bis\s+zum|bis\s+spätestens|spätestens\s+(?:am|bis)?|deadline|due\s+by|fällig\s+am|Zahlung\s+bis|zahlbar\s+bis)[:\s]*(\d{1,2}[./-]\d{1,2}[./-]20\d{2}|20\d{2}-\d{2}-\d{2})/i
   );
-  if (deadlineMatch) {
-    deadline = normalizeDateToIso(deadlineMatch[1]);
-  } else if (allDates.length > 1) {
-    deadline = allDates[allDates.length - 1];
-  } else {
-    deadline = new Date(Date.now() + 14 * 86400000).toISOString().split('T')[0];
-  }
+  if (deadlineMatch) deadline = normalizeDateToIso(deadlineMatch[1]);
 
   // Amount to pay
   let amount_to_pay: number | null = null;
   const amtMatch =
     text.match(
-      /(?:zu\s+zahlen|Nachzahlung|Zahllast|Vorauszahlung|Gesamtbetrag|Beitrag|Please\s+pay|To\s+pay|Amount\s+due)[:\s€EUR]*(\d{1,3}(?:[.,]\d{3})*[.,]\d{2})\s*(?:EUR|€)?/i
+      /(?:zu\s+zahlen|Nachzahlung|Zahllast|Vorauszahlung|Gesamtbetrag|Säumniszuschlag|Verspätungszuschlag|Beitrag|Please\s+pay|To\s+pay|Amount\s+due)[:\s€EUR]*(\d{1,3}(?:[.,]\d{3})*[.,]\d{2})\s*(?:EUR|€)?/i
     ) || text.match(/(\d{1,3}(?:\.\d{3})*,\d{2})\s*(?:EUR|€)/i);
   if (amtMatch) {
     const rawNum = amtMatch[1];
@@ -144,46 +225,74 @@ function extractDeterministicLetterFields(rawText: string, originalFilename = ''
     }
   }
 
-  // Subject / Title
-  let letter_type = 'Official correspondence';
-  if (/körperschaftsteuer|corporate\s*tax/i.test(text)) {
-    letter_type = `Corporate tax assessment ${letter_date.slice(0, 4)}`;
-  } else if (/umsatzsteuer|vat\s*assessment/i.test(text)) {
-    letter_type = `VAT assessment ${letter_date.slice(0, 4)}`;
-  } else if (/gewerbesteuer|trade\s*tax/i.test(text)) {
-    letter_type = 'Trade tax prepayment';
-  } else if (/beitragsnachweis|contribution\s*statement/i.test(text)) {
-    letter_type = 'Query about contribution statement';
-  } else if (/beitragsbescheid|contribution\s*notice/i.test(text)) {
-    letter_type = `Contribution notice ${letter_date.slice(0, 4)}`;
-  } else {
+  // Subject / title
+  const year = (letter_date || todayIso()).slice(0, 4);
+  let letter_type = 'Official letter';
+  if (/körperschaftsteuer|corporate\s*tax/i.test(text)) letter_type = `Corporate tax assessment ${year}`;
+  else if (/säumniszuschlag|verspätungszuschlag|late\s*surcharge/i.test(text)) letter_type = 'Late payment surcharge';
+  else if (/umsatzsteuer|vat\s*assessment/i.test(text)) letter_type = `VAT assessment ${year}`;
+  else if (/gewerbesteuer|trade\s*tax/i.test(text)) letter_type = 'Trade tax';
+  else if (/einkommensteuer|income\s*tax/i.test(text)) letter_type = `Income tax assessment ${year}`;
+  else if (/lohnsteuer.*(prüfung|außenprüfung)|betriebsprüfung|prüfungsanordnung/i.test(text)) letter_type = 'Tax audit notice';
+  else if (/beitragsnachweis|contribution\s*statement/i.test(text)) letter_type = 'Query about contribution statement';
+  else if (/beitragsbescheid|contribution\s*notice/i.test(text)) letter_type = `Contribution notice ${year}`;
+  else if (/mahnung|zahlungserinnerung|reminder/i.test(text)) letter_type = 'Payment reminder';
+  else {
     const lines = text
       .split(/\r?\n/)
       .map((l) => l.trim())
-      .filter((l) => l.length >= 6 && l.length <= 75 && !/^(datum|seite|herrn|frau|telefon|iban|bic)/i.test(l));
-    if (lines.length > 0) {
-      letter_type = lines[0];
-    } else if (originalFilename) {
-      letter_type = originalFilename.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ');
-    }
+      .filter((l) => l.length >= 6 && l.length <= 75 && !/^(datum|seite|herrn|frau|telefon|iban|bic|musterdokument)/i.test(l));
+    const betreff = text.match(/(?:Betreff|Betr\.|Subject)[:\s]+([^\n]{4,90})/i);
+    if (betreff) letter_type = betreff[1].trim();
+    else if (lines.length > 0) letter_type = lines[0];
+    else if (originalFilename) letter_type = originalFilename.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ');
   }
-
-  const what_to_do = amount_to_pay && amount_to_pay > 0 ? 'Please check' : 'Please reply';
 
   return {
     sender: cat.defaultSender,
     sender_category: cat.sender_category,
+    sender_name: sender.sender_name,
     initials: cat.initials,
-    letter_type,
+    letter_type: letter_type.slice(0, 160),
     reference_no,
     letter_date,
-    received_date: todayIso,
     deadline,
     amount_to_pay,
-    due_date: amount_to_pay ? deadline : null,
-    what_to_do,
   };
 }
+
+function statusIndex(status: string): 0 | 1 | 2 {
+  const s = String(status || '').toUpperCase();
+  if (s === 'DONE') return 2;
+  if (s === 'IN_PROGRESS' || s === 'QUERY') return 1;
+  return 0;
+}
+
+function daysUntil(iso?: string | null): number | null {
+  if (!iso) return null;
+  const t = new Date(`${String(iso).slice(0, 10)}T00:00:00Z`).getTime();
+  if (isNaN(t)) return null;
+  const now = new Date();
+  const today = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
+  return Math.round((t - today) / 86400000);
+}
+
+const CATEGORY_DE: Record<string, string> = {
+  'Tax office': 'Finanzamt',
+  'Health insurer': 'Krankenkasse',
+  'Employers’ liability insurance': 'Berufsgenossenschaft',
+  'City / municipality': 'Stadt / Gemeinde',
+  'Pension insurance': 'Rentenversicherung',
+  'Employment agency': 'Agentur für Arbeit',
+  Customs: 'Zoll',
+  'Chamber (IHK/HWK)': 'IHK / HWK',
+};
+const REQUEST_DE: Record<string, string> = {
+  'For information only': 'Nur zur Information',
+  'Please check': 'Bitte prüfen',
+  'Please reply': 'Bitte antworten',
+  Objection: 'Einspruch einlegen',
+};
 
 export const correspondenceService = {
   async initTable(): Promise<void> {
@@ -192,7 +301,7 @@ export const correspondenceService = {
       await pool.query(`
         CREATE TABLE IF NOT EXISTS correspondence (
           id TEXT PRIMARY KEY,
-          client_id TEXT DEFAULT 'user_client_1',
+          client_id TEXT,
           document_id TEXT UNIQUE,
           letter_type TEXT,
           sender TEXT,
@@ -203,7 +312,7 @@ export const correspondenceService = {
           received_date TEXT,
           deadline TIMESTAMP,
           ai_summary TEXT,
-          what_to_do TEXT DEFAULT 'Please reply',
+          what_to_do TEXT DEFAULT 'Please check',
           status TEXT DEFAULT 'NEW',
           fintax_reply TEXT,
           amount_to_pay NUMERIC(12,2),
@@ -214,22 +323,39 @@ export const correspondenceService = {
       `);
       const alterCols = [
         `ALTER TABLE correspondence DROP CONSTRAINT IF EXISTS correspondence_document_id_fkey`,
-        `ALTER TABLE correspondence ADD COLUMN IF NOT EXISTS client_id TEXT DEFAULT 'user_client_1'`,
+        `ALTER TABLE correspondence ADD COLUMN IF NOT EXISTS client_id TEXT`,
         `ALTER TABLE correspondence ADD COLUMN IF NOT EXISTS sender_category TEXT DEFAULT 'Tax office'`,
         `ALTER TABLE correspondence ADD COLUMN IF NOT EXISTS initials TEXT DEFAULT 'FA'`,
         `ALTER TABLE correspondence ADD COLUMN IF NOT EXISTS reference_no TEXT`,
         `ALTER TABLE correspondence ADD COLUMN IF NOT EXISTS letter_date TEXT`,
         `ALTER TABLE correspondence ADD COLUMN IF NOT EXISTS received_date TEXT`,
-        `ALTER TABLE correspondence ADD COLUMN IF NOT EXISTS what_to_do TEXT DEFAULT 'Please reply'`,
+        `ALTER TABLE correspondence ADD COLUMN IF NOT EXISTS what_to_do TEXT DEFAULT 'Please check'`,
         `ALTER TABLE correspondence ADD COLUMN IF NOT EXISTS status TEXT DEFAULT 'NEW'`,
         `ALTER TABLE correspondence ADD COLUMN IF NOT EXISTS fintax_reply TEXT`,
         `ALTER TABLE correspondence ADD COLUMN IF NOT EXISTS amount_to_pay NUMERIC(12,2)`,
         `ALTER TABLE correspondence ADD COLUMN IF NOT EXISTS due_date TEXT`,
         `ALTER TABLE correspondence ADD COLUMN IF NOT EXISTS is_paid BOOLEAN DEFAULT FALSE`,
         `ALTER TABLE correspondence ADD COLUMN IF NOT EXISTS created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP`,
+        `ALTER TABLE correspondence ADD COLUMN IF NOT EXISTS sender_name TEXT`,
+        `ALTER TABLE correspondence ADD COLUMN IF NOT EXISTS deadline_source TEXT`,
+        `ALTER TABLE correspondence ADD COLUMN IF NOT EXISTS paid_at TIMESTAMP`,
+        `ALTER TABLE correspondence ADD COLUMN IF NOT EXISTS assignee TEXT`,
+        `ALTER TABLE correspondence ADD COLUMN IF NOT EXISTS query_message TEXT`,
+        `ALTER TABLE correspondence ADD COLUMN IF NOT EXISTS query_at TIMESTAMP`,
+        `ALTER TABLE correspondence ADD COLUMN IF NOT EXISTS query_by TEXT`,
+        `ALTER TABLE correspondence ADD COLUMN IF NOT EXISTS client_answer TEXT`,
+        `ALTER TABLE correspondence ADD COLUMN IF NOT EXISTS client_answer_at TIMESTAMP`,
+        `ALTER TABLE correspondence ADD COLUMN IF NOT EXISTS client_answer_document_id TEXT`,
+        `ALTER TABLE correspondence ADD COLUMN IF NOT EXISTS client_answer_filename TEXT`,
+        `ALTER TABLE correspondence ADD COLUMN IF NOT EXISTS history JSONB DEFAULT '[]'::jsonb`,
+        `ALTER TABLE correspondence ADD COLUMN IF NOT EXISTS updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP`,
       ];
       for (const sql of alterCols) {
-        await pool.query(sql).catch(() => {});
+        try {
+          await pool.query(sql);
+        } catch {
+          // column already there / no permission
+        }
       }
       tableInitialized = true;
     } catch (err) {
@@ -237,112 +363,7 @@ export const correspondenceService = {
     }
   },
 
-  async ensureClientSeeded(clientId: string): Promise<void> {
-    await this.initTable();
-    try {
-      const countRes = await pool.query(`SELECT COUNT(*)::int AS cnt FROM correspondence WHERE client_id = $1`, [clientId]);
-      if ((countRes.rows[0]?.cnt || 0) > 0) return;
-
-      const seeds: CorrespondenceRecord[] = [
-        {
-          id: `cor_${clientId}_kk_1`,
-          client_id: clientId,
-          document_id: `doc_${clientId}_kk_1`,
-          letter_type: 'Query about October contribution statement',
-          sender: 'Health insurer',
-          sender_category: 'Health insurer',
-          initials: 'KK',
-          reference_no: 'BN-2026-10-4471',
-          letter_date: '2026-11-22',
-          received_date: '2026-11-24',
-          deadline: '2026-12-02',
-          urgency: 'HIGH',
-          ai_summary: 'Query regarding October contribution statement BN-2026-10-4471.',
-          action_proposed: 'Please reply',
-          what_to_do: 'Please reply',
-          status: 'NEW',
-          fintax_reply: null,
-          amount_to_pay: null,
-          due_date: null,
-          is_paid: false,
-        },
-        {
-          id: `cor_${clientId}_fa_2`,
-          client_id: clientId,
-          document_id: `doc_${clientId}_fa_2`,
-          letter_type: 'Corporate tax assessment 2025',
-          sender: 'Tax office',
-          sender_category: 'Tax office',
-          initials: 'FA',
-          reference_no: '035 228 61234',
-          letter_date: '2026-11-14',
-          received_date: '2026-11-17',
-          deadline: '2026-12-14',
-          urgency: 'MEDIUM',
-          ai_summary: 'Corporate tax assessment 2025 checked and verified.',
-          action_proposed: 'Please check',
-          what_to_do: 'Please check',
-          status: 'IN_PROGRESS',
-          fintax_reply: 'We checked the assessment and it is correct. Please pay €1,240.00 by the due date.',
-          amount_to_pay: 1240.0,
-          due_date: '2026-12-17',
-          is_paid: false,
-        },
-        {
-          id: `cor_${clientId}_st_3`,
-          client_id: clientId,
-          document_id: `doc_${clientId}_st_3`,
-          letter_type: 'Trade tax prepayment',
-          sender: 'City / municipality',
-          sender_category: 'City / municipality',
-          initials: 'ST',
-          reference_no: 'GewSt 2026/118',
-          letter_date: '2026-10-17',
-          received_date: '2026-10-20',
-          deadline: '2026-11-06',
-          urgency: 'LOW',
-          ai_summary: 'Trade tax prepayment notice.',
-          action_proposed: 'For information only',
-          what_to_do: 'For information only',
-          status: 'DONE',
-          fintax_reply: 'Prepayment is set correctly, no further action needed.',
-          amount_to_pay: 380.0,
-          due_date: '2026-11-06',
-          is_paid: true,
-        },
-        {
-          id: `cor_${clientId}_bg_4`,
-          client_id: clientId,
-          document_id: `doc_${clientId}_bg_4`,
-          letter_type: 'Contribution notice 2025',
-          sender: 'Employers’ liability insurance',
-          sender_category: 'Employers’ liability insurance',
-          initials: 'BG',
-          reference_no: 'BG-2025-88210',
-          letter_date: '2026-09-12',
-          received_date: '2026-09-15',
-          deadline: '2026-10-12',
-          urgency: 'LOW',
-          ai_summary: 'Annual employers liability insurance contribution notice.',
-          action_proposed: 'For information only',
-          what_to_do: 'For information only',
-          status: 'DONE',
-          fintax_reply: 'Contribution verified and archived.',
-          amount_to_pay: 612.5,
-          due_date: '2026-10-12',
-          is_paid: true,
-        },
-      ];
-
-      for (const s of seeds) {
-        await this.saveToPostgres(s);
-      }
-    } catch (err) {
-      console.warn('[Correspondence] Seed warning:', err);
-    }
-  },
-
-  // 1. Process Tax Office / Authority Letter with Tesseract OCR + Deterministic Regex + optional AI
+  // 1. Read an uploaded letter: text layer or Tesseract OCR + deterministic rules + optional local AI
   async processLetter(
     filePath: string,
     mimeType: string,
@@ -355,7 +376,8 @@ export const correspondenceService = {
     }
   ): Promise<CorrespondenceRecord> {
     await this.initTable();
-    const clientId = opts?.clientId || 'user_client_1';
+    const clientId = String(opts?.clientId || '').trim();
+    if (!clientId) throw new Error('Correspondence: client is required.');
     const isPdf = pdfExtractor.isPdf(filePath, mimeType);
     let extractedText = '';
     if (isPdf) {
@@ -376,76 +398,84 @@ export const correspondenceService = {
     if (ollamaClient.isEnabled() && AI_PROVIDER === 'ollama' && extractedText.trim().length > 20) {
       try {
         const prompt = `
-Analyze this German official letter (Finanzamt, Krankenkasse, Berufsgenossenschaft, Stadt/Gemeinde) and return ONLY valid JSON:
+Analyze this German official letter (Finanzamt, Krankenkasse, Rentenversicherung, Agentur für Arbeit, Berufsgenossenschaft, Stadt/Gemeinde, Zoll, IHK) and return ONLY valid JSON:
 {
-  "sender": "Tax office | Health insurer | Employers’ liability insurance | City / municipality",
-  "tax_number": "reference or tax number",
-  "letter_type": "concise subject title",
-  "letter_date": "YYYY-MM-DD",
-  "deadline": "YYYY-MM-DD or empty",
+  "sender_name": "exact sender as printed, e.g. Finanzamt Hofheim am Taunus or AOK Hessen",
+  "tax_number": "reference / tax number as printed, empty if none",
+  "letter_type": "concise subject (max 8 words)",
+  "letter_date": "YYYY-MM-DD or empty",
+  "deadline": "YYYY-MM-DD only if the letter names a deadline, else empty",
   "amount_to_pay": 0,
-  "ai_summary": "concise summary",
-  "action_proposed": "Please reply | Please check | For information only"
+  "ai_summary": "one sentence summary in English"
 }
-Text:
+Never invent values. Text:
 ${extractedText.substring(0, 3500)}
 `;
         raw = await ollamaClient.generateJson<any>({ prompt });
       } catch {
-        // fallback to deterministic
+        // deterministic result is used
       }
-    } else if (!raw && genAI && fs.existsSync(filePath)) {
+    } else if (genAI && fs.existsSync(filePath)) {
       try {
         const fileBuffer = fs.readFileSync(filePath);
-        const base64Data = fileBuffer.toString('base64');
         const model = genAI.getGenerativeModel({ model: 'gemini-1.5-flash' });
         const result = await model.generateContent([
-          'Extract sender, tax_number, letter_type, letter_date (YYYY-MM-DD), deadline (YYYY-MM-DD), amount_to_pay (number) as JSON.',
-          { inlineData: { data: base64Data, mimeType: mimeType || 'application/pdf' } },
+          'Extract sender_name, tax_number, letter_type, letter_date (YYYY-MM-DD), deadline (YYYY-MM-DD, only if printed), amount_to_pay (number), ai_summary as JSON. Never invent values.',
+          { inlineData: { data: fileBuffer.toString('base64'), mimeType: mimeType || 'application/pdf' } },
         ]);
         const cleanJson = result.response.text().trim().replace(/^```json\s*/, '').replace(/\s*```$/, '').trim();
         raw = JSON.parse(cleanJson);
       } catch {
-        // fallback to deterministic
+        // deterministic result is used
       }
     }
 
-    const cat = classifySenderCategory(`${raw?.sender || ''} ${extractedText}`, opts?.originalFilename);
-    const letterDate = normalizeDateToIso(raw?.letter_date) || det.letter_date;
-    const deadlineDate = normalizeDateToIso(raw?.deadline) || det.deadline;
+    const senderName = det.sender_name || (typeof raw?.sender_name === 'string' && raw.sender_name.trim() ? raw.sender_name.trim().slice(0, 80) : null);
+    const cat = senderName ? classifySenderCategory(senderName) : { sender_category: det.sender_category, initials: det.initials, defaultSender: det.sender };
+    const letterDate = det.letter_date || normalizeDateToIso(raw?.letter_date) || '';
+    const receivedDate = normalizeDateToIso(opts?.receivedDate) || todayIso();
+    const request = normalizeClientRequest(opts?.whatToDo);
+    let deadline = det.deadline || normalizeDateToIso(raw?.deadline);
+    let deadlineSource: CorrespondenceRecord['deadline_source'] = deadline ? 'letter' : null;
+    if (!deadline && request === 'Objection') {
+      // Objection period (§ 355 AO): one month after the notice is received – based on the receipt date the client entered.
+      deadline = addMonthsIso(receivedDate, 1);
+      deadlineSource = 'objection_rule';
+    }
     const amountVal =
-      typeof raw?.amount_to_pay === 'number' && raw.amount_to_pay > 0
-        ? raw.amount_to_pay
-        : det.amount_to_pay;
-    const whatToDo =
-      opts?.whatToDo ||
-      (raw?.action_proposed && /reply|check|information/i.test(raw.action_proposed)
-        ? raw.action_proposed
-        : det.what_to_do);
+      det.amount_to_pay ?? (typeof raw?.amount_to_pay === 'number' && raw.amount_to_pay > 0 ? Math.round(raw.amount_to_pay * 100) / 100 : null);
+    const refNo = det.reference_no || (typeof raw?.tax_number === 'string' ? raw.tax_number.trim().slice(0, 40) : '');
+    const title = (typeof raw?.letter_type === 'string' && raw.letter_type.trim() && det.letter_type === 'Official letter'
+      ? raw.letter_type.trim()
+      : det.letter_type
+    ).slice(0, 160);
+    const nowIso = new Date().toISOString();
 
-    const letterId = `cor_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
     const record: CorrespondenceRecord = {
-      id: letterId,
+      id: `cor_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
       client_id: clientId,
       document_id: documentId,
       sender: cat.defaultSender,
       sender_category: cat.sender_category,
+      sender_name: senderName,
       initials: cat.initials,
-      tax_number: raw?.tax_number || det.reference_no,
-      reference_no: raw?.tax_number || det.reference_no,
-      letter_type: raw?.letter_type || det.letter_type,
+      tax_number: refNo,
+      reference_no: refNo,
+      letter_type: title,
       letter_date: letterDate,
-      received_date: normalizeDateToIso(opts?.receivedDate) || det.received_date,
-      deadline: deadlineDate,
+      received_date: receivedDate,
+      deadline,
+      deadline_source: deadlineSource,
       urgency: 'HIGH',
-      ai_summary: raw?.ai_summary || `${cat.defaultSender}: ${raw?.letter_type || det.letter_type}`,
-      action_proposed: whatToDo,
-      what_to_do: whatToDo,
+      ai_summary: (typeof raw?.ai_summary === 'string' && raw.ai_summary.trim()) || `${senderName || cat.defaultSender}: ${title}`,
+      action_proposed: request,
+      what_to_do: request,
       status: 'NEW',
       fintax_reply: null,
-      amount_to_pay: amountVal ?? null,
-      due_date: amountVal ? deadlineDate || null : null,
+      amount_to_pay: amountVal,
+      due_date: amountVal ? deadline || null : null,
       is_paid: false,
+      history: [{ at: nowIso, action: `Uploaded by client (${request})`, actor: 'Client' }],
       original_filename: opts?.originalFilename,
     };
 
@@ -455,110 +485,147 @@ ${extractedText.substring(0, 3500)}
 
   async saveToPostgres(record: CorrespondenceRecord) {
     await this.initTable();
-    try {
-      await pool.query(
-        `INSERT INTO correspondence (
-           id, client_id, document_id, letter_type, sender, sender_category, initials,
-           reference_no, letter_date, received_date, deadline, ai_summary, what_to_do,
-           status, fintax_reply, amount_to_pay, due_date, is_paid
-         )
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)
-         ON CONFLICT (document_id) DO UPDATE SET
-           client_id = EXCLUDED.client_id,
-           letter_type = EXCLUDED.letter_type,
-           sender = EXCLUDED.sender,
-           sender_category = EXCLUDED.sender_category,
-           initials = EXCLUDED.initials,
-           reference_no = EXCLUDED.reference_no,
-           letter_date = EXCLUDED.letter_date,
-           received_date = EXCLUDED.received_date,
-           deadline = EXCLUDED.deadline,
-           ai_summary = EXCLUDED.ai_summary,
-           what_to_do = EXCLUDED.what_to_do,
-           status = EXCLUDED.status,
-           fintax_reply = EXCLUDED.fintax_reply,
-           amount_to_pay = EXCLUDED.amount_to_pay,
-           due_date = EXCLUDED.due_date,
-           is_paid = EXCLUDED.is_paid`,
-        [
-          record.id,
-          record.client_id || 'user_client_1',
-          record.document_id,
-          record.letter_type,
-          record.sender,
-          record.sender_category || 'Tax office',
-          record.initials || 'FA',
-          record.reference_no || record.tax_number || '',
-          record.letter_date || new Date().toISOString().split('T')[0],
-          record.received_date || new Date().toISOString().split('T')[0],
-          record.deadline ? new Date(record.deadline) : null,
-          record.ai_summary || '',
-          record.what_to_do || 'Please reply',
-          record.status || 'NEW',
-          record.fintax_reply || null,
-          record.amount_to_pay ?? null,
-          record.due_date || null,
-          Boolean(record.is_paid),
-        ]
-      );
-    } catch (err: any) {
-      console.error('[PostgreSQL] Failed to save correspondence:', err);
-    }
+    await pool.query(
+      `INSERT INTO correspondence (
+         id, client_id, document_id, letter_type, sender, sender_category, initials,
+         reference_no, letter_date, received_date, deadline, ai_summary, what_to_do,
+         status, fintax_reply, amount_to_pay, due_date, is_paid, sender_name, deadline_source, history, updated_at
+       )
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21::jsonb,CURRENT_TIMESTAMP)
+       ON CONFLICT (document_id) DO UPDATE SET
+         letter_type = EXCLUDED.letter_type,
+         sender = EXCLUDED.sender,
+         sender_category = EXCLUDED.sender_category,
+         initials = EXCLUDED.initials,
+         reference_no = EXCLUDED.reference_no,
+         letter_date = EXCLUDED.letter_date,
+         received_date = EXCLUDED.received_date,
+         deadline = EXCLUDED.deadline,
+         ai_summary = EXCLUDED.ai_summary,
+         what_to_do = EXCLUDED.what_to_do,
+         amount_to_pay = EXCLUDED.amount_to_pay,
+         due_date = EXCLUDED.due_date,
+         sender_name = EXCLUDED.sender_name,
+         deadline_source = EXCLUDED.deadline_source,
+         updated_at = CURRENT_TIMESTAMP`,
+      [
+        record.id,
+        record.client_id,
+        record.document_id,
+        record.letter_type,
+        record.sender,
+        record.sender_category || 'Tax office',
+        record.initials || 'FA',
+        record.reference_no || record.tax_number || '',
+        record.letter_date || '',
+        record.received_date || todayIso(),
+        record.deadline ? new Date(`${record.deadline}T12:00:00Z`) : null,
+        record.ai_summary || '',
+        record.what_to_do || 'Please check',
+        record.status || 'NEW',
+        record.fintax_reply || null,
+        record.amount_to_pay ?? null,
+        record.due_date || null,
+        Boolean(record.is_paid),
+        record.sender_name || null,
+        record.deadline_source || null,
+        JSON.stringify(record.history || []),
+      ]
+    );
   },
 
   mapRow(row: any): CorrespondenceRecord {
     const deadlineIso = row.deadline ? new Date(row.deadline).toISOString().split('T')[0] : undefined;
-    const cat = classifySenderCategory(`${row.sender_category || ''} ${row.sender || ''} ${row.letter_type || ''}`);
+    const cat = classifySenderCategory(`${row.sender_name || ''} ${row.letter_type || ''}`, row.sender_category || row.sender || '');
     const amt = row.amount_to_pay !== null && row.amount_to_pay !== undefined ? Number(row.amount_to_pay) : null;
+    const tsIso = (v: any) => (v ? new Date(v).toISOString() : null);
+    let history: CorrespondenceHistoryEntry[] = [];
+    try {
+      history = Array.isArray(row.history) ? row.history : row.history ? JSON.parse(row.history) : [];
+    } catch {
+      history = [];
+    }
+    const status = String(row.status || 'NEW').toUpperCase();
     return {
       id: row.id,
-      client_id: row.client_id || 'user_client_1',
+      client_id: row.client_id || '',
       document_id: row.document_id,
-      letter_type: row.letter_type || 'Behördenschreiben',
-      sender: row.sender || cat.defaultSender,
+      letter_type: row.letter_type || 'Official letter',
+      sender: row.sender_category || cat.defaultSender,
       sender_category: row.sender_category || cat.sender_category,
+      sender_name: row.sender_name || null,
       initials: row.initials || cat.initials,
       tax_number: row.reference_no || '',
       reference_no: row.reference_no || '',
-      letter_date: row.letter_date || deadlineIso || new Date().toISOString().split('T')[0],
-      received_date: row.received_date || row.letter_date || new Date().toISOString().split('T')[0],
+      letter_date: row.letter_date || '',
+      received_date: row.received_date || '',
       deadline: deadlineIso,
-      urgency: row.status === 'DONE' ? 'LOW' : 'HIGH',
+      deadline_source: row.deadline_source || (deadlineIso ? 'letter' : null),
+      urgency: status === 'DONE' ? 'LOW' : 'HIGH',
       ai_summary: row.ai_summary || '',
-      action_proposed: row.what_to_do || 'Please reply',
-      what_to_do: row.what_to_do || 'Please reply',
-      status: (row.status as CorrespondenceStatus) || 'NEW',
+      action_proposed: normalizeClientRequest(row.what_to_do),
+      what_to_do: normalizeClientRequest(row.what_to_do),
+      status: (['NEW', 'IN_PROGRESS', 'QUERY', 'DONE'].includes(status) ? status : 'NEW') as CorrespondenceStatus,
       fintax_reply: row.fintax_reply || null,
       amount_to_pay: amt && !Number.isNaN(amt) ? amt : null,
-      due_date: row.due_date || deadlineIso || null,
+      due_date: row.due_date || (amt ? deadlineIso : null) || null,
       is_paid: Boolean(row.is_paid),
+      paid_at: tsIso(row.paid_at),
+      assignee: row.assignee || null,
+      query_message: row.query_message || null,
+      query_at: tsIso(row.query_at),
+      query_by: row.query_by || null,
+      client_answer: row.client_answer || null,
+      client_answer_at: tsIso(row.client_answer_at),
+      client_answer_document_id: row.client_answer_document_id || null,
+      client_answer_filename: row.client_answer_filename || null,
+      history,
+      created_at: tsIso(row.created_at),
+      updated_at: tsIso(row.updated_at),
       task_id: row.task_id,
       original_filename: row.original_filename,
     };
   },
 
+  /** Fields the client app / portal shows (labels in DE + EN). */
+  toClientView(r: CorrespondenceRecord): CorrespondenceClientView {
+    const idx = statusIndex(r.status);
+    const labels: Record<string, [string, string]> = {
+      NEW: ['Neu', 'New'],
+      IN_PROGRESS: ['In Bearbeitung', 'In progress'],
+      QUERY: ['Rückfrage', 'Query'],
+      DONE: ['Erledigt', 'Done'],
+    };
+    const [de, en] = labels[r.status] || labels.NEW;
+    return {
+      ...r,
+      status_index: idx,
+      status_label_de: de,
+      status_label_en: en,
+      days_left: r.status === 'DONE' ? null : daysUntil(r.deadline),
+      has_open_query: r.status === 'QUERY' && Boolean(r.query_message),
+      what_to_do_de: REQUEST_DE[r.what_to_do] || r.what_to_do,
+      sender_category_de: CATEGORY_DE[r.sender_category] || r.sender_category,
+    };
+  },
+
   async getAll(clientId?: string): Promise<CorrespondenceRecord[]> {
     await this.initTable();
-    if (clientId) {
-      await this.ensureClientSeeded(clientId);
-    }
     try {
       const res = clientId
         ? await pool.query(
-            `SELECT c.*, d.original_filename
+            `SELECT c.*
              FROM correspondence c
-             LEFT JOIN documents d ON d.id = c.document_id
-             WHERE c.client_id = $1
+             WHERE c.client_id = $1 AND ${DEMO_ROW_SQL}
              ORDER BY CASE WHEN c.status = 'DONE' THEN 1 ELSE 0 END ASC, c.deadline ASC NULLS LAST, c.created_at DESC`,
             [clientId]
           )
         : await pool.query(
-            `SELECT c.*, d.original_filename
+            `SELECT c.*
              FROM correspondence c
-             LEFT JOIN documents d ON d.id = c.document_id
+             WHERE ${DEMO_ROW_SQL}
              ORDER BY CASE WHEN c.status = 'DONE' THEN 1 ELSE 0 END ASC, c.deadline ASC NULLS LAST, c.created_at DESC`
           );
-
       return res.rows.map((r: any) => this.mapRow(r));
     } catch (err) {
       console.warn('[Correspondence] getAll error:', err);
@@ -566,117 +633,205 @@ ${extractedText.substring(0, 3500)}
     }
   },
 
-  async markPaid(id: string, isPaid = true): Promise<CorrespondenceRecord | null> {
+  async getById(id: string): Promise<CorrespondenceRecord | null> {
     await this.initTable();
+    const res = await pool.query(`SELECT c.* FROM correspondence c WHERE c.id = $1 AND ${DEMO_ROW_SQL} LIMIT 1`, [id]);
+    return res.rows.length ? this.mapRow(res.rows[0]) : null;
+  },
+
+  /** "Mark as paid" in the client app = information for FinTax only; it never changes the status. */
+  async markPaid(id: string, isPaid = true, actor = 'Client'): Promise<CorrespondenceRecord | null> {
+    await this.initTable();
+    const entry = { at: new Date().toISOString(), action: isPaid ? 'Client marked as paid' : 'Client removed "paid"', actor };
     const res = await pool.query(
       `UPDATE correspondence
        SET is_paid = $2,
-           status = CASE WHEN $2 = TRUE THEN 'DONE' ELSE status END
+           paid_at = CASE WHEN $2 = TRUE THEN CURRENT_TIMESTAMP ELSE NULL END,
+           history = COALESCE(history, '[]'::jsonb) || $3::jsonb,
+           updated_at = CURRENT_TIMESTAMP
        WHERE id = $1
        RETURNING *`,
-      [id, isPaid]
+      [id, isPaid, JSON.stringify([entry])]
     );
     if (res.rows.length === 0) return null;
     return this.mapRow(res.rows[0]);
   },
 
+  /** Client answers a FinTax query (text and/or a file). The item goes back to the office (status IN_PROGRESS). */
+  async answerQuery(
+    id: string,
+    input: { text?: string; documentId?: string | null; filename?: string | null }
+  ): Promise<{ ok: boolean; error?: string; letter?: CorrespondenceRecord }> {
+    const cur = await this.getById(id);
+    if (!cur) return { ok: false, error: 'Letter not found.' };
+    if (cur.status !== 'QUERY') return { ok: false, error: 'There is no open question from FinTax for this letter.' };
+    const text = String(input.text || '').trim().slice(0, 4000);
+    if (!text && !input.documentId) return { ok: false, error: 'Please write an answer or attach a file.' };
+    const entry = {
+      at: new Date().toISOString(),
+      action: `Client answered${text ? `: "${text.slice(0, 200)}"` : ''}${input.filename ? ` (file: ${input.filename})` : ''}`,
+      actor: 'Client',
+    };
+    const res = await pool.query(
+      `UPDATE correspondence
+       SET client_answer = $2,
+           client_answer_at = CURRENT_TIMESTAMP,
+           client_answer_document_id = COALESCE($3, client_answer_document_id),
+           client_answer_filename = COALESCE($4, client_answer_filename),
+           status = 'IN_PROGRESS',
+           history = COALESCE(history, '[]'::jsonb) || $5::jsonb,
+           updated_at = CURRENT_TIMESTAMP
+       WHERE id = $1
+       RETURNING *`,
+      [id, text || null, input.documentId || null, input.filename || null, JSON.stringify([entry])]
+    );
+    return { ok: true, letter: this.mapRow(res.rows[0]) };
+  },
+
+  /** Staff actions from the admin screen (a_post). */
+  async staffAction(
+    id: string,
+    payload: {
+      action: 'start_working' | 'done' | 'ask_client' | 'assign' | 'save';
+      assignee?: string;
+      query_message?: string;
+      reply_to_client?: string;
+      amount_to_pay?: string | number | null;
+      due_date?: string | null;
+      deadline?: string | null;
+      actor?: string;
+    }
+  ): Promise<{ ok: boolean; error?: string; letter?: CorrespondenceRecord }> {
+    const cur = await this.getById(id);
+    if (!cur) return { ok: false, error: 'Correspondence item not found' };
+    const actor = String(payload.actor || 'FinTax').slice(0, 80);
+    const now = new Date().toISOString();
+    const hist: CorrespondenceHistoryEntry[] = [];
+    const sets: string[] = [];
+    const vals: any[] = [id];
+    const set = (col: string, val: any) => {
+      vals.push(val);
+      sets.push(`${col} = $${vals.length}`);
+    };
+
+    if (payload.reply_to_client !== undefined) set('fintax_reply', String(payload.reply_to_client || '').trim() || null);
+    if (payload.amount_to_pay !== undefined) {
+      const rawAmt = String(payload.amount_to_pay ?? '').trim();
+      let amt: number | null = null;
+      if (rawAmt) {
+        const clean = rawAmt.includes(',') ? rawAmt.replace(/\./g, '').replace(',', '.') : rawAmt;
+        const n = parseFloat(clean);
+        if (Number.isNaN(n) || n < 0) return { ok: false, error: 'Amount is not a valid number.' };
+        amt = Math.round(n * 100) / 100 || null;
+      }
+      set('amount_to_pay', amt);
+    }
+    if (payload.due_date !== undefined) set('due_date', normalizeDateToIso(payload.due_date) || null);
+    if (payload.deadline !== undefined) {
+      const dl = normalizeDateToIso(payload.deadline);
+      set('deadline', dl ? new Date(`${dl}T12:00:00Z`) : null);
+      set('deadline_source', dl ? 'staff' : null);
+      hist.push({ at: now, action: `Deadline set to ${dl || '—'}`, actor });
+    }
+
+    if (payload.action === 'assign') {
+      const who = String(payload.assignee || '').trim();
+      if (!who) return { ok: false, error: 'Please choose an employee.' };
+      set('assignee', who);
+      hist.push({ at: now, action: `Assigned to ${who}`, actor });
+    } else if (payload.action === 'start_working') {
+      set('status', 'IN_PROGRESS');
+      if (!cur.assignee) set('assignee', actor);
+      hist.push({ at: now, action: 'Started working (In progress)', actor });
+    } else if (payload.action === 'ask_client') {
+      const q = String(payload.query_message || '').trim();
+      if (!q) return { ok: false, error: 'Please enter a query message for the client.' };
+      set('status', 'QUERY');
+      set('query_message', q.slice(0, 4000));
+      vals.push(new Date());
+      sets.push(`query_at = $${vals.length}`);
+      set('query_by', actor);
+      // a new question needs a new answer
+      set('client_answer', null);
+      sets.push('client_answer_at = NULL');
+      hist.push({ at: now, action: `Query sent to client: "${q.slice(0, 200)}"`, actor });
+    } else if (payload.action === 'done') {
+      const reply = payload.reply_to_client !== undefined ? String(payload.reply_to_client || '').trim() : String(cur.fintax_reply || '').trim();
+      if (!reply) return { ok: false, error: 'A reply to the client is required before marking as Done.' };
+      set('status', 'DONE');
+      hist.push({
+        at: now,
+        action: `Replied & marked Done${payload.amount_to_pay ? ` (amount to pay: ${payload.amount_to_pay} €)` : ''}`,
+        actor,
+      });
+    } else if (payload.action === 'save') {
+      hist.push({ at: now, action: 'Details saved', actor });
+    }
+
+    if (hist.length) {
+      vals.push(JSON.stringify(hist));
+      sets.push(`history = COALESCE(history, '[]'::jsonb) || $${vals.length}::jsonb`);
+    }
+    if (sets.length === 0) return { ok: true, letter: cur };
+    sets.push('updated_at = CURRENT_TIMESTAMP');
+    const res = await pool.query(`UPDATE correspondence SET ${sets.join(', ')} WHERE id = $1 RETURNING *`, vals);
+    return { ok: true, letter: this.mapRow(res.rows[0]) };
+  },
+
+  /** Legacy endpoint PUT /api/correspondence/:id (staff only): limited field update. */
   async updateLetter(
     id: string,
     patch: Partial<{
       letter_type: string;
-      sender: string;
+      sender_name: string;
       sender_category: string;
       reference_no: string;
       letter_date: string;
       received_date: string;
-      deadline: string | null;
       what_to_do: string;
-      status: CorrespondenceStatus;
-      fintax_reply: string | null;
-      amount_to_pay: number | null;
-      due_date: string | null;
-      is_paid: boolean;
     }>
   ): Promise<CorrespondenceRecord | null> {
-    await this.initTable();
-    const existingRes = await pool.query(`SELECT * FROM correspondence WHERE id = $1 LIMIT 1`, [id]);
-    if (existingRes.rows.length === 0) return null;
-    const cur = this.mapRow(existingRes.rows[0]);
-
-    const nextSenderCat = patch.sender_category ?? cur.sender_category;
-    const cat = classifySenderCategory(`${nextSenderCat} ${patch.sender ?? cur.sender}`);
-    const nextDeadline = patch.deadline !== undefined ? normalizeDateToIso(patch.deadline) : cur.deadline;
-
-    const updatedRes = await pool.query(
+    const cur = await this.getById(id);
+    if (!cur) return null;
+    const nextCat = patch.sender_category ? classifySenderCategory('', patch.sender_category) : null;
+    const res = await pool.query(
       `UPDATE correspondence
-       SET letter_type = $2,
-           sender = $3,
-           sender_category = $4,
-           initials = $5,
-           reference_no = $6,
-           letter_date = $7,
-           received_date = $8,
-           deadline = $9,
-           what_to_do = $10,
-           status = $11,
-           fintax_reply = $12,
-           amount_to_pay = $13,
-           due_date = $14,
-           is_paid = $15
+       SET letter_type = $2, sender_name = $3, sender_category = $4, sender = $4, initials = $5,
+           reference_no = $6, letter_date = $7, received_date = $8, what_to_do = $9, updated_at = CURRENT_TIMESTAMP
        WHERE id = $1
        RETURNING *`,
       [
         id,
         patch.letter_type ?? cur.letter_type,
-        patch.sender ?? cur.sender,
-        cat.sender_category,
-        cat.initials,
+        patch.sender_name ?? cur.sender_name ?? null,
+        nextCat ? nextCat.sender_category : cur.sender_category,
+        nextCat ? nextCat.initials : cur.initials,
         patch.reference_no ?? cur.reference_no ?? '',
-        normalizeDateToIso(patch.letter_date) ?? cur.letter_date,
-        normalizeDateToIso(patch.received_date) ?? cur.received_date,
-        nextDeadline ? new Date(nextDeadline) : null,
-        patch.what_to_do ?? cur.what_to_do,
-        patch.status ?? cur.status,
-        patch.fintax_reply !== undefined ? patch.fintax_reply : cur.fintax_reply,
-        patch.amount_to_pay !== undefined ? patch.amount_to_pay : cur.amount_to_pay,
-        patch.due_date !== undefined ? normalizeDateToIso(patch.due_date) || patch.due_date : cur.due_date,
-        patch.is_paid !== undefined ? Boolean(patch.is_paid) : cur.is_paid,
+        normalizeDateToIso(patch.letter_date) ?? cur.letter_date ?? '',
+        normalizeDateToIso(patch.received_date) ?? cur.received_date ?? '',
+        patch.what_to_do ? normalizeClientRequest(patch.what_to_do) : cur.what_to_do,
       ]
     );
-    return this.mapRow(updatedRes.rows[0]);
+    return this.mapRow(res.rows[0]);
   },
 
-  async convertToTask(correspondenceId: string, clientId = 'user_client_1', staffId = 'user_staff_1') {
-    await this.initTable();
-    const cRes = await pool.query('SELECT * FROM correspondence WHERE id = $1', [correspondenceId]);
-    if (cRes.rows.length === 0) {
-      throw new Error('Correspondence letter not found');
-    }
-
-    const letter = cRes.rows[0];
+  async convertToTask(correspondenceId: string, staffId: string) {
+    const letter = await this.getById(correspondenceId);
+    if (!letter) throw new Error('Correspondence letter not found');
     const taskId = `task_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
-    const taskTitle = `[Frist] ${letter.sender}: ${letter.letter_type}`;
-    const taskDescription = `${letter.ai_summary} (Ref: ${correspondenceId})`;
-
+    const taskTitle = `[Frist] ${letter.sender_name || letter.sender}: ${letter.letter_type}`;
     await pool.query(
       `INSERT INTO tasks (id, client_id, created_by, title, description, due_date, status)
        VALUES ($1, $2, $3, $4, $5, $6, 'PENDING')`,
       [
         taskId,
-        letter.client_id || clientId,
+        letter.client_id,
         staffId,
         taskTitle,
-        taskDescription,
-        letter.deadline || new Date(Date.now() + 14 * 86400000),
+        `${letter.ai_summary} (Ref: ${correspondenceId})`,
+        letter.deadline ? new Date(`${letter.deadline}T12:00:00Z`) : new Date(Date.now() + 14 * 86400000),
       ]
     );
-
     return { taskId, title: taskTitle };
-  },
-
-  async seedDemoLetter(clientId = 'user_client_1') {
-    await this.ensureClientSeeded(clientId);
-    const all = await this.getAll(clientId);
-    return { id: all[0]?.id, docId: all[0]?.document_id, count: all.length };
   },
 };

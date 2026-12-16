@@ -1,14 +1,9 @@
-import React, { useEffect, useState } from 'react';
-import {
-  CheckCircle2,
-  FileText,
-  RefreshCw,
-  Search,
-  Send,
-} from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { ChevronDown, ChevronRight, FileText, RefreshCw, Search } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useSnackbar } from '../context/SnackbarContext';
 import type { Language } from '../translations';
+import { openAuthenticatedFileInNewTab } from '../utils/authFile';
 
 const API_BASE =
   typeof window !== 'undefined' &&
@@ -25,20 +20,60 @@ interface AdminCorrespondenceQueueItem {
   client_number: string;
   client_name: string;
   title: string;
+  sender_name: string;
+  sender_category: string;
+  client_request: string;
   received_at: string;
   deadline_at: string;
-  diff_hours: number;
+  deadline_source: string | null;
+  diff_hours: number | null;
   urgency: 'red' | 'amber' | 'grey';
   status: CorrespondenceQueueStatus;
   assignee: string;
   submitted_data: Array<{ label: string; value: string }>;
-  documents: Array<{ filename: string; document_id?: string | null }>;
+  documents: Array<{ filename: string; document_id?: string | null; kind?: 'letter' | 'answer' }>;
   reply_to_client: string;
   amount_to_pay: string;
+  due_date: string;
+  is_paid: boolean;
   query_message: string;
+  query_at: string | null;
+  client_answer: string;
+  client_answer_at: string | null;
+  client_answered: boolean;
   client_app_status_text: string;
   history: Array<{ timestamp: string; action: string; actor: string }>;
 }
+
+const URGENCY_COLOR: Record<string, string> = { red: '#dc2626', amber: '#d97706', grey: '#cbd5e1' };
+
+function fmtDateTime(iso?: string | null): string {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  if (isNaN(d.getTime())) return String(iso);
+  return `${String(d.getDate()).padStart(2, '0')}.${String(d.getMonth() + 1).padStart(2, '0')}., ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+}
+
+function deadlineBadge(item: AdminCorrespondenceQueueItem, isDe: boolean): { text: string; color: string; bg: string } | null {
+  if (item.status === 'done' || item.diff_hours === null) return null;
+  const h = item.diff_hours;
+  if (h < 0) return { text: isDe ? `${Math.abs(h)} Std. überfällig` : `${Math.abs(h)} h overdue`, color: '#b91c1c', bg: '#fee2e2' };
+  if (h <= 24) return { text: isDe ? `noch ${h} Std.` : `${h} h left`, color: '#b91c1c', bg: '#fee2e2' };
+  if (h <= 72) return { text: isDe ? `noch ${h} Std.` : `${h} h left`, color: '#b45309', bg: '#fef3c7' };
+  const days = Math.round(h / 24);
+  return { text: isDe ? `noch ${days} Tage` : `${days} days left`, color: '#475569', bg: '#f1f5f9' };
+}
+
+function statusBadge(s: CorrespondenceQueueStatus, isDe: boolean): { text: string; color: string; bg: string } {
+  if (s === 'in_progress') return { text: isDe ? 'In Bearbeitung' : 'In progress', color: '#1d4ed8', bg: '#dbeafe' };
+  if (s === 'query') return { text: isDe ? 'Rückfrage' : 'Query', color: '#b45309', bg: '#fef3c7' };
+  if (s === 'done') return { text: isDe ? 'Erledigt' : 'Done', color: '#15803d', bg: '#dcfce7' };
+  return { text: isDe ? 'Neu' : 'New', color: '#2563eb', bg: '#eff6ff' };
+}
+
+const pill = (b: { text: string; color: string; bg: string }) => (
+  <span style={{ background: b.bg, color: b.color, borderRadius: 999, padding: '2px 9px', fontSize: '0.72rem', fontWeight: 800, whiteSpace: 'nowrap' }}>{b.text}</span>
+);
 
 export const AdminCorrespondenceQueuePanel: React.FC<{
   lang: Language;
@@ -46,51 +81,59 @@ export const AdminCorrespondenceQueuePanel: React.FC<{
   onClearInitialClient?: () => void;
   onOpenClientOverview?: (clientId: string) => void;
   onOpenCountChange?: (count: number) => void;
-}> = ({
-  lang,
-  initialClientId,
-  onClearInitialClient,
-  onOpenClientOverview,
-  onOpenCountChange,
-}) => {
+}> = ({ lang, initialClientId, onClearInitialClient, onOpenClientOverview, onOpenCountChange }) => {
   const isDe = lang === 'de';
   const { token } = useAuth();
-  const { success, error, info } = useSnackbar();
+  const { success, error } = useSnackbar();
 
   const [items, setItems] = useState<AdminCorrespondenceQueueItem[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('open');
+  const [clientFilter, setClientFilter] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
+  const [staff, setStaff] = useState<string[]>([]);
+  const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
 
   const [replyDraft, setReplyDraft] = useState('');
   const [amountDraft, setAmountDraft] = useState('');
-  const [askModalOpen, setAskModalOpen] = useState(false);
+  const [dueDraft, setDueDraft] = useState('');
+  const [deadlineDraft, setDeadlineDraft] = useState('');
+  const [askOpen, setAskOpen] = useState(false);
   const [queryText, setQueryText] = useState('');
 
-  const loadQueue = async (selectClientFilter?: string | null) => {
+  const authHeaders = (json = false): Record<string, string> => ({
+    ...(json ? { 'Content-Type': 'application/json' } : {}),
+    ...(token ? { Authorization: `Bearer ${token}` } : {}),
+  });
+
+  const fillDrafts = (it: AdminCorrespondenceQueueItem | null) => {
+    setReplyDraft(it?.reply_to_client || '');
+    setAmountDraft(it?.amount_to_pay ? it.amount_to_pay.replace('.', ',') : '');
+    setDueDraft(it?.due_date ? String(it.due_date).slice(0, 10) : '');
+    setDeadlineDraft(it?.deadline_at ? String(it.deadline_at).slice(0, 10) : '');
+  };
+
+  const loadQueue = async (clientId?: string | null, keepId?: string | null) => {
     setLoading(true);
     try {
       const params = new URLSearchParams({ status: statusFilter });
       if (search.trim()) params.set('search', search.trim());
-      if (selectClientFilter) params.set('clientId', selectClientFilter);
-
-      const res = await fetch(`${API_BASE}/admin/correspondence-queue?${params.toString()}`, {
-        headers: token ? { Authorization: `Bearer ${token}` } : {},
-      });
+      const cf = clientId !== undefined ? clientId : clientFilter;
+      if (cf) params.set('clientId', cf);
+      const res = await fetch(`${API_BASE}/admin/correspondence-queue?${params.toString()}`, { headers: authHeaders() });
       const data = await res.json();
       if (res.ok && data.ok) {
         const list: AdminCorrespondenceQueueItem[] = data.items || [];
         setItems(list);
         if (onOpenCountChange) onOpenCountChange(data.open_count || 0);
-
-        const active = list.find((x) => x.id === selectedId) || list[0] || null;
+        const want = keepId ?? selectedId;
+        const active = list.find((x) => x.id === want) || list[0] || null;
         setSelectedId(active ? active.id : null);
-        if (active) {
-          setReplyDraft(active.reply_to_client || '');
-          setAmountDraft(active.amount_to_pay || '');
-        }
+        fillDrafts(active);
+      } else {
+        error(data.error || 'Failed to load correspondence queue');
       }
     } catch (e: any) {
       error(e?.message || 'Failed to load correspondence queue');
@@ -101,45 +144,80 @@ export const AdminCorrespondenceQueuePanel: React.FC<{
 
   useEffect(() => {
     if (initialClientId) {
+      setClientFilter(initialClientId);
       loadQueue(initialClientId);
       if (onClearInitialClient) onClearInitialClient();
     } else {
       loadQueue();
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [statusFilter, initialClientId]);
 
-  const selected = items.find((x) => x.id === selectedId) || items[0] || null;
+  useEffect(() => {
+    (async () => {
+      try {
+        const res = await fetch(`${API_BASE}/admin/users`, { headers: authHeaders() });
+        if (!res.ok) return;
+        const data = await res.json();
+        const names = (Array.isArray(data) ? data : [])
+          .filter((u: any) => u && u.role !== 'CLIENT' && u.is_active !== false && String(u.name || '').trim())
+          .map((u: any) => String(u.name).trim())
+          .filter((n: string, i: number, arr: string[]) => arr.indexOf(n) === i)
+          .sort((a: string, b: string) => a.localeCompare(b));
+        setStaff(names);
+      } catch {
+        // keep empty
+      }
+    })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
-  const selectItem = (item: AdminCorrespondenceQueueItem) => {
-    setSelectedId(item.id);
-    setReplyDraft(item.reply_to_client || '');
-    setAmountDraft(item.amount_to_pay || '');
+  const selected = items.find((x) => x.id === selectedId) || null;
+
+  // group by client (only when a client has more than one item)
+  const groups = useMemo(() => {
+    const map = new Map<string, AdminCorrespondenceQueueItem[]>();
+    for (const it of items) {
+      const key = it.client_id || it.client_number;
+      if (!map.has(key)) map.set(key, []);
+      map.get(key)!.push(it);
+    }
+    return Array.from(map.entries()).map(([key, list]) => ({
+      key,
+      list: [...list].sort((a, b) => String(b.received_at).localeCompare(String(a.received_at))),
+      mostUrgent: list.reduce((best, it) => {
+        const h = it.diff_hours === null || it.status === 'done' ? Number.MAX_SAFE_INTEGER : it.diff_hours;
+        const bh = best.diff_hours === null || best.status === 'done' ? Number.MAX_SAFE_INTEGER : best.diff_hours;
+        return h < bh ? it : best;
+      }, list[0]),
+    }));
+  }, [items]);
+
+  const selectItem = (it: AdminCorrespondenceQueueItem) => {
+    setSelectedId(it.id);
+    fillDrafts(it);
   };
 
-  const runAction = async (
-    action: 'start_working' | 'done' | 'ask_client' | 'assign',
-    extra: Record<string, any> = {}
-  ) => {
+  const runAction = async (action: 'start_working' | 'done' | 'ask_client' | 'assign' | 'save', extra: Record<string, any> = {}) => {
     if (!selected) return;
+    if (action === 'done' && !replyDraft.trim()) {
+      error(isDe ? 'Bitte zuerst eine Antwort an den Mandanten schreiben.' : 'Please write a reply to the client first.');
+      return;
+    }
     setSubmitting(true);
     try {
-      const res = await fetch(
-        `${API_BASE}/admin/correspondence-queue/${encodeURIComponent(selected.id)}`,
-        {
-          method: 'PATCH',
-          headers: {
-            'Content-Type': 'application/json',
-            ...(token ? { Authorization: `Bearer ${token}` } : {}),
-          },
-          body: JSON.stringify({
-            action,
-            reply_to_client: replyDraft,
-            amount_to_pay: amountDraft,
-            actor: 'M. Niazi',
-            ...extra,
-          }),
-        }
-      );
+      const body: Record<string, any> = { action, ...extra };
+      if (action === 'done' || action === 'save') {
+        body.reply_to_client = replyDraft;
+        body.amount_to_pay = amountDraft;
+        body.due_date = dueDraft || null;
+        if (deadlineDraft !== (selected.deadline_at ? selected.deadline_at.slice(0, 10) : '')) body.deadline = deadlineDraft || null;
+      }
+      const res = await fetch(`${API_BASE}/admin/correspondence-queue/${encodeURIComponent(selected.id)}`, {
+        method: 'PATCH',
+        headers: authHeaders(true),
+        body: JSON.stringify(body),
+      });
       const data = await res.json();
       if (!res.ok || !data.ok) {
         error(data.error || 'Action failed');
@@ -147,374 +225,339 @@ export const AdminCorrespondenceQueuePanel: React.FC<{
       }
       success(
         action === 'done'
-          ? isDe
-            ? 'Antwort gesendet (Erledigt)'
-            : 'Reply sent to client (Done)'
-          : isDe
-            ? 'Aktualisiert'
-            : 'Updated'
+          ? isDe ? 'Erledigt – der Mandant sieht die Antwort in der App.' : 'Done – the client sees the reply in the app.'
+          : action === 'ask_client'
+            ? isDe ? 'Rückfrage an den Mandanten gesendet.' : 'Query sent to the client.'
+            : action === 'start_working'
+              ? isDe ? 'Status: In Bearbeitung' : 'Status: In progress'
+              : isDe ? 'Gespeichert' : 'Saved'
       );
-      setAskModalOpen(false);
+      setAskOpen(false);
       setQueryText('');
-      await loadQueue();
-    } catch (err: any) {
-      error(err?.message || 'Action failed');
+      await loadQueue(undefined, selected.id);
+    } catch (e: any) {
+      error(e?.message || 'Action failed');
     } finally {
       setSubmitting(false);
     }
   };
 
-  const formatShortTs = (iso: string) => {
-    try {
-      const d = new Date(iso);
-      const dd = String(d.getDate()).padStart(2, '0');
-      const mm = String(d.getMonth() + 1).padStart(2, '0');
-      const hh = String(d.getHours()).padStart(2, '0');
-      const min = String(d.getMinutes()).padStart(2, '0');
-      return `${dd}/${mm}, ${hh}:${min}`;
-    } catch {
-      return iso;
-    }
+  const openDoc = (docId?: string | null) => {
+    if (!docId) return;
+    openAuthenticatedFileInNewTab(`${API_BASE}/documents/${encodeURIComponent(docId)}/file`).catch((e) =>
+      error(e?.message || (isDe ? 'Datei konnte nicht geöffnet werden.' : 'Could not open the file.'))
+    );
   };
 
-  const deadlineBadge = (item: AdminCorrespondenceQueueItem) => {
-    if (item.diff_hours < 0) {
-      return { label: `${Math.abs(item.diff_hours)} h overdue`, bg: '#fee2e2', color: '#b91c1c' };
-    }
-    if (item.diff_hours <= 24) {
-      return { label: `${item.diff_hours} h left`, bg: '#fee2e2', color: '#b91c1c' };
-    }
-    if (item.diff_hours <= 72) {
-      return { label: `${item.diff_hours} h left`, bg: '#fef3c7', color: '#b45309' };
-    }
-    const days = Math.max(1, Math.round(item.diff_hours / 24));
-    return { label: `${days} ${isDe ? 'Tage' : 'days left'}`, bg: '#f1f5f9', color: '#475569' };
-  };
+  const card: React.CSSProperties = { background: '#ffffff', border: '1px solid #e2e8f0', borderRadius: '0.9rem' };
+  const btn = (bg: string, fg: string, border = 'none'): React.CSSProperties => ({
+    background: bg,
+    color: fg,
+    border,
+    borderRadius: '0.6rem',
+    padding: '0.55rem 1rem',
+    fontWeight: 800,
+    fontSize: '0.85rem',
+    cursor: submitting ? 'wait' : 'pointer',
+    opacity: submitting ? 0.7 : 1,
+  });
 
-  const statusBadge = (status: CorrespondenceQueueStatus) => {
-    switch (status) {
-      case 'in_progress':
-        return { label: isDe ? 'In Bearbeitung' : 'In progress', bg: '#ede9fe', color: '#6d28d9' };
-      case 'query':
-        return { label: isDe ? 'Rückfrage' : 'Query', bg: '#fef3c7', color: '#b45309' };
-      case 'done':
-        return { label: isDe ? 'Erledigt' : 'Done', bg: '#dcfce7', color: '#15803d' };
-      default:
-        return { label: isDe ? 'Neu' : 'New', bg: '#dbeafe', color: '#1d4ed8' };
-    }
+  const renderRow = (it: AdminCorrespondenceQueueItem, nested: boolean) => {
+    const dl = deadlineBadge(it, isDe);
+    const st = statusBadge(it.status, isDe);
+    const active = it.id === selectedId;
+    return (
+      <button
+        key={it.id}
+        type="button"
+        onClick={() => selectItem(it)}
+        style={{
+          width: '100%',
+          textAlign: 'left',
+          background: active ? '#eff6ff' : '#ffffff',
+          border: 'none',
+          borderLeft: `4px solid ${URGENCY_COLOR[it.urgency] || '#cbd5e1'}`,
+          borderBottom: '1px solid #f1f5f9',
+          padding: nested ? '0.7rem 0.9rem 0.7rem 1.4rem' : '0.8rem 0.9rem',
+          cursor: 'pointer',
+          display: 'flex',
+          gap: '0.5rem',
+        }}
+      >
+        <div style={{ flex: 1, minWidth: 0 }}>
+          {!nested && (
+            <div style={{ fontSize: '0.75rem', color: '#64748b', fontWeight: 600 }}>
+              {it.client_name || it.client_id} · {isDe ? 'Brief' : 'Letter'}
+            </div>
+          )}
+          <div style={{ fontWeight: 800, fontSize: '0.9rem', color: '#0f172a' }}>{it.title}</div>
+          <div style={{ fontSize: '0.74rem', color: '#64748b' }}>
+            {it.sender_name ? `${it.sender_name} · ` : ''}
+            {isDe ? 'Eingang' : 'Received'} {fmtDateTime(it.received_at)}
+            {it.assignee ? ` · ${it.assignee}` : ''}
+          </div>
+          {it.client_answered && it.status !== 'done' && (
+            <div style={{ fontSize: '0.72rem', fontWeight: 800, color: '#15803d', marginTop: 2 }}>↩ {isDe ? 'Mandant hat geantwortet' : 'Client answered'}</div>
+          )}
+        </div>
+        <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 4 }}>
+          {dl && pill(dl)}
+          {pill(st)}
+        </div>
+      </button>
+    );
   };
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
-      <div style={{ display: 'grid', gridTemplateColumns: 'minmax(280px, 360px) 1fr', gap: '1rem', alignItems: 'start' }}>
-        {/* LEFT LIST */}
-        <div style={{ background: '#ffffff', borderRadius: '1rem', border: '1px solid #e2e8f0', overflow: 'hidden', boxShadow: '0 2px 8px rgba(15, 23, 42, 0.03)' }}>
-          <div style={{ padding: '0.75rem', borderBottom: '1px solid #e2e8f0', display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
-            <div style={{ position: 'relative', flex: 1 }}>
-              <Search size={14} color="#94a3b8" style={{ position: 'absolute', left: 9, top: '50%', transform: 'translateY(-50%)' }} />
+      <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', flexWrap: 'wrap' }}>
+        <div style={{ flex: 1, minWidth: 260 }}>
+          <h2 style={{ margin: 0, fontSize: '1.15rem', fontWeight: 800, color: '#0f172a' }}>{isDe ? 'Schriftverkehr' : 'Correspondence'}</h2>
+          <div style={{ fontSize: '0.82rem', color: '#64748b' }}>
+            {isDe
+              ? 'Alles, was Mandanten in der App unter „Schriftverkehr“ einreichen. Nach Dringlichkeit sortiert.'
+              : 'Everything clients submit in the app under “Correspondence”. Sorted by urgency.'}
+          </div>
+        </div>
+        {clientFilter && (
+          <button type="button" style={btn('#f1f5f9', '#0f172a')} onClick={() => { setClientFilter(null); loadQueue(null); }}>
+            ← {isDe ? 'Alle Mandanten' : 'All clients'}
+          </button>
+        )}
+        <button type="button" style={btn('#ffffff', '#0f172a', '1px solid #e2e8f0')} onClick={() => loadQueue()}>
+          <RefreshCw size={14} style={{ verticalAlign: 'middle' }} /> {isDe ? 'Aktualisieren' : 'Refresh'}
+        </button>
+      </div>
+
+      <div style={{ display: 'grid', gridTemplateColumns: 'minmax(300px, 420px) 1fr', gap: '1rem', alignItems: 'start' }}>
+        {/* LIST */}
+        <div style={{ ...card, overflow: 'hidden' }}>
+          <div style={{ display: 'flex', gap: '0.5rem', padding: '0.75rem', borderBottom: '1px solid #e2e8f0' }}>
+            <div style={{ flex: 1, position: 'relative' }}>
+              <Search size={14} style={{ position: 'absolute', left: 10, top: 11, color: '#94a3b8' }} />
               <input
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
                 onKeyDown={(e) => e.key === 'Enter' && loadQueue()}
-                placeholder={isDe ? 'Mandant suchen...' : 'Search client: name or no.'}
-                style={{ width: '100%', padding: '0.45rem 0.65rem 0.45rem 1.9rem', borderRadius: 8, border: '1px solid #cbd5e1', background: '#f8fafc', fontSize: '0.78rem', boxSizing: 'border-box' }}
+                placeholder={isDe ? 'Mandant: Name oder Nr.' : 'Search client: name or no.'}
+                style={{ width: '100%', boxSizing: 'border-box', padding: '0.5rem 0.6rem 0.5rem 1.9rem', borderRadius: '0.5rem', border: '1px solid #cbd5e1', fontSize: '0.85rem' }}
               />
             </div>
-
-            <select
-              value={statusFilter}
-              onChange={(e) => setStatusFilter(e.target.value)}
-              style={{ padding: '0.45rem 0.6rem', borderRadius: 8, border: '1px solid #cbd5e1', background: '#f8fafc', fontSize: '0.78rem', fontWeight: 700 }}
-            >
+            <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)} style={{ padding: '0.45rem', borderRadius: '0.5rem', border: '1px solid #cbd5e1', fontSize: '0.85rem' }}>
               <option value="open">{isDe ? 'Offen' : 'Open'}</option>
               <option value="new">{isDe ? 'Neu' : 'New'}</option>
-              <option value="in_progress">{isDe ? 'In Arbeit' : 'In progress'}</option>
+              <option value="in_progress">{isDe ? 'In Bearbeitung' : 'In progress'}</option>
               <option value="query">{isDe ? 'Rückfrage' : 'Query'}</option>
               <option value="done">{isDe ? 'Erledigt' : 'Done'}</option>
               <option value="all">{isDe ? 'Alle' : 'All'}</option>
             </select>
-
-            <button
-              type="button"
-              onClick={() => loadQueue()}
-              style={{ padding: '0.45rem', borderRadius: 8, border: '1px solid #cbd5e1', background: '#ffffff', cursor: 'pointer' }}
-            >
-              <RefreshCw size={14} className={loading ? 'animate-spin' : ''} />
-            </button>
           </div>
-
-          <div>
-            {loading && items.length === 0 ? (
-              <div style={{ padding: '2rem', textAlign: 'center', color: '#64748b', fontSize: '0.82rem' }}>
-                {isDe ? 'Lade...' : 'Loading...'}
-              </div>
-            ) : items.length === 0 ? (
-              <div style={{ padding: '2rem', textAlign: 'center', color: '#64748b', fontSize: '0.82rem' }}>
-                <CheckCircle2 size={28} color="#10b981" style={{ margin: '0 auto 0.4rem' }} />
-                <div>{isDe ? 'Keine offenen Briefe.' : 'No letters in this view.'}</div>
-              </div>
-            ) : (
-              items.map((item) => {
-                const active = selected?.id === item.id;
-                const dBadge = deadlineBadge(item);
-                const sBadge = statusBadge(item.status);
-                const barColor =
-                  item.urgency === 'red' ? '#dc2626' : item.urgency === 'amber' ? '#d97706' : '#94a3b8';
-
-                return (
-                  <div
-                    key={item.id}
-                    onClick={() => selectItem(item)}
-                    style={{
-                      padding: '0.85rem 0.9rem',
-                      borderBottom: '1px solid #f1f5f9',
-                      borderLeft: `4px solid ${active ? '#2563eb' : barColor}`,
-                      background: active ? '#eff6ff' : '#ffffff',
-                      cursor: 'pointer',
-                    }}
+          {loading ? (
+            <div style={{ padding: '1.5rem', textAlign: 'center', color: '#64748b' }}>{isDe ? 'Lade…' : 'Loading…'}</div>
+          ) : items.length === 0 ? (
+            <div style={{ padding: '1.5rem', textAlign: 'center', color: '#64748b' }}>{isDe ? 'Keine Einträge.' : 'No items.'}</div>
+          ) : (
+            groups.map((g) => {
+              if (g.list.length === 1) return renderRow(g.list[0], false);
+              const head = g.list[0];
+              const isCollapsed = collapsed[g.key];
+              const dl = deadlineBadge(g.mostUrgent, isDe);
+              return (
+                <div key={g.key}>
+                  <button
+                    type="button"
+                    onClick={() => setCollapsed((c) => ({ ...c, [g.key]: !c[g.key] }))}
+                    style={{ width: '100%', textAlign: 'left', background: '#f8fafc', border: 'none', borderBottom: '1px solid #e2e8f0', borderLeft: `4px solid ${URGENCY_COLOR[g.mostUrgent.urgency]}`, padding: '0.65rem 0.9rem', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: 8 }}
                   >
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 8 }}>
-                      <div style={{ fontSize: '0.73rem', fontWeight: 700, color: '#64748b' }}>
-                        {item.client_name} · Letter
-                      </div>
-                      <span style={{ padding: '1px 7px', borderRadius: 5, background: dBadge.bg, color: dBadge.color, fontSize: '0.68rem', fontWeight: 800, whiteSpace: 'nowrap' }}>
-                        {dBadge.label}
-                      </span>
-                    </div>
-
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, marginTop: 4 }}>
-                      <div style={{ fontWeight: 900, fontSize: '0.84rem', color: '#0f172a' }}>
-                        {item.title}
-                      </div>
-                      <span style={{ padding: '1px 7px', borderRadius: 5, background: sBadge.bg, color: sBadge.color, fontSize: '0.68rem', fontWeight: 800, whiteSpace: 'nowrap' }}>
-                        {sBadge.label}
-                      </span>
-                    </div>
-
-                    <div style={{ fontSize: '0.72rem', color: '#64748b', marginTop: 4 }}>
-                      Received {formatShortTs(item.received_at)} · {item.assignee}
-                    </div>
-                  </div>
-                );
-              })
-            )}
-          </div>
+                    {isCollapsed ? <ChevronRight size={15} /> : <ChevronDown size={15} />}
+                    <span style={{ flex: 1, fontWeight: 800, fontSize: '0.86rem' }}>
+                      {head.client_name || head.client_id}
+                      {head.client_number ? ` · KdNr ${head.client_number}` : ''} ({g.list.length})
+                    </span>
+                    {dl && pill(dl)}
+                  </button>
+                  {!isCollapsed && g.list.map((it) => renderRow(it, true))}
+                </div>
+              );
+            })
+          )}
         </div>
 
-        {/* RIGHT DETAIL PANEL */}
+        {/* DETAIL */}
         {selected ? (
-          <div style={{ background: '#ffffff', borderRadius: '1rem', border: '1px solid #e2e8f0', padding: '1.25rem', display: 'flex', flexDirection: 'column', gap: '1rem', boxShadow: '0 2px 10px rgba(15, 23, 42, 0.03)' }}>
+          <div style={{ ...card, padding: '1.25rem', display: 'flex', flexDirection: 'column', gap: '1rem' }}>
             <div>
               <button
                 type="button"
                 onClick={() => onOpenClientOverview && onOpenClientOverview(selected.client_id)}
-                style={{ border: 'none', background: 'none', padding: 0, color: '#2563eb', fontWeight: 800, fontSize: '0.8rem', cursor: 'pointer' }}
+                style={{ background: 'none', border: 'none', padding: 0, color: '#2563eb', fontWeight: 800, cursor: 'pointer', fontSize: '0.85rem' }}
               >
-                {selected.client_name} · KdNr {selected.client_number}
+                {selected.client_name || selected.client_id}
+                {selected.client_number ? ` · KdNr ${selected.client_number}` : ''}
               </button>
-              <h2 style={{ margin: '0.25rem 0 0', fontSize: '1.18rem', fontWeight: 900, color: '#0f172a' }}>
-                Letter: {selected.title}
-              </h2>
-              <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '0.6rem', marginTop: 6, fontSize: '0.76rem', color: '#64748b' }}>
-                <span>Received: {formatShortTs(selected.received_at)}</span>
-                <span>Deadline: {formatShortTs(selected.deadline_at)}</span>
-                <span style={{ padding: '1px 7px', borderRadius: 5, background: deadlineBadge(selected).bg, color: deadlineBadge(selected).color, fontWeight: 800 }}>
-                  {deadlineBadge(selected).label}
-                </span>
+              <h3 style={{ margin: '0.25rem 0', fontSize: '1.3rem', fontWeight: 900, color: '#0f172a' }}>
+                {isDe ? 'Brief' : 'Letter'}: {selected.sender_name ? `${selected.sender_name}: ` : ''}
+                {selected.title}
+              </h3>
+              <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap', fontSize: '0.82rem', color: '#475569' }}>
+                <span>{isDe ? 'Eingang' : 'Received'}: {fmtDateTime(selected.received_at)}</span>
+                <span>{isDe ? 'Frist' : 'Deadline'}: {selected.deadline_at ? fmtDateTime(selected.deadline_at) : '—'}</span>
+                {deadlineBadge(selected, isDe) && pill(deadlineBadge(selected, isDe)!)}
+                {pill(statusBadge(selected.status, isDe))}
+                {selected.is_paid && pill({ text: isDe ? 'Mandant: bezahlt' : 'Client: paid', color: '#15803d', bg: '#dcfce7' })}
               </div>
-
-              <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', marginTop: 10 }}>
-                <span style={{ padding: '3px 9px', borderRadius: 6, background: statusBadge(selected.status).bg, color: statusBadge(selected.status).color, fontSize: '0.75rem', fontWeight: 800 }}>
-                  {statusBadge(selected.status).label}
-                </span>
-                <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: '0.78rem', color: '#64748b', fontWeight: 700 }}>
-                  <span>{isDe ? 'Bearbeiter' : 'Assignee'}:</span>
-                  <select
-                    value={selected.assignee}
-                    onChange={(e) => runAction('assign', { assignee: e.target.value })}
-                    style={{ padding: '0.28rem 0.6rem', borderRadius: 7, border: '1px solid #cbd5e1', background: '#f8fafc', fontSize: '0.78rem', fontWeight: 800, color: '#0f172a' }}
-                  >
-                    <option value="M. Niazi">M. Niazi</option>
-                    <option value="Mustafa">Mustafa</option>
-                    <option value="Team Dubai">Team Dubai</option>
-                  </select>
-                </div>
+              <div style={{ marginTop: 8, display: 'flex', alignItems: 'center', gap: 8, fontSize: '0.85rem' }}>
+                <span style={{ color: '#475569' }}>{isDe ? 'Zuständig' : 'Assignee'}:</span>
+                <select
+                  value={selected.assignee || ''}
+                  disabled={submitting}
+                  onChange={(e) => e.target.value && runAction('assign', { assignee: e.target.value })}
+                  style={{ padding: '0.35rem 0.5rem', borderRadius: '0.5rem', border: '1px solid #cbd5e1' }}
+                >
+                  <option value="">{isDe ? '— wählen —' : '— choose —'}</option>
+                  {[...new Set([...(selected.assignee ? [selected.assignee] : []), ...staff])].map((n) => (
+                    <option key={n} value={n}>
+                      {n}
+                    </option>
+                  ))}
+                </select>
               </div>
             </div>
 
-            {/* Submitted Data */}
-            <div>
-              <div style={{ fontSize: '0.76rem', fontWeight: 800, color: '#64748b', marginBottom: 6 }}>
-                {isDe ? 'Übermittelte Daten' : 'Submitted data'}
+            {selected.status === 'query' && selected.query_message && (
+              <div style={{ background: '#fef3c7', border: '1px solid #fde68a', borderRadius: '0.7rem', padding: '0.75rem', fontSize: '0.85rem' }}>
+                <div style={{ fontWeight: 800, color: '#b45309' }}>
+                  {isDe ? 'Offene Rückfrage an den Mandanten' : 'Open query to the client'} ({fmtDateTime(selected.query_at)})
+                </div>
+                <div style={{ color: '#78350f', marginTop: 4 }}>{selected.query_message}</div>
               </div>
-              <div style={{ borderRadius: 10, border: '1px solid #e2e8f0', overflow: 'hidden' }}>
-                {selected.submitted_data.map((row, idx) => (
-                  <div
-                    key={idx}
-                    style={{
-                      display: 'flex',
-                      justifyContent: 'space-between',
-                      padding: '0.6rem 0.9rem',
-                      borderTop: idx > 0 ? '1px solid #f1f5f9' : 'none',
-                      background: '#f8fafc',
-                      fontSize: '0.82rem',
-                    }}
-                  >
-                    <span style={{ color: '#64748b', fontWeight: 600 }}>{row.label}</span>
-                    <span style={{ color: '#0f172a', fontWeight: 800 }}>{row.value}</span>
+            )}
+            {selected.client_answer_at && (
+              <div style={{ background: '#f0fdf4', border: '1px solid #bbf7d0', borderRadius: '0.7rem', padding: '0.75rem', fontSize: '0.85rem' }}>
+                <div style={{ fontWeight: 800, color: '#15803d' }}>
+                  {isDe ? 'Antwort des Mandanten' : 'Answer from the client'} ({fmtDateTime(selected.client_answer_at)})
+                </div>
+                {selected.query_message && <div style={{ color: '#475569', marginTop: 2 }}>{isDe ? 'Frage' : 'Question'}: {selected.query_message}</div>}
+                <div style={{ color: '#14532d', marginTop: 4 }}>{selected.client_answer || (isDe ? '(nur Datei)' : '(file only)')}</div>
+              </div>
+            )}
+
+            <div>
+              <div style={{ fontWeight: 800, marginBottom: 6 }}>{isDe ? 'Eingereichte Daten' : 'Submitted data'}</div>
+              <div style={{ border: '1px solid #e2e8f0', borderRadius: '0.7rem' }}>
+                {selected.submitted_data.map((row, i) => (
+                  <div key={row.label} style={{ display: 'flex', justifyContent: 'space-between', gap: 12, padding: '0.55rem 0.8rem', borderTop: i ? '1px solid #f1f5f9' : 'none', fontSize: '0.85rem' }}>
+                    <span style={{ color: '#64748b' }}>{row.label}</span>
+                    <span style={{ fontWeight: 700, textAlign: 'right' }}>{row.value}</span>
                   </div>
                 ))}
               </div>
             </div>
 
-            {/* Documents */}
-            {selected.documents.length > 0 && (
-              <div>
-                <div style={{ fontSize: '0.76rem', fontWeight: 800, color: '#64748b', marginBottom: 6 }}>
-                  {isDe ? 'Dokumente' : 'Documents'}
-                </div>
-                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
-                  {selected.documents.map((doc, idx) => (
+            <div>
+              <div style={{ fontWeight: 800, marginBottom: 6 }}>{isDe ? 'Dokumente' : 'Documents'}</div>
+              {selected.documents.length === 0 ? (
+                <div style={{ fontSize: '0.85rem', color: '#64748b' }}>—</div>
+              ) : (
+                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                  {selected.documents.map((d) => (
                     <button
-                      key={idx}
+                      key={`${d.kind}-${d.document_id}`}
                       type="button"
-                      onClick={() => info(`Opening ${doc.filename} from Drive / Vault`)}
-                      style={{
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        gap: 6,
-                        padding: '0.42rem 0.85rem',
-                        borderRadius: 8,
-                        border: '1px solid #bfdbfe',
-                        background: '#eff6ff',
-                        color: '#1d4ed8',
-                        fontSize: '0.78rem',
-                        fontWeight: 700,
-                        cursor: 'pointer',
-                      }}
+                      onClick={() => openDoc(d.document_id)}
+                      style={{ ...btn('#ffffff', '#0f172a', '1px solid #e2e8f0'), fontWeight: 700, display: 'flex', alignItems: 'center', gap: 6 }}
                     >
-                      <FileText size={14} />
-                      <span>{doc.filename}</span>
+                      <FileText size={14} /> {d.kind === 'answer' ? `${isDe ? 'Antwort' : 'Answer'}: ` : ''}
+                      {d.filename}
                     </button>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+              <div style={{ fontWeight: 800 }}>{isDe ? 'Bearbeitung' : 'Process'}</div>
+              <label style={{ fontSize: '0.82rem', fontWeight: 700 }}>{isDe ? 'Antwort an den Mandanten *' : 'Reply to the client *'}</label>
+              <textarea
+                value={replyDraft}
+                onChange={(e) => setReplyDraft(e.target.value)}
+                rows={4}
+                disabled={selected.status === 'done'}
+                style={{ padding: '0.6rem', borderRadius: '0.6rem', border: '1px solid #cbd5e1', fontSize: '0.9rem', fontFamily: 'inherit', resize: 'vertical' }}
+              />
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: 8 }}>
+                <label style={{ fontSize: '0.8rem', fontWeight: 700, display: 'flex', flexDirection: 'column', gap: 4 }}>
+                  {isDe ? 'Betrag, den der Mandant zahlen muss (optional)' : 'Amount for the client to pay (optional)'}
+                  <input value={amountDraft} onChange={(e) => setAmountDraft(e.target.value)} placeholder="0,00" disabled={selected.status === 'done'} style={{ padding: '0.5rem', borderRadius: '0.5rem', border: '1px solid #cbd5e1' }} />
+                </label>
+                <label style={{ fontSize: '0.8rem', fontWeight: 700, display: 'flex', flexDirection: 'column', gap: 4 }}>
+                  {isDe ? 'Fällig am (optional)' : 'Due on (optional)'}
+                  <input type="date" value={dueDraft} onChange={(e) => setDueDraft(e.target.value)} disabled={selected.status === 'done'} style={{ padding: '0.45rem', borderRadius: '0.5rem', border: '1px solid #cbd5e1' }} />
+                </label>
+                <label style={{ fontSize: '0.8rem', fontWeight: 700, display: 'flex', flexDirection: 'column', gap: 4 }}>
+                  {isDe ? 'Frist (aus dem Brief, ändern)' : 'Deadline (from the letter, change)'}
+                  <input type="date" value={deadlineDraft} onChange={(e) => setDeadlineDraft(e.target.value)} disabled={selected.status === 'done'} style={{ padding: '0.45rem', borderRadius: '0.5rem', border: '1px solid #cbd5e1' }} />
+                </label>
+              </div>
+              {selected.status !== 'done' ? (
+                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                  {selected.status === 'new' && (
+                    <button type="button" disabled={submitting} style={btn('#ffffff', '#0f172a', '1px solid #cbd5e1')} onClick={() => runAction('start_working')}>
+                      {isDe ? 'Bearbeitung starten' : 'Start working'}
+                    </button>
+                  )}
+                  <button type="button" disabled={submitting} style={btn('#10b981', '#ffffff')} onClick={() => runAction('done')}>
+                    {isDe ? 'Erledigt' : 'Done'}
+                  </button>
+                  <button type="button" disabled={submitting} style={btn('#ffffff', '#b45309', '1px solid #fcd34d')} onClick={() => setAskOpen(true)}>
+                    {isDe ? 'Mandant fragen' : 'Ask client'}
+                  </button>
+                  <button type="button" disabled={submitting} style={btn('#ffffff', '#475569', '1px solid #e2e8f0')} onClick={() => runAction('save')}>
+                    {isDe ? 'Speichern' : 'Save'}
+                  </button>
+                </div>
+              ) : (
+                <div style={{ fontSize: '0.82rem', color: '#15803d', fontWeight: 700 }}>{isDe ? 'Erledigt – keine weiteren Schritte.' : 'Done – nothing more to do.'}</div>
+              )}
+            </div>
+
+            <div style={{ background: '#f5f3ff', border: '1px solid #ddd6fe', borderRadius: '0.7rem', padding: '0.75rem', fontSize: '0.85rem' }}>
+              <div style={{ fontWeight: 800, color: '#6d28d9', marginBottom: 2 }}>{isDe ? 'Das sieht der Mandant in der App' : 'What the client sees in the app'}</div>
+              <div style={{ color: '#4c1d95' }}>{selected.client_app_status_text}</div>
+            </div>
+
+            {selected.history.length > 0 && (
+              <div>
+                <div style={{ fontWeight: 800, marginBottom: 6 }}>{isDe ? 'Verlauf' : 'History'}</div>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                  {selected.history.map((h, i) => (
+                    <div key={i} style={{ fontSize: '0.8rem', color: '#475569' }}>
+                      <span style={{ color: '#94a3b8' }}>{fmtDateTime(h.timestamp)}</span> · <b>{h.actor}</b> · {h.action}
+                    </div>
                   ))}
                 </div>
               </div>
             )}
-
-            {/* Process: Reply to the client * + Amount for the client to pay (optional) */}
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
-              <div style={{ fontSize: '0.76rem', fontWeight: 800, color: '#64748b' }}>
-                {isDe ? 'Bearbeitung' : 'Process'}
-              </div>
-
-              <div>
-                <label style={{ display: 'block', fontSize: '0.74rem', fontWeight: 800, color: '#334155', marginBottom: 4 }}>
-                  {isDe ? 'Antwort an den Mandanten *' : 'Reply to the client *'}
-                </label>
-                <textarea
-                  rows={3}
-                  value={replyDraft}
-                  onChange={(e) => setReplyDraft(e.target.value)}
-                  placeholder={isDe ? 'Erklärung / Handlungsempfehlung für Mandant...' : 'Reply / instructions for the client...'}
-                  style={{ width: '100%', padding: '0.55rem 0.75rem', borderRadius: 8, border: '1px solid #cbd5e1', background: '#f8fafc', fontSize: '0.82rem', color: '#0f172a', boxSizing: 'border-box' }}
-                />
-              </div>
-
-              <div>
-                <label style={{ display: 'block', fontSize: '0.74rem', fontWeight: 800, color: '#334155', marginBottom: 4 }}>
-                  {isDe ? 'Vom Mandanten zu zahlender Betrag (optional)' : 'Amount for the client to pay (optional)'}
-                </label>
-                <input
-                  value={amountDraft}
-                  onChange={(e) => setAmountDraft(e.target.value)}
-                  placeholder="0,00"
-                  style={{ width: '100%', padding: '0.52rem 0.75rem', borderRadius: 8, border: '1px solid #cbd5e1', background: '#f8fafc', fontSize: '0.82rem', fontWeight: 700, color: '#0f172a', boxSizing: 'border-box' }}
-                />
-              </div>
-            </div>
-
-            {/* Action Buttons */}
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem' }}>
-              {selected.status === 'new' && (
-                <button
-                  type="button"
-                  disabled={submitting}
-                  onClick={() => runAction('start_working')}
-                  style={{ padding: '0.5rem 1rem', borderRadius: 8, border: '1px solid #bfdbfe', background: '#eff6ff', color: '#1d4ed8', fontWeight: 800, fontSize: '0.82rem', cursor: 'pointer' }}
-                >
-                  {isDe ? 'Bearbeitung starten' : 'Start working'}
-                </button>
-              )}
-              {selected.status !== 'done' && (
-                <button
-                  type="button"
-                  disabled={submitting}
-                  onClick={() => runAction('done')}
-                  style={{ padding: '0.5rem 1.15rem', borderRadius: 8, border: 'none', background: '#10b981', color: '#ffffff', fontWeight: 800, fontSize: '0.82rem', cursor: 'pointer' }}
-                >
-                  {isDe ? 'Erledigt' : 'Done'}
-                </button>
-              )}
-              <button
-                type="button"
-                disabled={submitting}
-                onClick={() => setAskModalOpen(true)}
-                style={{ padding: '0.5rem 1rem', borderRadius: 8, border: '1px solid #cbd5e1', background: '#f8fafc', color: '#0f172a', fontWeight: 800, fontSize: '0.82rem', cursor: 'pointer' }}
-              >
-                {isDe ? 'Mandant fragen' : 'Ask client'}
-              </button>
-            </div>
-
-            {/* Violet Client App Status Box */}
-            <div style={{ padding: '0.65rem 0.9rem', borderRadius: 9, background: '#f5f3ff', border: '1px solid #ddd6fe', color: '#5b21b6', fontSize: '0.8rem', fontWeight: 700 }}>
-              {isDe ? 'Der Mandant sieht in der App:' : 'The client sees in the app:'}{' '}
-              <span style={{ fontWeight: 900 }}>{selected.client_app_status_text}</span>
-            </div>
-
-            {/* History */}
-            <div>
-              <div style={{ fontSize: '0.76rem', fontWeight: 800, color: '#64748b', marginBottom: 6 }}>
-                {isDe ? 'Verlauf' : 'History'}
-              </div>
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
-                {selected.history.map((h, i) => (
-                  <div key={i} style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: '0.78rem', color: '#334155' }}>
-                    <span style={{ width: 8, height: 8, borderRadius: '50%', background: i === 0 ? '#10b981' : '#94a3b8' }} />
-                    <span style={{ color: '#64748b', fontWeight: 700 }}>{formatShortTs(h.timestamp)}</span>
-                    <span style={{ fontWeight: 700 }}>{h.action}</span>
-                    <span style={{ color: '#94a3b8' }}>· {h.actor}</span>
-                  </div>
-                ))}
-              </div>
-            </div>
           </div>
-        ) : null}
+        ) : (
+          <div style={{ ...card, padding: '2rem', textAlign: 'center', color: '#64748b' }}>{isDe ? 'Eintrag links wählen.' : 'Choose an item on the left.'}</div>
+        )}
       </div>
 
-      {/* Ask Client Modal */}
-      {askModalOpen && selected && (
-        <div style={{ position: 'fixed', inset: 0, background: 'rgba(15, 23, 42, 0.5)', zIndex: 9999, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '1rem' }}>
-          <div style={{ background: '#ffffff', borderRadius: '1rem', width: '100%', maxWidth: 420, padding: '1.25rem' }}>
-            <h3 style={{ margin: '0 0 0.75rem', fontSize: '1rem', fontWeight: 900 }}>
-              {isDe ? 'Rückfrage an Mandant senden' : 'Ask client'}
-            </h3>
-            <textarea
-              rows={3}
-              value={queryText}
-              onChange={(e) => setQueryText(e.target.value)}
-              placeholder={isDe ? 'Nachricht eingeben...' : 'Enter message for client...'}
-              style={{ width: '100%', padding: '0.6rem', borderRadius: 8, border: '1px solid #cbd5e1', fontSize: '0.84rem', boxSizing: 'border-box' }}
-            />
-            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: '0.75rem' }}>
-              <button type="button" onClick={() => setAskModalOpen(false)} style={{ padding: '0.45rem 0.9rem', borderRadius: 8, border: '1px solid #cbd5e1', background: '#ffffff', fontWeight: 700, cursor: 'pointer' }}>
+      {askOpen && selected && (
+        <div style={{ position: 'fixed', inset: 0, background: 'rgba(15,23,42,0.45)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1000, padding: '1rem' }} onClick={() => !submitting && setAskOpen(false)}>
+          <div style={{ ...card, padding: '1.25rem', width: '100%', maxWidth: 480, display: 'flex', flexDirection: 'column', gap: 10 }} onClick={(e) => e.stopPropagation()}>
+            <div style={{ fontWeight: 900, fontSize: '1.05rem' }}>{isDe ? 'Rückfrage an den Mandanten' : 'Query to the client'}</div>
+            <div style={{ fontSize: '0.82rem', color: '#64748b' }}>
+              {isDe ? 'Erscheint im roten Kasten beim Brief in der App. Der Mandant antwortet mit Text und/oder Datei.' : 'Shown in the red box on the letter in the app. The client answers with text and/or a file.'}
+            </div>
+            <textarea value={queryText} onChange={(e) => setQueryText(e.target.value)} rows={4} style={{ padding: '0.6rem', borderRadius: '0.6rem', border: '1px solid #cbd5e1', fontFamily: 'inherit' }} />
+            <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
+              <button type="button" style={btn('#ffffff', '#0f172a', '1px solid #e2e8f0')} onClick={() => setAskOpen(false)}>
                 {isDe ? 'Abbrechen' : 'Cancel'}
               </button>
-              <button
-                type="button"
-                onClick={() => runAction('ask_client', { query_message: queryText })}
-                style={{ display: 'inline-flex', alignItems: 'center', gap: 5, padding: '0.45rem 1rem', borderRadius: 8, border: 'none', background: '#2563eb', color: '#ffffff', fontWeight: 800, cursor: 'pointer' }}
-              >
-                <Send size={13} /> {isDe ? 'Senden' : 'Send'}
+              <button type="button" disabled={submitting || !queryText.trim()} style={btn('#b45309', '#ffffff')} onClick={() => runAction('ask_client', { query_message: queryText })}>
+                {isDe ? 'Senden' : 'Send'}
               </button>
             </div>
           </div>
