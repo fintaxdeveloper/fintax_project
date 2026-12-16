@@ -878,31 +878,6 @@ export const LoginModal: React.FC<LoginModalProps> = ({ lang, onClose }) => {
                 </div>
               </div>
 
-              {/* Forgot Password Link */}
-              <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: -4 }}>
-                <a
-                  href="#forgot"
-                  onClick={(e) => {
-                    e.preventDefault();
-                    setForgotSuccess(null);
-                    setError(
-                      lang === 'de'
-                        ? 'Nur Ihr Administrator kann Ihr Passwort ändern. Bitte kontaktieren Sie FinTax.'
-                        : 'Only your administrator can change your password. Please contact FinTax.'
-                    );
-                  }}
-                  style={{
-                    fontSize: '0.8rem',
-                    color: '#64748b',
-                    textDecoration: 'none',
-                    fontWeight: 600,
-                  }}
-                  onMouseEnter={(e) => { e.currentTarget.style.color = '#0f172a'; }}
-                  onMouseLeave={(e) => { e.currentTarget.style.color = '#64748b'; }}
-                >
-                  {lang === 'de' ? 'Passwort vergessen?' : 'Forgot Password?'}
-                </a>
-              </div>
 
               {/* Bold Dark Pill Login Button */}
               <button

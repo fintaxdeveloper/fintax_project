@@ -523,8 +523,8 @@ const arData = {
 };
 
 export const translations = {
-  en: enData,
-  de: deData,
-  fa: { ...enData, ...faData },
-  ar: { ...enData, ...arData },
+    en: enData,
+    de: deData,
+    fa: { ...enData, ...faData },
+    ar: { ...enData, ...arData },
 };

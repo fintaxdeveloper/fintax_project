@@ -131,6 +131,10 @@ export const AdminPortal: React.FC<{
   };
 
   const [users, setUsers] = useState<UserItem[]>([]);
+  // Admin: set a new password for a staff/admin login
+  const [pwUser, setPwUser] = useState<UserItem | null>(null);
+  const [pwValue, setPwValue] = useState('');
+  const [pwSaving, setPwSaving] = useState(false);
   // Client opened from the client page: keep its menu on top while moving between modules.
   // Cleared when the user navigates through the sidebar.
   const [clientContext, setClientContext] = useState<{ id: string; name: string; number: string } | null>(null);
@@ -514,6 +518,36 @@ export const AdminPortal: React.FC<{
       }
     } catch (err) {
       console.error('Toggle status error:', err);
+    }
+  };
+
+  // Admin sets a new password for a STAFF / ADMIN login
+  const handleSetUserPassword = async () => {
+    const target = pwUser;
+    const pass = pwValue.trim();
+    if (!target || pass.length < 8) return;
+    setPwSaving(true);
+    try {
+      const res = await fetch(`${API_BASE}/admin/users/${encodeURIComponent(target.id)}/password`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        body: JSON.stringify({ newPassword: pass }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.ok) {
+        error(data.error || (isDe ? 'Passwort konnte nicht geändert werden.' : 'Failed to update password.'));
+        return;
+      }
+      success(isDe ? `Passwort für ${target.name} geändert.` : `Password updated for ${target.name}.`);
+      setPwUser(null);
+      setPwValue('');
+    } catch (err: any) {
+      error(err?.message || (isDe ? 'Verbindungsfehler' : 'Connection error'));
+    } finally {
+      setPwSaving(false);
     }
   };
 
@@ -1732,6 +1766,50 @@ export const AdminPortal: React.FC<{
       {/* TAB 1: USERS & ROLES */}
       {activeTab === 'USERS' && (
         <div style={{ background: '#ffffff', borderRadius: '1rem', padding: '1.5rem', border: '1px solid #e2e8f0', display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
+          {pwUser && (
+            <div
+              onClick={() => { if (!pwSaving) { setPwUser(null); setPwValue(''); } }}
+              style={{ position: 'fixed', inset: 0, background: 'rgba(15,23,42,0.45)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1000, padding: '1rem' }}
+            >
+              <div
+                onClick={(e) => e.stopPropagation()}
+                style={{ background: '#ffffff', borderRadius: '0.9rem', padding: '1.25rem', width: '100%', maxWidth: 420, display: 'flex', flexDirection: 'column', gap: '0.75rem', boxShadow: '0 20px 40px rgba(15,23,42,0.25)' }}
+              >
+                <h3 style={{ margin: 0, fontSize: '1rem', fontWeight: 800, color: '#0f172a' }}>
+                  {isDe ? 'Passwort ändern' : 'Change password'}
+                </h3>
+                <div style={{ fontSize: '0.82rem', color: '#475569' }}>
+                  <strong>{pwUser.name}</strong> · {pwUser.email} ({pwUser.role})
+                </div>
+                <input
+                  type="password"
+                  autoComplete="new-password"
+                  value={pwValue}
+                  onChange={(e) => setPwValue(e.target.value)}
+                  placeholder={isDe ? 'Neues Passwort (mind. 8 Zeichen)' : 'New password (min 8 chars)'}
+                  style={{ padding: '0.6rem 0.75rem', borderRadius: 8, border: '1px solid #cbd5e1', fontSize: '0.88rem' }}
+                />
+                <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.5rem' }}>
+                  <button
+                    type="button"
+                    disabled={pwSaving}
+                    onClick={() => { setPwUser(null); setPwValue(''); }}
+                    style={{ padding: '0.5rem 0.9rem', borderRadius: 8, border: '1px solid #cbd5e1', background: '#ffffff', cursor: 'pointer', fontWeight: 600 }}
+                  >
+                    {isDe ? 'Abbrechen' : 'Cancel'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={pwSaving || pwValue.trim().length < 8}
+                    onClick={handleSetUserPassword}
+                    style={{ padding: '0.5rem 0.9rem', borderRadius: 8, border: 'none', background: pwValue.trim().length < 8 ? '#94a3b8' : '#2563eb', color: '#ffffff', cursor: 'pointer', fontWeight: 700 }}
+                  >
+                    {pwSaving ? (isDe ? 'Speichern…' : 'Saving…') : (isDe ? 'Speichern' : 'Save')}
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.5rem', flexWrap: 'wrap', gap: '0.5rem' }}>
             <div>
               <h2 style={{ fontSize: '1.125rem', fontWeight: 700, margin: 0, color: '#0f172a' }}>
@@ -1848,6 +1926,29 @@ export const AdminPortal: React.FC<{
                             <Eye size={13} />
                             {isDe ? 'Belege einsehen' : 'View Docs'}
                           </button>
+
+                          {(u.role === 'STAFF' || u.role === 'ADMIN') && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setPwValue('');
+                                setPwUser(u);
+                              }}
+                              style={{
+                                background: 'none',
+                                border: '1px solid #cbd5e1',
+                                padding: '0.35rem 0.6rem',
+                                borderRadius: '0.375rem',
+                                fontSize: '0.75rem',
+                                cursor: 'pointer',
+                                color: '#1d4ed8',
+                                fontWeight: 600,
+                              }}
+                            >
+                              {isDe ? 'Passwort' : 'Password'}
+                            </button>
+                          )}
 
                           <button
                             type="button"
@@ -2014,6 +2115,28 @@ export const AdminPortal: React.FC<{
                       <Eye size={14} />
                       {isDe ? 'Belege' : 'View Docs'}
                     </button>
+                    {(u.role === 'STAFF' || u.role === 'ADMIN') && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setPwValue('');
+                          setPwUser(u);
+                        }}
+                        style={{
+                          background: '#ffffff',
+                          border: '1px solid #cbd5e1',
+                          padding: '8px 10px',
+                          borderRadius: '8px',
+                          fontSize: '0.78rem',
+                          cursor: 'pointer',
+                          color: '#1d4ed8',
+                          fontWeight: 700,
+                        }}
+                      >
+                        {isDe ? 'Passwort' : 'Password'}
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={(e) => {

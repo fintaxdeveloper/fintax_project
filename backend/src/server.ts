@@ -7547,6 +7547,25 @@ app.post('/api/admin/users', async (req, res) => {
   }
 });
 
+// POST /api/admin/users/:id/password - Admin sets a new password for a STAFF/ADMIN login
+app.post('/api/admin/users/:id/password', requireAuth, requireRole('ADMIN'), async (req: AuthenticatedRequest, res) => {
+  try {
+    const ip = req.ip || req.socket.remoteAddress || '127.0.0.1';
+    const result = await adminService.adminSetUserPassword(
+      String(req.params.id || ''),
+      String(req.body?.newPassword || ''),
+      req.user?.id || 'admin',
+      ip
+    );
+    if (!result.success) {
+      return res.status(400).json({ ok: false, error: result.error });
+    }
+    return res.json({ ok: true, message: 'Password updated successfully.' });
+  } catch (err: any) {
+    return res.status(500).json({ ok: false, error: err?.message || 'Failed to update password' });
+  }
+});
+
 // PUT /api/admin/users/:id - Update user account (name, role, status, password)
 app.put('/api/admin/users/:id', async (req, res) => {
   try {

@@ -267,7 +267,8 @@ export const AdminCrmPanel: React.FC<{
         url = `${API_BASE}/admin/crm/${encodeURIComponent(detail.client_id)}/appointments`;
         body = {
           title: apptTitle,
-          date_iso: apptDate,
+          // browser local time (Berlin) -> real UTC instant, so the server TZ does not shift the slot
+          date_iso: isNaN(new Date(apptDate).getTime()) ? apptDate : new Date(apptDate).toISOString(),
           channel: apptChannel,
           assignee: formAssignee,
         };

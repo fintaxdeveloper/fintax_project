@@ -410,9 +410,10 @@ export const adminService = {
     const userRes = await pool.query(
       `SELECT id, email, client_number
        FROM users
-       WHERE LOWER(id) = ANY($1)
+       WHERE role = 'CLIENT'
+         AND (LOWER(id) = ANY($1)
           OR LOWER(TRIM(COALESCE(client_number, ''))) = ANY($1)
-          OR LOWER(TRIM(email)) = ANY($1)
+          OR LOWER(TRIM(email)) = ANY($1))
        LIMIT 1`,
       [keys]
     );
@@ -435,6 +436,39 @@ export const adminService = {
     });
 
     return { success: true, userId: target.id };
+  },
+
+  // 1c-2. Admin sets the password of a STAFF / ADMIN login (User Management)
+  async adminSetUserPassword(
+    userId: string,
+    newPassword: string,
+    actorId = 'admin',
+    ip = '127.0.0.1'
+  ): Promise<{ success: boolean; error?: string }> {
+    const cleanId = String(userId || '').trim();
+    const cleanPass = String(newPassword || '');
+    if (!cleanId) return { success: false, error: 'User id required.' };
+    if (cleanPass.length < 8) {
+      return { success: false, error: 'Password must be at least 8 characters.' };
+    }
+    const userRes = await pool.query(
+      `SELECT id, email, role FROM users WHERE id = $1 AND role IN ('STAFF', 'ADMIN') LIMIT 1`,
+      [cleanId]
+    );
+    if (userRes.rows.length === 0) {
+      return { success: false, error: 'Staff/admin user not found.' };
+    }
+    const target = userRes.rows[0];
+    await pool.query('UPDATE users SET password_hash = $1 WHERE id = $2', [
+      authService.hashPassword(cleanPass),
+      target.id,
+    ]);
+    await this.recordAudit(actorId, 'ADMIN_SET_USER_PASSWORD', 'AUTH', ip, {
+      target_user_id: target.id,
+      target_email: target.email,
+      target_role: target.role,
+    });
+    return { success: true };
   },
 
   // 1d. Accept Privacy Notice (PDF: GDPR privacy acceptance)
