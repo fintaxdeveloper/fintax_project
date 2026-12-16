@@ -815,6 +815,8 @@ export const exportService = {
     let openingBalance: number | undefined;
     let holderInGruendung = false;
     let closingBalance: number | undefined;
+    /** Bank closing balance of the previous month's statement(s) — continuity check (warning only). */
+    let priorMonthClosingBalance: number | undefined;
 
     const activeLock = !opts.ignoreLock ? monthLockService.getLock(doc.client_id, yearNum, monthNum) : null;
     let kasseOpeningBalance = clientRulesService.getStartingBalance(doc.client_id, yearNum, '1000') || 0;
@@ -1032,6 +1034,34 @@ export const exportService = {
               0
             );
             closingBalance = Math.round((openingBalance + sumDelta) * 100) / 100;
+          }
+          // Continuity: previous month's statement closing balance (same client, same rules as this month).
+          try {
+            const prevYear = monthNum === 1 ? yearNum - 1 : yearNum;
+            const prevMonth = monthNum === 1 ? 12 : monthNum - 1;
+            const prevBankMap = new Map<string, DocumentRecord>();
+            for (const pd of allDocs) {
+              if (pd.is_duplicate || !pd.extracted_data) continue;
+              if (doc.client_id && pd.client_id !== doc.client_id) continue;
+              if (!isBankStmt(pd)) continue;
+              const pr = googleDriveService.resolveYearAndMonth(pd.extracted_data.invoice_date, pd.original_filename);
+              if (Number(pr.year) !== prevYear || pr.monthNum !== prevMonth) continue;
+              prevBankMap.set(getBankDocDedupKey(pd), pd);
+            }
+            const prevBankDocs = Array.from(prevBankMap.values());
+            const prevWithBalances = prevBankDocs.filter(
+              (pd) => typeof pd.extracted_data?.opening_balance === 'number' && typeof pd.extracted_data?.closing_balance === 'number'
+            );
+            if (prevBankDocs.length > 0 && prevWithBalances.length === prevBankDocs.length) {
+              const prevOpening = Number(prevWithBalances[0].extracted_data!.opening_balance);
+              const prevDelta = prevWithBalances.reduce(
+                (s, pd) => s + (Number(pd.extracted_data!.closing_balance) - Number(pd.extracted_data!.opening_balance)),
+                0
+              );
+              priorMonthClosingBalance = Math.round((prevOpening + prevDelta) * 100) / 100;
+            }
+          } catch (prevErr) {
+            console.warn(`[Bank Continuity] prior-month balance for ${yearNum}-${monthPadded} could not be read:`, (prevErr as Error)?.message || prevErr);
           }
           // Track 1: Bank Statement is the Single Source of Truth for Konto 1200
           // Use occurrence-indexed keys per statement document so two separate same-day same-amount
@@ -3387,6 +3417,7 @@ export const exportService = {
       isKasseOnlyMonth,
       openingBalance,
       closingBalance,
+      priorMonthClosingBalance,
       bankReconciliation: (doc.extracted_data as any)?.bank_reconciliation || (allDocs.find((d) => (d.extracted_data as any)?.bank_reconciliation)?.extracted_data as any)?.bank_reconciliation,
       kasseOpeningBalance,
       vinUnresolved,

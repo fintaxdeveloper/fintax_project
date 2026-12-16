@@ -213,6 +213,8 @@ export interface AnalyzeContext {
   isKasseOnlyMonth?: boolean;
   openingBalance?: number;
   closingBalance?: number;
+  /** Bank closing balance of the previous month's statement(s) (continuity check, warning only) */
+  priorMonthClosingBalance?: number;
   kasseOpeningBalance?: number;
   vinUnresolved: Set<BookingItem>;
   lineKeys: Map<BookingItem, string>;
@@ -1893,6 +1895,24 @@ Return ONLY JSON: { "results": [ { "id": 0, "gegenkonto": "....", "confidence": 
           hint: 'Opening/closing balance could not be read from the statement — please verify manually.',
         });
       }
+    }
+    // Bank continuity: this month's opening balance must equal last month's closing balance
+    // (a gap means a statement page or a whole month is missing). Warning only — never blocks the export.
+    if (ctx.hasBankStatement && ctx.openingBalance !== undefined && ctx.priorMonthClosingBalance !== undefined) {
+      const prevClose = round2(ctx.priorMonthClosingBalance);
+      const thisOpen = round2(ctx.openingBalance);
+      const contOk = Math.abs(thisOpen - prevClose) < 0.05;
+      checks.push({
+        id: 'BANK_CONTINUITY',
+        label: 'Bank-Anfangssaldo = Endsaldo Vormonat',
+        status: contOk ? 'PASS' : 'WARN',
+        critical: false,
+        value: `${thisOpen.toFixed(2)} €`,
+        expected: `${prevClose.toFixed(2)} € (Endsaldo Vormonat)`,
+        hint: contOk
+          ? undefined
+          : `Bank-Anfangssaldo ≠ Vormonat Endsaldo (Differenz ${round2(thisOpen - prevClose).toFixed(2)} €). Fehlt ein Kontoauszug oder eine Seite zwischen den Monaten?`,
+      });
     }
     checks.push({
       id: 'TRANSIT_1360',
