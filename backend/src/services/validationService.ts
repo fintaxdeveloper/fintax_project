@@ -109,8 +109,12 @@ export const validationService = {
     for (const other of existingDocs) {
       if (other.id === currentDocId) continue;
 
-      // 1. Exact file checksum match
-      if (currentChecksum && other.file_checksum && currentChecksum === other.file_checksum) {
+      // 1. Exact file checksum match – against the ORIGINAL upload only: an earlier duplicate copy or an upload whose
+      //    processing failed / never finished does not block a new upload of the same file
+      const otherFailedOrStuck =
+        other.processing_status === 'failed' ||
+        ((other.status as string) === 'PROCESSING' && !other.extracted_data);
+      if (currentChecksum && other.file_checksum && currentChecksum === other.file_checksum && !other.is_duplicate && !otherFailedOrStuck) {
         duplicateIssues.push({
           field: 'duplicate_file',
           message: `Identische Datei bereits vorhanden: Diese Datei wurde bereits hochgeladen (Dokument-ID: ${other.id}, Datei: "${other.original_filename}").`,

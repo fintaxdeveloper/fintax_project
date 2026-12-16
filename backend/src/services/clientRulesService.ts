@@ -61,6 +61,8 @@ class ClientRulesService {
     path.resolve(process.cwd(), '../../storage/rules'),
   ];
   private lastRulesMtime = 0;
+  /** Company names from the client master data (client_dossiers), used when a client has no rules file */
+  private fallbackCompanyNames: Map<string, string> = new Map();
 
   constructor() {
     this.reloadAllRules();
@@ -156,7 +158,25 @@ class ClientRulesService {
   }
 
   public getClientSettings(clientId?: string): ClientSettings {
-    return this.getRules(clientId)?.client_settings || {};
+    const own = this.getRules(clientId)?.client_settings;
+    if (own) return own;
+    // No rules file: at least know the client's OWN company name (from Stammdaten), so the client's own
+    // letterhead / address on a receipt is never taken as the supplier and own sales invoices are recognised.
+    const name = clientId ? this.fallbackCompanyNames.get(clientId.toLowerCase()) : undefined;
+    return name ? { company_name: name } : {};
+  }
+
+  /** Called by the server with { client_id -> company name } from the client master data. */
+  public setFallbackCompanyNames(names: Map<string, string>): void {
+    const next = new Map<string, string>();
+    for (const [id, name] of names) {
+      const clean = String(name || '').trim();
+      // too short / generic names would mark almost any document as "own"
+      if (id && clean.replace(/\s*(?:gmbh|ug|ag|kg|ohg|gbr|e\.?\s*k\.?)\b\.?/gi, '').trim().length >= 4) {
+        next.set(id.toLowerCase(), clean);
+      }
+    }
+    this.fallbackCompanyNames = next;
   }
 
   public isEuDealer(clientId: string | undefined, text: string): boolean {

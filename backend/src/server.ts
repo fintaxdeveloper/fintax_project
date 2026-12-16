@@ -3757,6 +3757,14 @@ app.post('/api/documents/upload', upload.single('document'), async (req, res) =>
             : `Document processed via OCR & AI -> SKR03 CSV saved in ${driveTargetFolder}`,
         document: updated,
         is_duplicate: isDuplicate,
+        // where the identical earlier upload sits, so the client portal can say "already uploaded for 12/2024"
+        duplicate_of: (() => {
+          const origId = isDuplicate ? String(updated?.duplicate_of_id || '') : '';
+          const orig = origId ? dbService.getById(origId) : undefined;
+          if (!orig) return null;
+          const ym = String(orig.relative_path || '').replace(/\\/g, '/').match(/\/(20\d{2})\/(\d{2})\//);
+          return { id: orig.id, filename: orig.original_filename, year: ym ? Number(ym[1]) : null, month: ym ? Number(ym[2]) : null };
+        })(),
         relative_folder: finalRelativeFolder,
         review_report: reviewReport,
         pipeline_summary: {
@@ -8151,6 +8159,26 @@ app.listen(PORT, async () => {
   await adminPayrollService.initTables();
   await fintaxInvoiceService.initTables();
   await contractService.initTables();
+  // Own company name for clients without a rules file (from the client master data), refreshed every 10 min
+  const refreshOwnCompanyNames = async () => {
+    try {
+      const names = new Map<string, string>();
+      const users = await pool.query(`SELECT id, name FROM users WHERE role = 'CLIENT'`);
+      for (const u of users.rows) if (u.id && u.name) names.set(String(u.id), String(u.name));
+      try {
+        const dossiers = await pool.query(`SELECT client_id, name FROM client_dossiers`);
+        for (const d of dossiers.rows) if (d.client_id && d.name) names.set(String(d.client_id), String(d.name));
+      } catch {
+        // dossier table may not exist yet
+      }
+      clientRulesService.setFallbackCompanyNames(names);
+    } catch (e: any) {
+      console.warn('[ClientRules] own company names not loaded:', e?.message || e);
+    }
+  };
+  await refreshOwnCompanyNames();
+  setInterval(() => void refreshOwnCompanyNames(), 10 * 60 * 1000);
+
   try {
     const allDocsOnStartup = dbService.getAll();
     const clientIds = Array.from(new Set(allDocsOnStartup.map((d) => d.client_id).filter(Boolean))) as string[];
@@ -8186,6 +8214,28 @@ app.listen(PORT, async () => {
         console.log(`[Re-Index] ${d.original_filename}: ${recs.length} Beleg record(s) in ${((Date.now() - t0) / 1000).toFixed(1)} s`);
       }
     }
+    // Uploads that were still "processing" when the server stopped can never finish (the work ran in the old
+    // process). Mark them failed so the portal stops showing "Reading…" forever and the client can upload again.
+    try {
+      const staleBefore = Date.now() - 10 * 60 * 1000;
+      let staleCount = 0;
+      for (const d of dbService.getAll()) {
+        const stuck = d.processing_status === 'processing' || (d.status === 'PROCESSING' && !d.extracted_data);
+        if (!stuck || d.is_duplicate) continue;
+        const uploadedMs = Date.parse(String(d.uploaded_at || ''));
+        if (Number.isFinite(uploadedMs) && uploadedMs > staleBefore) continue;
+        dbService.update(d.id, {
+          status: 'NEEDS_ATTENTION',
+          processing_status: 'failed',
+          processing_error: 'Verarbeitung abgebrochen – bitte Datei erneut hochladen',
+        });
+        staleCount++;
+      }
+      if (staleCount > 0) console.log(`[Startup] ${staleCount} unfinished upload(s) marked as failed (re-upload possible).`);
+    } catch (staleErr: any) {
+      console.warn('[Startup] stale upload check:', staleErr?.message || staleErr);
+    }
+
     // SPEED: in local test mode (Drive OFF) the full re-export of every document at startup blocked the server
     // for many minutes, so uploads right after `npm start` hung. Opt in with FINTAX_STARTUP_SYNC=true.
     const skipStartupSync =

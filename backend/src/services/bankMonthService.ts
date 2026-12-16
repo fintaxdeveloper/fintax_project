@@ -189,6 +189,10 @@ export interface BankReceiptView {
   amount: number;
   status: 'matched' | 'problem';
   problem_reason: string | null;
+  /** linked = paid by bank line(s) of this statement; elsewhere = booked another way (cash / open item); unlinked = only read */
+  link_status?: 'linked' | 'elsewhere' | 'unlinked';
+  /** bank lines this receipt is matched to, e.g. "29/05 -152.89" */
+  linked_lines?: string[];
 }
 export interface BankMonthView {
   month_key: string;
@@ -358,6 +362,7 @@ export const bankMonthService = {
       const entries: BankEntryView[] = [];
       const usedReceiptIds = new Set<string>();
       const bookedElsewhere = new Set<string>();
+      const linkedLines = new Map<string, string[]>();
       const problemReceipts = new Map<string, string>();
 
       if (stmts.length > 0) {
@@ -447,7 +452,13 @@ export const bankMonthService = {
           let reason: string | null = null;
 
           if (mb) {
-            for (const r of allReceipts) if (sameBeleg(mb, r)) usedReceiptIds.add(r.id);
+            for (const r of allReceipts) {
+              if (!sameBeleg(mb, r)) continue;
+              usedReceiptIds.add(r.id);
+              const list = linkedLines.get(r.id) || [];
+              list.push(`${ddmmToLabel(it.belegdatum)} ${signed.toFixed(2)}`);
+              linkedLines.set(r.id, list);
+            }
             if (mb.doubleReadMismatch && !mb.amountConfirmed) {
               status = 'problem';
               reason = 'receipt is hard to read – please upload a clearer copy';
@@ -512,6 +523,8 @@ export const bankMonthService = {
             amount: round2(isSale ? Number(r.amount) || 0 : -(Number(r.amount) || 0)),
             status: prob || unreadable || (checkPossible && !matched) ? 'problem' : 'matched',
             problem_reason: prob || unreadable || (checkPossible && !matched ? 'matches no transaction on the statement' : null),
+            link_status: usedReceiptIds.has(r.id) ? 'linked' : bookedElsewhere.has(r.id) ? 'elsewhere' : 'unlinked',
+            linked_lines: linkedLines.get(r.id) || [],
           } as BankReceiptView;
         })
         .sort((a, b) => a.date.localeCompare(b.date));

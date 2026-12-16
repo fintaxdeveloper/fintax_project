@@ -40,6 +40,8 @@ interface BankReceipt {
   status: string;
   problem_reason?: string | null;
   processing_status?: string | null;
+  link_status?: 'linked' | 'elsewhere' | 'unlinked';
+  linked_lines?: string[];
 }
 
 interface BankMonth {
@@ -130,27 +132,46 @@ function UploadDialog({ isDe, clientId, account, initialMonth, initialYear, forc
   const [note, setNote] = useState('');
   const [busy, setBusy] = useState(false);
   const [classifying, setClassifying] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [warnings, setWarnings] = useState<string[] | null>(null);
   const months = isDe ? MONTHS_DE : MONTHS_EN;
   const nowYear = new Date().getFullYear();
   const years = [nowYear - 3, nowYear - 2, nowYear - 1, nowYear, nowYear + 1];
 
   const pickFile = async (f: File | null) => {
     setFile(f);
-    if (!f || forcedType) return;
+    setNotice(null);
+    setWarnings(null);
+    if (!f) return;
     setClassifying(true);
     const fd = new FormData();
     fd.append('file', f, f.name);
     const r = await apiUpload('/bank/classify-upload', fd);
     setClassifying(false);
-    const detected = String(r.data?.detected_type || '');
-    if (detected === 'statement' || detected === 'receipt') setType(detected);
-    else {
-      const lower = f.name.toLowerCase();
-      setType(lower.includes('kontoauszug') || lower.includes('statement') || lower.endsWith('.csv') ? 'statement' : 'receipt');
+    const lower = f.name.toLowerCase();
+    const byName: 'statement' | 'receipt' =
+      lower.includes('kontoauszug') || lower.includes('statement') || lower.endsWith('.csv') ? 'statement' : 'receipt';
+    const raw = String(r.data?.detected_type || '');
+    const detected: 'statement' | 'receipt' = raw === 'statement' || raw === 'receipt' ? raw : byName;
+    // Even when the dialog was opened as "Add receipt" / "Bank statement": a file that clearly is the other kind
+    // is switched, so a statement never ends up as a receipt (it would be missing for the month).
+    if (detected !== type) {
+      setType(detected);
+      if (forcedType) {
+        setNotice(
+          detected === 'statement'
+            ? isDe
+              ? 'Diese Datei ist ein Kontoauszug – sie wird als Kontoauszug hochgeladen.'
+              : 'This file is a bank statement – it will be uploaded as a statement.'
+            : isDe
+              ? 'Diese Datei sieht aus wie ein Beleg – sie wird als Beleg hochgeladen.'
+              : 'This file looks like a receipt – it will be uploaded as a receipt.'
+        );
+      }
     }
   };
 
-  const doUpload = async () => {
+  const doUpload = async (confirmed = false) => {
     if (!file) return;
     setBusy(true);
     const mm = String(month).padStart(2, '0');
@@ -171,6 +192,8 @@ function UploadDialog({ isDe, clientId, account, initialMonth, initialYear, forc
     fd.append('year', String(year));
     fd.append('month', mm);
     if (note.trim()) fd.append('notes', note.trim());
+    // server checks that the file's dates fit the chosen month (statement period / receipt dates)
+    fd.append('require_confirmation', confirmed ? 'false' : 'true');
     fd.append('document', file, cleanName);
     const r = await apiUpload('/documents/upload', fd);
     setBusy(false);
@@ -178,8 +201,24 @@ function UploadDialog({ isDe, clientId, account, initialMonth, initialYear, forc
       error(r.data?.error || (isDe ? 'Upload fehlgeschlagen' : 'Upload failed'));
       return;
     }
+    if (r.data?.requires_confirmation && Array.isArray(r.data?.warnings) && r.data.warnings.length > 0) {
+      setWarnings(r.data.warnings.map((w: any) => String(w)));
+      return;
+    }
     const doc = r.data?.document;
     const docId = String((doc && doc.id) || r.data?.document_id || r.data?.id || '');
+    if (r.data?.is_duplicate) {
+      const d = r.data?.duplicate_of;
+      const where =
+        d && d.month && d.year ? ` (${isDe ? MONTHS_DE[d.month - 1] : MONTHS_EN[d.month - 1]} ${d.year})` : '';
+      error(
+        isDe
+          ? `Diese Datei wurde bereits hochgeladen${where}. Sie wird nicht doppelt gezählt. Falls der Monat falsch ist, schreiben Sie FinTax.`
+          : `This file was already uploaded${where}. It is not counted twice. If the month is wrong, please tell FinTax.`
+      );
+      onClose(docId || undefined);
+      return;
+    }
     success(isDe ? 'Hochgeladen – wird gelesen…' : 'Uploaded – being read…');
     onClose(docId || undefined);
   };
@@ -202,7 +241,7 @@ function UploadDialog({ isDe, clientId, account, initialMonth, initialYear, forc
             onChange={(e) => pickFile(e.target.files?.[0] || null)}
           />
         </label>
-        {!forcedType && (
+        {(!forcedType || notice) && (
           <div style={{ display: 'flex', gap: 8 }}>
             {(['statement', 'receipt'] as const).map((t) => (
               <button
@@ -217,15 +256,18 @@ function UploadDialog({ isDe, clientId, account, initialMonth, initialYear, forc
           </div>
         )}
         {classifying && <div style={{ fontSize: 12, color: C.text2 }}>{isDe ? 'Erkenne Dokumenttyp…' : 'Detecting document type…'}</div>}
+        {notice && (
+          <div style={{ fontSize: 12.5, color: '#0369a1', background: '#e0f2fe', borderRadius: 10, padding: '8px 10px', fontWeight: 600 }}>{notice}</div>
+        )}
         <div style={{ display: 'flex', gap: 8 }}>
-          <select value={month} onChange={(e) => setMonth(Number(e.target.value))} style={inputStyle}>
+          <select value={month} onChange={(e) => { setMonth(Number(e.target.value)); setWarnings(null); }} style={inputStyle}>
             {months.map((m, i) => (
               <option key={m} value={i + 1}>
                 {m}
               </option>
             ))}
           </select>
-          <select value={year} onChange={(e) => setYear(Number(e.target.value))} style={inputStyle}>
+          <select value={year} onChange={(e) => { setYear(Number(e.target.value)); setWarnings(null); }} style={inputStyle}>
             {years.map((y) => (
               <option key={y} value={y}>
                 {y}
@@ -240,11 +282,29 @@ function UploadDialog({ isDe, clientId, account, initialMonth, initialYear, forc
           placeholder={isDe ? 'Notiz an FinTax (optional)' : 'Note to FinTax (optional)'}
           style={{ ...inputStyle, resize: 'vertical' }}
         />
-        <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
+        {warnings && (
+          <div style={{ fontSize: 12.5, color: '#92400e', background: '#fffbeb', border: '1px solid #fde68a', borderRadius: 10, padding: '8px 10px' }}>
+            <div style={{ fontWeight: 800, marginBottom: 4 }}>{isDe ? 'Bitte prüfen:' : 'Please check:'}</div>
+            {warnings.map((w, i) => (
+              <div key={i}>• {w}</div>
+            ))}
+            <div style={{ marginTop: 6 }}>
+              {isDe
+                ? 'Wählen Sie oben den richtigen Monat und laden Sie erneut hoch – oder laden Sie trotzdem hoch.'
+                : 'Choose the right month above and upload again – or upload anyway.'}
+            </div>
+          </div>
+        )}
+        <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end', flexWrap: 'wrap' }}>
           <button type="button" style={btnSmall} disabled={busy} onClick={() => onClose()}>
             {isDe ? 'Abbrechen' : 'Cancel'}
           </button>
-          <button type="button" style={{ ...btnPrimary, opacity: !file || busy ? 0.6 : 1 }} disabled={!file || busy} onClick={doUpload}>
+          {warnings && (
+            <button type="button" style={btnSmall} disabled={!file || busy} onClick={() => doUpload(true)}>
+              {isDe ? 'Trotzdem hochladen' : 'Upload anyway'}
+            </button>
+          )}
+          <button type="button" style={{ ...btnPrimary, opacity: !file || busy ? 0.6 : 1 }} disabled={!file || busy} onClick={() => doUpload(false)}>
             {busy ? (isDe ? 'Lade hoch…' : 'Uploading…') : isDe ? 'Hochladen' : 'Upload'}
           </button>
         </div>
@@ -520,12 +580,36 @@ function MonthCard({ isDe, month: m, open, onToggle, onUpload, onAnswer, onSendQ
               {m.receipts.length === 0 && <div style={{ fontSize: 13, color: C.text2, padding: '8px 0' }}>{isDe ? 'Noch keine Belege.' : 'No receipts yet.'}</div>}
               {m.receipts.map((r) => (
                 <div key={r.id} style={{ display: 'flex', gap: 10, alignItems: 'center', padding: '8px 2px', borderBottom: `1px solid ${C.border}` }}>
-                  <span style={{ color: r.status === 'problem' ? C.amber : C.green, fontWeight: 900 }}>{r.status === 'problem' ? '⚠' : '✓'}</span>
+                  {/* ✓ = paid by a bank line of this statement · 📄 = read, not (yet) linked to a bank line · ⚠ = problem */}
+                  <span
+                    title={
+                      r.status === 'problem'
+                        ? 'Problem'
+                        : r.link_status === 'linked'
+                          ? isDe ? 'Gelesen und mit Bankbuchung verknüpft' : 'Read and matched to a bank transaction'
+                          : isDe ? 'Gelesen, noch keiner Bankbuchung zugeordnet' : 'Read, not matched to a bank transaction yet'
+                    }
+                    style={{ color: r.status === 'problem' ? C.amber : r.link_status === 'linked' ? C.green : C.text2, fontWeight: 900 }}
+                  >
+                    {r.status === 'problem' ? '⚠' : r.link_status === 'linked' ? '✓' : '📄'}
+                  </span>
                   <div style={{ flex: 1, minWidth: 0 }}>
                     <div style={{ fontSize: 13.5, color: C.text, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                       {r.date} · {r.filename}
                     </div>
                     {r.status === 'problem' && r.problem_reason && <div style={{ fontSize: 11.5, color: C.amber }}>{r.problem_reason}</div>}
+                    {r.status !== 'problem' && r.link_status === 'linked' && (r.linked_lines || []).length > 0 && (
+                      <div style={{ fontSize: 11.5, color: C.green }}>
+                        {isDe ? 'Bank: ' : 'Bank: '}
+                        {(r.linked_lines || []).join(' · ')} €
+                      </div>
+                    )}
+                    {r.status !== 'problem' && r.link_status === 'elsewhere' && (
+                      <div style={{ fontSize: 11.5, color: C.text2 }}>{isDe ? 'Anders gebucht (Kasse / offener Posten)' : 'Booked another way (cash / open item)'}</div>
+                    )}
+                    {r.status !== 'problem' && r.link_status === 'unlinked' && (
+                      <div style={{ fontSize: 11.5, color: C.text2 }}>{isDe ? 'Gelesen – noch keiner Bankbuchung zugeordnet' : 'Read – not matched to a bank transaction yet'}</div>
+                    )}
                     {r.processing_status === 'processing' && <div style={{ fontSize: 11.5, color: '#0369a1' }}>{isDe ? 'Wird gelesen…' : 'Reading…'}</div>}
                   </div>
                   <div style={{ fontWeight: 700, fontSize: 13.5, whiteSpace: 'nowrap' }}>{r.amount.toFixed(2)} €</div>
@@ -652,7 +736,18 @@ function AccountMonths({ isDe, clientId, account }: { isDe: boolean; clientId: s
         <div style={{ flex: 1, fontSize: 13, color: C.text2 }}>
           {isDe ? 'Monat antippen, um Auszug und Belege zu sehen.' : 'Tap a month to see statement and receipts.'}
         </div>
-        <button type="button" style={btnPrimary} onClick={() => setUpload({ month: now.getMonth() + 1, year: now.getFullYear() })}>
+        <button
+          type="button"
+          style={btnPrimary}
+          onClick={() => {
+            if (openKey) {
+              setUpload(ymOf(openKey));
+            } else {
+              const prev = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+              setUpload({ month: prev.getMonth() + 1, year: prev.getFullYear() });
+            }
+          }}
+        >
           + {isDe ? 'Hochladen' : 'Upload'}
         </button>
       </div>
