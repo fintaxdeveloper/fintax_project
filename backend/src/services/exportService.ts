@@ -1501,8 +1501,14 @@ export const exportService = {
                   const amtDiff = Math.abs((Number(b.amount) || 0) - r.amount);
                   if (amtDiff >= 0.50) continue;
                   const res = lineMatchesDoc(b);
-                  if (res.ok && res.score > bestScore) {
-                    bestScore = res.score;
+                  // Same score (e.g. two "ARAL 8,99" lines for two Aral receipts): the line closest to the receipt date wins.
+                  // The date bonus is < 1 point, so it never beats a stronger identity match.
+                  const rDt = parseInt((r.belegdatum || '').slice(2, 4), 10) * 31 + parseInt((r.belegdatum || '').slice(0, 2), 10);
+                  const bDt = parseInt((b.belegdatum || '').slice(2, 4), 10) * 31 + parseInt((b.belegdatum || '').slice(0, 2), 10);
+                  const dateBonus = Number.isFinite(rDt) && Number.isFinite(bDt) ? (60 - Math.min(Math.abs(rDt - bDt), 60)) / 100 : 0;
+                  const effScore = res.score + dateBonus;
+                  if (res.ok && effScore > bestScore) {
+                    bestScore = effScore;
                     bestIdx = idx;
                     bestBy = res.by;
                   }
