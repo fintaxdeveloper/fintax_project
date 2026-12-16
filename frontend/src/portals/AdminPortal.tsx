@@ -1901,32 +1901,6 @@ export const AdminPortal: React.FC<{
                       </td>
                       <td style={{ padding: '0.75rem 1rem', textAlign: 'right' }}>
                         <div style={{ display: 'flex', gap: '0.5rem', justifyContent: 'flex-end', alignItems: 'center' }}>
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              setSelectedClientForDocs(u);
-                              resetDocFilters();
-                            }}
-                            style={{
-                              background: '#2563eb',
-                              color: '#ffffff',
-                              border: 'none',
-                              padding: '0.35rem 0.75rem',
-                              borderRadius: '0.375rem',
-                              fontSize: '0.75rem',
-                              fontWeight: 700,
-                              cursor: 'pointer',
-                              display: 'flex',
-                              alignItems: 'center',
-                              gap: '0.35rem',
-                              boxShadow: '0 1px 2px rgba(37,99,235,0.2)',
-                            }}
-                          >
-                            <Eye size={13} />
-                            {isDe ? 'Belege einsehen' : 'View Docs'}
-                          </button>
-
                           {(u.role === 'STAFF' || u.role === 'ADMIN') && (
                             <button
                               type="button"
@@ -2090,31 +2064,6 @@ export const AdminPortal: React.FC<{
 
                   {/* Bottom Row: Action Buttons */}
                   <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px', paddingTop: '8px', borderTop: '1px solid #f1f5f9' }}>
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setSelectedClientForDocs(u);
-                        resetDocFilters();
-                      }}
-                      style={{
-                        background: '#2563eb',
-                        color: '#ffffff',
-                        border: 'none',
-                        padding: '8px 10px',
-                        borderRadius: '8px',
-                        fontSize: '0.78rem',
-                        fontWeight: 700,
-                        cursor: 'pointer',
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                        gap: '5px',
-                      }}
-                    >
-                      <Eye size={14} />
-                      {isDe ? 'Belege' : 'View Docs'}
-                    </button>
                     {(u.role === 'STAFF' || u.role === 'ADMIN') && (
                       <button
                         type="button"
