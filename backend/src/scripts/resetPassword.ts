@@ -12,6 +12,7 @@
 import readline from 'readline';
 import { pool } from '../services/pgClient.js';
 import { authService } from '../services/authService.js';
+import { revokeAllForUser } from '../services/refreshTokenService.js';
 
 function ask(question: string): Promise<string> {
   const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
@@ -69,6 +70,7 @@ async function main(): Promise<number> {
     authService.hashPassword(newPassword),
     user.id,
   ]);
+  await revokeAllForUser(user.id, 'cli_password_reset');
 
   try {
     const logId = `log_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;

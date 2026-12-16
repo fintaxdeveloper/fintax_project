@@ -1,4 +1,5 @@
 import React, { createContext, useContext, useState, useEffect } from 'react';
+import { storeSession, clearSession, serverLogout, SESSION_EXPIRED_EVENT, TOKEN_UPDATED_EVENT } from '../authSession';
 
 export type UserRole = 'CLIENT' | 'STAFF' | 'ADMIN';
 
@@ -106,8 +107,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setUser(data.user);
       setToken(data.token);
       setActivePortal(data.user.role);
-      localStorage.setItem('fintax_user', JSON.stringify(data.user));
-      localStorage.setItem('fintax_token', data.token);
+      storeSession({ token: data.token, refresh_token: data.refresh_token, user: data.user });
 
       return { success: true, requires2FA: false };
     } catch (err: any) {
@@ -131,8 +131,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setUser(data.user);
       setToken(data.token);
       setActivePortal(data.user.role);
-      localStorage.setItem('fintax_user', JSON.stringify(data.user));
-      localStorage.setItem('fintax_token', data.token);
+      storeSession({ token: data.token, refresh_token: data.refresh_token, user: data.user });
 
       return { success: true };
     } catch (err: any) {
@@ -255,7 +254,30 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   }, [user?.id]);
 
+  // silent refresh gave a new access token -> keep React state in step
+  useEffect(() => {
+    const onToken = (e: Event) => {
+      const detail = (e as CustomEvent).detail || {};
+      if (detail.token) setToken(detail.token);
+      if (detail.user) {
+        setUser((prev) => (prev ? { ...prev, ...detail.user } : prev));
+      }
+    };
+    // refresh failed / session ended -> back to the login page
+    const onExpired = () => {
+      setUser(null);
+      setToken(null);
+    };
+    window.addEventListener(TOKEN_UPDATED_EVENT, onToken);
+    window.addEventListener(SESSION_EXPIRED_EVENT, onExpired);
+    return () => {
+      window.removeEventListener(TOKEN_UPDATED_EVENT, onToken);
+      window.removeEventListener(SESSION_EXPIRED_EVENT, onExpired);
+    };
+  }, []);
+
   const logout = () => {
+    void serverLogout().finally(() => clearSession());
     setUser(null);
     setToken(null);
     localStorage.removeItem('fintax_user');

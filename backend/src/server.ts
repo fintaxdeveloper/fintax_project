@@ -17,6 +17,7 @@ import { exportService } from './services/exportService.js';
 import { googleDriveService } from './services/googleDriveService.js';
 import { testDbConnection, pool } from './services/pgClient.js';
 import { authService, requireAuth, requireRole, AuthenticatedRequest } from './services/authService.js';
+import { issueSession, handleRefresh, handleLogout } from './services/refreshTokenService.js';
 import { bankStatementService } from './services/bankStatementService.js';
 import { bankAccountService } from './services/bankAccountService.js';
 import { cashEntryService, getCashCategories, checkCashEntryDate } from './services/cashEntryService.js';
@@ -152,7 +153,7 @@ app.use(
 app.use(express.json({ limit: '10mb' }));
 
 // Global JWT Protection: every /api route requires authentication except login/OTP/health/public avatars/cash-categories
-const PUBLIC_API_PATHS = new Set(['/health', '/auth/login', '/auth/verify-otp', '/auth/resend-otp', '/cash-categories']);
+const PUBLIC_API_PATHS = new Set(['/health', '/auth/login', '/auth/verify-otp', '/auth/resend-otp', '/auth/refresh', '/auth/logout', '/cash-categories']);
 app.use('/api', (req: AuthenticatedRequest, res, next) => {
   if (PUBLIC_API_PATHS.has(req.path) || req.path.startsWith('/auth/avatar/')) return next();
   return requireAuth(req, res, next);
@@ -242,11 +243,12 @@ app.post('/api/auth/login', async (req, res) => {
       });
     }
 
-    // Direct login for Client
+    // Direct login for Client: short access token + refresh token (web: httpOnly cookie)
+    const session = result.user ? await issueSession(req, res, result.user) : { token: result.token };
     return res.json({
       requires2FA: false,
       message: result.message,
-      token: result.token,
+      ...session,
       user: result.user,
     });
   } catch (err: any) {
@@ -256,7 +258,7 @@ app.post('/api/auth/login', async (req, res) => {
 });
 
 // POST /api/auth/verify-otp (Verifies 6-digit email code for Staff/Admin)
-app.post('/api/auth/verify-otp', (req, res) => {
+app.post('/api/auth/verify-otp', async (req, res) => {
   try {
     const { tempToken, otp } = req.body;
     if (!tempToken || !otp) {
@@ -269,9 +271,10 @@ app.post('/api/auth/verify-otp', (req, res) => {
       return res.status(401).json({ error: result.error });
     }
 
+    const session = result.user ? await issueSession(req, res, result.user) : { token: result.token };
     return res.json({
       message: '2FA-Bestätigung erfolgreich. Willkommen bei FinTax!',
-      token: result.token,
+      ...session,
       user: result.user,
     });
   } catch (err: any) {
@@ -289,6 +292,12 @@ app.post('/api/auth/resend-otp', (req, res) => {
   const result = authService.resendOtp(tempToken);
   return res.json(result);
 });
+
+// POST /api/auth/refresh - new access token from the refresh token (cookie or body); rotates the refresh token
+app.post('/api/auth/refresh', handleRefresh);
+
+// POST /api/auth/logout - ends this login on the server (refresh token revoked, cookie cleared)
+app.post('/api/auth/logout', handleLogout);
 
 // GET /api/auth/me
 app.get('/api/auth/me', requireAuth, (req: AuthenticatedRequest, res) => {

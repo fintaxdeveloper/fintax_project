@@ -29,6 +29,16 @@ export const LoginModal: React.FC<LoginModalProps> = ({ lang, onClose }) => {
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  // shown once after the session ran out (set by authSession.expireSession)
+  const [sessionNotice] = useState<string | null>(() => {
+    try {
+      const msg = sessionStorage.getItem('fintax_session_expired');
+      if (msg) sessionStorage.removeItem('fintax_session_expired');
+      return msg;
+    } catch {
+      return null;
+    }
+  });
 
   // 2FA & Forgot Password State
   const [step, setStep] = useState<'CREDENTIALS' | 'OTP' | 'FORGOT_EMAIL' | 'FORGOT_OTP' | 'FORGOT_NEW_PASSWORD'>('CREDENTIALS');
@@ -761,6 +771,27 @@ export const LoginModal: React.FC<LoginModalProps> = ({ lang, onClose }) => {
             >
               <span>✓</span>
               <span>{forgotSuccess}</span>
+            </div>
+          )}
+
+          {/* Session expired notice */}
+          {sessionNotice && !error && (
+            <div
+              style={{
+                background: '#fffbeb',
+                color: '#92400e',
+                padding: '0.75rem 1rem',
+                borderRadius: 14,
+                fontSize: '0.85rem',
+                marginBottom: '1.25rem',
+                border: '1px solid #fde68a',
+                display: 'flex',
+                alignItems: 'center',
+                gap: 8,
+              }}
+            >
+              <span>⏱️</span>
+              <span>{sessionNotice}</span>
             </div>
           )}
 

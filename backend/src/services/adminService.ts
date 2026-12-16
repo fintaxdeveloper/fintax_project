@@ -2,6 +2,7 @@ import { pool } from './pgClient.js';
 import { authService } from './authService.js';
 import { googleDriveService } from './googleDriveService.js';
 import { clientFolderService } from './clientFolderService.js';
+import { revokeAllForUser } from './refreshTokenService.js';
 
 export interface UserRecord {
   id: string;
@@ -385,6 +386,7 @@ export const adminService = {
     );
 
     await this.recordAudit(userId, 'PASSWORD_CHANGED', 'AUTH', ip, { first_login: true });
+    await revokeAllForUser(userId, 'password_changed');
 
     return { success: true };
   },
@@ -428,6 +430,7 @@ export const adminService = {
       'UPDATE users SET password_hash = $1, first_login_done = TRUE WHERE id = $2',
       [hashedNew, target.id]
     );
+    await revokeAllForUser(target.id, 'password_reset_by_admin');
 
     await this.recordAudit(actorId, 'ADMIN_SET_CLIENT_PASSWORD', 'AUTH', ip, {
       target_user_id: target.id,
@@ -463,6 +466,7 @@ export const adminService = {
       authService.hashPassword(cleanPass),
       target.id,
     ]);
+    await revokeAllForUser(target.id, 'password_reset_by_admin');
     await this.recordAudit(actorId, 'ADMIN_SET_USER_PASSWORD', 'AUTH', ip, {
       target_user_id: target.id,
       target_email: target.email,
@@ -577,6 +581,9 @@ export const adminService = {
     const query = `UPDATE users SET ${fields.join(', ')} WHERE id = $${idx} RETURNING id, email, name, role, is_active, created_at`;
     const res = await pool.query(query, values);
     if (res.rows.length === 0) return null;
+    if (updates.is_active === false || (updates.password && updates.password.trim()) || updates.role !== undefined) {
+      await revokeAllForUser(id, 'user_updated');
+    }
 
     await this.recordAudit(adminId, 'USER_UPDATED', 'USERS', ip, {
       updated_user_id: id,
@@ -647,6 +654,7 @@ export const adminService = {
 
     const res = await pool.query('DELETE FROM users WHERE id = $1 RETURNING email', [id]);
     if (res.rows.length > 0) {
+      await revokeAllForUser(id, 'user_deleted');
       await this.recordAudit(adminId, 'USER_DELETED', 'USERS', ip, { deleted_user_id: id, email: res.rows[0].email });
       return true;
     }
