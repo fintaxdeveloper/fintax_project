@@ -52,6 +52,8 @@ interface FibuReceiptRow {
   status: 'matched' | 'problem';
   problem_reason?: string;
   matched_entry_id?: string;
+  document_id?: string | null;
+  pages?: number[];
 }
 
 export interface PaperworkQuestionItem {
@@ -128,13 +130,14 @@ export const AdminBookkeepingPanel: React.FC<{
   const { success, error, info } = useSnackbar();
 
   /** Open a client document (statement / receipt) by file name in a new tab. */
-  const openClientFile = async (filename: string | null | undefined, documentId?: string | null) => {
+  const openClientFile = async (filename: string | null | undefined, documentId?: string | null, page?: number) => {
     if (!selectedRecord || !filename) return;
     const params = new URLSearchParams({ filename });
     if (documentId) params.set('document_id', documentId);
     try {
       await openAuthenticatedFileInNewTab(
-        `${API_BASE}/admin/clients/${encodeURIComponent(selectedRecord.client_id)}/file?${params.toString()}`
+        `${API_BASE}/admin/clients/${encodeURIComponent(selectedRecord.client_id)}/file?${params.toString()}`,
+        page
       );
     } catch (e: any) {
       error(e?.message || (lang === 'de' ? 'Dokument konnte nicht geöffnet werden' : 'Could not open document'));
@@ -837,7 +840,7 @@ export const AdminBookkeepingPanel: React.FC<{
                                   <button
                                     type="button"
                                     title={isDe ? 'Beleg öffnen' : 'Open receipt'}
-                                    onClick={() => openClientFile(rec.filename)}
+                                    onClick={() => openClientFile(rec.filename, rec.document_id, rec.pages?.[0])}
                                     style={{ display: 'inline-flex', alignItems: 'center', gap: 4, padding: 0, border: 'none', background: 'transparent', fontWeight: 800, fontSize: '0.82rem', color: '#1d4ed8', cursor: 'pointer', textDecoration: 'underline' }}
                                   >
                                     <FileText size={13} />
@@ -852,6 +855,12 @@ export const AdminBookkeepingPanel: React.FC<{
                                 </div>
                                 <div style={{ fontSize: '0.74rem', color: '#475569', marginTop: 3 }}>
                                   {rec.date} · {rec.counterparty} · <strong>{rec.amount.toFixed(2)} €</strong>
+                                  {rec.pages && rec.pages.length > 0 && (
+                                    <span style={{ color: '#94a3b8' }}>
+                                      {' '}
+                                      · {isDe ? 'Seite' : 'page'} {rec.pages.join(', ')}
+                                    </span>
+                                  )}
                                 </div>
                                 {rec.problem_reason && isProb && (
                                   <div style={{ fontSize: '0.73rem', color: '#dc2626', fontWeight: 700, marginTop: 2 }}>
@@ -860,7 +869,15 @@ export const AdminBookkeepingPanel: React.FC<{
                                 )}
                               </div>
 
-                              <div style={{ display: 'flex', gap: 6 }}>
+                              <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                                <button
+                                  type="button"
+                                  onClick={() => openClientFile(rec.filename, rec.document_id, rec.pages?.[0])}
+                                  style={{ display: 'inline-flex', alignItems: 'center', gap: 4, padding: '4px 10px', borderRadius: 7, border: '1px solid #bfdbfe', background: '#ffffff', color: '#1d4ed8', fontSize: '0.74rem', fontWeight: 800, cursor: 'pointer' }}
+                                >
+                                  <FileText size={12} />
+                                  {isDe ? 'Ansehen' : 'View'}
+                                </button>
                                 {isProb ? (
                                   <>
                                     <button

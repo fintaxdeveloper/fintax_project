@@ -193,6 +193,9 @@ export interface BankReceiptView {
   link_status?: 'linked' | 'elsewhere' | 'unlinked';
   /** bank lines this receipt is matched to, e.g. "29/05 -152.89" */
   linked_lines?: string[];
+  /** uploaded document and the page(s) of this receipt inside it (multi-receipt PDFs) */
+  document_id?: string | null;
+  pages?: number[];
 }
 export interface BankMonthView {
   month_key: string;
@@ -525,6 +528,8 @@ export const bankMonthService = {
             problem_reason: prob || unreadable || (checkPossible && !matched ? 'matches no transaction on the statement' : null),
             link_status: usedReceiptIds.has(r.id) ? 'linked' : bookedElsewhere.has(r.id) ? 'elsewhere' : 'unlinked',
             linked_lines: linkedLines.get(r.id) || [],
+            document_id: (r as any).document_id || null,
+            pages: Array.isArray(r.pages) ? r.pages : [],
           } as BankReceiptView;
         })
         .sort((a, b) => a.date.localeCompare(b.date));

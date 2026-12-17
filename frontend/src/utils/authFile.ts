@@ -24,7 +24,7 @@ export async function fetchAuthenticatedBlobUrl(url: string, signal?: AbortSigna
   return URL.createObjectURL(blob);
 }
 
-export async function openAuthenticatedFileInNewTab(url: string): Promise<void> {
+export async function openAuthenticatedFileInNewTab(url: string, page?: number): Promise<void> {
   const popup = window.open('', '_blank');
   try {
     const res = await fetch(url);
@@ -34,10 +34,12 @@ export async function openAuthenticatedFileInNewTab(url: string): Promise<void> 
     }
     const blob = await res.blob();
     const blobUrl = URL.createObjectURL(blob);
+    // PDF viewers jump to a page with #page=N (receipt inside a multi-page upload)
+    const target = page && page > 1 && /pdf/i.test(blob.type) ? `${blobUrl}#page=${page}` : blobUrl;
     if (popup) {
-      popup.location.href = blobUrl;
+      popup.location.href = target;
     } else {
-      window.open(blobUrl, '_blank');
+      window.open(target, '_blank');
     }
     setTimeout(() => URL.revokeObjectURL(blobUrl), 5 * 60 * 1000);
   } catch (err) {
