@@ -177,6 +177,9 @@ export interface BankEntryView {
   text: string;
   amount: number;
   receipt_filename: string | null;
+  /** the exact receipt (Beleg record) this line is matched to, and its page(s) inside the uploaded PDF */
+  receipt_id?: string | null;
+  receipt_pages?: number[];
   status: 'matched' | 'missing' | 'problem' | 'no_receipt_needed';
   problem_reason: string | null;
   client_answer: string | null;
@@ -453,10 +456,12 @@ export const bankMonthService = {
           const mb: any = effectiveBeleg.get(it) || null;
           let status: BankEntryView['status'];
           let reason: string | null = null;
+          let linkedReceiptId: string | null = null;
 
           if (mb) {
             for (const r of allReceipts) {
               if (!sameBeleg(mb, r)) continue;
+              if (!linkedReceiptId || r.id === mb.id) linkedReceiptId = r.id;
               usedReceiptIds.add(r.id);
               const list = linkedLines.get(r.id) || [];
               list.push(`${ddmmToLabel(it.belegdatum)} ${signed.toFixed(2)}`);
@@ -494,6 +499,8 @@ export const bankMonthService = {
             text: String(it.buchungstext || '').slice(0, 80),
             amount: signed,
             receipt_filename: mb?.source_file || null,
+            receipt_id: linkedReceiptId,
+            receipt_pages: Array.isArray(mb?.pages) ? mb.pages : [],
             status,
             problem_reason: reason,
             client_answer: answers[id]?.answer || null,

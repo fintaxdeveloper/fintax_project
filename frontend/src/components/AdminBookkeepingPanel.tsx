@@ -32,6 +32,9 @@ interface FibuEntryRow {
   text: string;
   amount: number;
   receipt_filename?: string | null;
+  /** exact receipt matched to this line (several receipts can share one PDF) */
+  receipt_id?: string | null;
+  receipt_pages?: number[];
   status: FibuRowStatus;
   problem_reason?: string;
   skr03_suggestion?: string;
@@ -160,6 +163,34 @@ export const AdminBookkeepingPanel: React.FC<{
   const resetMonthTabs = () => setMonthTabs({});
   const [expandedMonths, setExpandedMonths] = useState<Record<string, boolean>>({});
   const [highlightedReceiptId, setHighlightedReceiptId] = useState<string | null>(null);
+
+  /** The receipt a bank line is matched to – by its exact id first; several receipts can share one PDF file. */
+  const findReceiptForEntry = (receipts: FibuReceiptRow[], ent: FibuEntryRow): FibuReceiptRow | undefined => {
+    if (ent.receipt_id) {
+      const byId = receipts.find((x) => x.id === ent.receipt_id);
+      if (byId) return byId;
+    }
+    const byEntry = receipts.find((x) => x.matched_entry_id === ent.id);
+    if (byEntry) return byEntry;
+    if (!ent.receipt_filename) return undefined;
+    const sameFile = receipts.filter((x) => x.filename === ent.receipt_filename);
+    const pages = ent.receipt_pages || [];
+    if (pages.length > 0) {
+      const byPage = sameFile.find((x) => (x.pages || []).some((p) => pages.includes(p)));
+      if (byPage) return byPage;
+    }
+    // only one receipt in that file -> it is that one; otherwise do not guess the first one
+    return sameFile.length === 1 ? sameFile[0] : undefined;
+  };
+
+  // bring the highlighted receipt into view after switching to the Receipts tab
+  useEffect(() => {
+    if (!highlightedReceiptId) return;
+    const t = setTimeout(() => {
+      document.getElementById(`rcpt-${highlightedReceiptId}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }, 80);
+    return () => clearTimeout(t);
+  }, [highlightedReceiptId]);
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [pendingPrompt, setPendingPrompt] = useState<{
     targetArea: 'bank' | 'cash';
@@ -709,16 +740,12 @@ export const AdminBookkeepingPanel: React.FC<{
                                             ).catch(() => info(`Preview: ${ent.receipt_filename}`));
                                             return;
                                           }
-                                          const r = month.receipts.find(
-                                            (x) =>
-                                              x.matched_entry_id === ent.id ||
-                                              (ent.receipt_filename && x.filename === ent.receipt_filename)
-                                          );
+                                          const r = findReceiptForEntry(month.receipts, ent);
                                           if (r) {
                                             setHighlightedReceiptId(r.id);
                                             setMonthTab(mTabKey, 'receipts');
                                           } else {
-                                            openClientFile(ent.receipt_filename);
+                                            openClientFile(ent.receipt_filename, null, ent.receipt_pages?.[0]);
                                           }
                                         }}
                                         style={{
@@ -747,11 +774,7 @@ export const AdminBookkeepingPanel: React.FC<{
                                     ) : isMatched ? (
                                       <span
                                         onClick={() => {
-                                          const r = month.receipts.find(
-                                            (x) =>
-                                              x.matched_entry_id === ent.id ||
-                                              (ent.receipt_filename && x.filename === ent.receipt_filename)
-                                          );
+                                          const r = findReceiptForEntry(month.receipts, ent);
                                           if (r) {
                                             setHighlightedReceiptId(r.id);
                                             setMonthTab(mTabKey, 'receipts');
@@ -886,6 +909,7 @@ export const AdminBookkeepingPanel: React.FC<{
                           return (
                             <div
                               key={rec.id}
+                              id={`rcpt-${rec.id}`}
                               style={{
                                 padding: '0.75rem 0.9rem',
                                 borderRadius: 10,

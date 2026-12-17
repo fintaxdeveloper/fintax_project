@@ -65,6 +65,8 @@ export interface RealBookkeepingEntryRow {
   text: string;
   amount: number;
   receipt_filename: string | null;
+  receipt_id?: string | null;
+  receipt_pages?: number[];
   status: 'matched' | 'missing' | 'problem' | 'requested' | 'no_receipt_needed' | 'payslip_follows';
   problem_reason?: string | null;
   client_answer?: string | null;
@@ -502,6 +504,8 @@ export const adminBookkeepingService = {
             text: e.text,
             amount: e.amount,
             receipt_filename: receiptFilename,
+            receipt_id: payrollReceipt ? null : e.receipt_id || null,
+            receipt_pages: payrollReceipt ? [] : e.receipt_pages || [],
             status,
             problem_reason: e.problem_reason,
             client_answer: clientAnswer,
