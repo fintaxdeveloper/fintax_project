@@ -586,6 +586,47 @@ export const AdminBookkeepingPanel: React.FC<{
                     </div>
                   )}
 
+                  {/* Receipt PDFs of this month – open the whole uploaded file (like the statement above) */}
+                  {month.receipts.length > 0 &&
+                    (() => {
+                      const files: { name: string; documentId?: string | null; count: number }[] = [];
+                      for (const rec of month.receipts) {
+                        if (!rec.filename) continue;
+                        const hit = files.find((f) => f.name.toLowerCase() === rec.filename.toLowerCase());
+                        if (hit) {
+                          hit.count++;
+                          if (!hit.documentId && rec.document_id) hit.documentId = rec.document_id;
+                        } else {
+                          files.push({ name: rec.filename, documentId: rec.document_id, count: 1 });
+                        }
+                      }
+                      if (files.length === 0) return null;
+                      return (
+                        <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '0.5rem', padding: '0.55rem 0.85rem', borderRadius: 9, background: '#f8fafc', border: '1px solid #e2e8f0' }}>
+                          <span style={{ fontSize: '0.78rem', fontWeight: 700, color: '#64748b', marginRight: 4 }}>
+                            {isDe ? 'Belege' : 'Receipts'}
+                          </span>
+                          {files.map((f) => (
+                            <button
+                              key={f.name}
+                              type="button"
+                              title={isDe ? 'Beleg-PDF öffnen' : 'Open receipt PDF'}
+                              onClick={() => openClientFile(f.name, f.documentId)}
+                              style={{ display: 'inline-flex', alignItems: 'center', gap: 5, padding: '3px 9px', borderRadius: 6, border: '1px solid #bbf7d0', background: '#f0fdf4', color: '#15803d', fontSize: '0.76rem', fontWeight: 700, cursor: 'pointer' }}
+                            >
+                              <FileText size={13} />
+                              {f.name}
+                              {f.count > 1 && (
+                                <span style={{ color: '#64748b', fontWeight: 600 }}>
+                                  ({f.count} {isDe ? 'Belege' : 'receipts'})
+                                </span>
+                              )}
+                            </button>
+                          ))}
+                        </div>
+                      );
+                    })()}
+
                   {subTab === 'entries' ? (
                     <div style={{ overflowX: 'auto' }}>
                       <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.8rem' }}>
