@@ -154,7 +154,10 @@ export const AdminBookkeepingPanel: React.FC<{
   const [cashOpenCount, setCashOpenCount] = useState(0);
   const [area, setArea] = useState<'none' | 'bank' | 'cash'>('none');
   const [selectedAccountId, setSelectedAccountId] = useState<string | null>(null);
-  const [subTab, setSubTab] = useState<'entries' | 'receipts'>('entries');
+  // Statements | Receipts switch – one per month (key "<area>:<month_key>"), default Statements
+  const [monthTabs, setMonthTabs] = useState<Record<string, 'entries' | 'receipts'>>({});
+  const setMonthTab = (key: string, tab: 'entries' | 'receipts') => setMonthTabs((prev) => ({ ...prev, [key]: tab }));
+  const resetMonthTabs = () => setMonthTabs({});
   const [expandedMonths, setExpandedMonths] = useState<Record<string, boolean>>({});
   const [highlightedReceiptId, setHighlightedReceiptId] = useState<string | null>(null);
   const [busyKey, setBusyKey] = useState<string | null>(null);
@@ -203,7 +206,7 @@ export const AdminBookkeepingPanel: React.FC<{
         setCashOpenCount(data.cash_open || 0);
         setArea(defaultArea);
         setSelectedAccountId(null);
-        setSubTab('entries');
+        resetMonthTabs();
         // Auto-expand first month with open items if any
         const exp: Record<string, boolean> = {};
         if (data.record.cash_months?.length > 0) {
@@ -481,6 +484,8 @@ export const AdminBookkeepingPanel: React.FC<{
       <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
         {months.map((month) => {
           const isExp = Boolean(expandedMonths[month.month_key]);
+          const mTabKey = `${targetArea}:${month.month_key}`;
+          const mTab = monthTabs[mTabKey] || 'entries';
           const openCount = countOpen(month);
 
           return (
@@ -569,7 +574,25 @@ export const AdminBookkeepingPanel: React.FC<{
               {/* Expanded Content */}
               {isExp && (
                 <div style={{ padding: '1rem 1.15rem', display: 'flex', flexDirection: 'column', gap: '0.85rem' }}>
-                  {targetArea === 'bank' && month.statement_pdf && subTab === 'entries' && (
+                  {/* Statements | Receipts switch for THIS month */}
+                  <div style={{ display: 'inline-flex', background: '#ffffff', padding: 4, borderRadius: 10, border: '1px solid #e2e8f0', alignSelf: 'flex-start', gap: 4 }}>
+                    <button
+                      type="button"
+                      onClick={() => setMonthTab(mTabKey, 'entries')}
+                      style={{ padding: '0.4rem 0.85rem', borderRadius: 7, border: 'none', background: mTab === 'entries' ? '#0f172a' : 'transparent', color: mTab === 'entries' ? '#ffffff' : '#64748b', fontWeight: 800, fontSize: '0.78rem', cursor: 'pointer' }}
+                    >
+                      {targetArea === 'cash' ? (isDe ? 'Kassenbuch' : 'Cash book') : isDe ? 'Kontoauszug' : 'Statement'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setMonthTab(mTabKey, 'receipts')}
+                      style={{ padding: '0.4rem 0.85rem', borderRadius: 7, border: 'none', background: mTab === 'receipts' ? '#0f172a' : 'transparent', color: mTab === 'receipts' ? '#ffffff' : '#64748b', fontWeight: 800, fontSize: '0.78rem', cursor: 'pointer' }}
+                    >
+                      {isDe ? 'Belege' : 'Receipts'} ({month.receipts.length})
+                    </button>
+                  </div>
+
+                  {targetArea === 'bank' && month.statement_pdf && mTab === 'entries' && (
                     <div style={{ display: 'flex', alignItems: 'center', gap: '0.65rem', padding: '0.55rem 0.85rem', borderRadius: 9, background: '#f8fafc', border: '1px solid #e2e8f0' }}>
                       <span style={{ fontSize: '0.78rem', fontWeight: 700, color: '#64748b' }}>
                         {isDe ? 'Kontoauszug' : 'Statement'}
@@ -627,7 +650,7 @@ export const AdminBookkeepingPanel: React.FC<{
                       );
                     })()}
 
-                  {subTab === 'entries' ? (
+                  {mTab === 'entries' ? (
                     <div style={{ overflowX: 'auto' }}>
                       <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.8rem' }}>
                         <thead>
@@ -693,7 +716,7 @@ export const AdminBookkeepingPanel: React.FC<{
                                           );
                                           if (r) {
                                             setHighlightedReceiptId(r.id);
-                                            setSubTab('receipts');
+                                            setMonthTab(mTabKey, 'receipts');
                                           } else {
                                             openClientFile(ent.receipt_filename);
                                           }
@@ -731,7 +754,7 @@ export const AdminBookkeepingPanel: React.FC<{
                                           );
                                           if (r) {
                                             setHighlightedReceiptId(r.id);
-                                            setSubTab('receipts');
+                                            setMonthTab(mTabKey, 'receipts');
                                           }
                                         }}
                                         style={{
@@ -1351,7 +1374,7 @@ export const AdminBookkeepingPanel: React.FC<{
           <div
             onClick={() => {
               setArea('cash');
-              setSubTab('entries');
+              resetMonthTabs();
             }}
             style={{
               background: '#ffffff',
@@ -1388,7 +1411,7 @@ export const AdminBookkeepingPanel: React.FC<{
                 key={acc.id}
                 onClick={() => {
                   setSelectedAccountId(acc.id);
-                  setSubTab('entries');
+                  resetMonthTabs();
                   if (acc.months.length > 0) {
                     setExpandedMonths({ [acc.months[0].month_key]: true });
                   }
@@ -1434,23 +1457,6 @@ export const AdminBookkeepingPanel: React.FC<{
       {/* LEVEL 3A-DETAIL: BANK ACCOUNT STATEMENTS | RECEIPTS */}
       {area === 'bank' && selectedAccount && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
-          <div style={{ display: 'inline-flex', background: '#ffffff', padding: 4, borderRadius: 10, border: '1px solid #e2e8f0', alignSelf: 'flex-start', gap: 4 }}>
-            <button
-              type="button"
-              onClick={() => setSubTab('entries')}
-              style={{ padding: '0.45rem 0.9rem', borderRadius: 7, border: 'none', background: subTab === 'entries' ? '#0f172a' : 'transparent', color: subTab === 'entries' ? '#ffffff' : '#64748b', fontWeight: 800, fontSize: '0.8rem', cursor: 'pointer' }}
-            >
-              {isDe ? 'Kontoauszüge' : 'Statements'}
-            </button>
-            <button
-              type="button"
-              onClick={() => setSubTab('receipts')}
-              style={{ padding: '0.45rem 0.9rem', borderRadius: 7, border: 'none', background: subTab === 'receipts' ? '#0f172a' : 'transparent', color: subTab === 'receipts' ? '#ffffff' : '#64748b', fontWeight: 800, fontSize: '0.8rem', cursor: 'pointer' }}
-            >
-              {isDe ? 'Belege' : 'Receipts'}
-            </button>
-          </div>
-
           {renderMonthsList(selectedAccount.months, 'bank', selectedAccount.id)}
         </div>
       )}
@@ -1458,23 +1464,6 @@ export const AdminBookkeepingPanel: React.FC<{
       {/* LEVEL 3B: CASH BOOK | RECEIPTS */}
       {area === 'cash' && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
-          <div style={{ display: 'inline-flex', background: '#ffffff', padding: 4, borderRadius: 10, border: '1px solid #e2e8f0', alignSelf: 'flex-start', gap: 4 }}>
-            <button
-              type="button"
-              onClick={() => setSubTab('entries')}
-              style={{ padding: '0.45rem 0.9rem', borderRadius: 7, border: 'none', background: subTab === 'entries' ? '#0f172a' : 'transparent', color: subTab === 'entries' ? '#ffffff' : '#64748b', fontWeight: 800, fontSize: '0.8rem', cursor: 'pointer' }}
-            >
-              {isDe ? 'Kassenbuch' : 'Cash book'}
-            </button>
-            <button
-              type="button"
-              onClick={() => setSubTab('receipts')}
-              style={{ padding: '0.45rem 0.9rem', borderRadius: 7, border: 'none', background: subTab === 'receipts' ? '#0f172a' : 'transparent', color: subTab === 'receipts' ? '#ffffff' : '#64748b', fontWeight: 800, fontSize: '0.8rem', cursor: 'pointer' }}
-            >
-              {isDe ? 'Belege' : 'Receipts'}
-            </button>
-          </div>
-
           {renderMonthsList(selectedRecord.cash_months, 'cash')}
         </div>
       )}
