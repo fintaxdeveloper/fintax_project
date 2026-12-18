@@ -1,8 +1,9 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { Search, ChevronDown, ChevronRight, Send, FileText, RotateCcw } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Search, ChevronDown, ChevronRight, Send, FileText, RotateCcw, Paperclip, UploadCloud, X } from 'lucide-react';
 import type { Language } from '../translations';
 import { useAuth } from '../context/AuthContext';
 import { useSnackbar } from '../context/SnackbarContext';
+import { openAuthenticatedFileInNewTab } from '../utils/authFile';
 
 const API_BASE =
   typeof window !== 'undefined' &&
@@ -32,7 +33,13 @@ interface AdminInvoice {
   next_stage_due: boolean;
   client_name?: string;
   client_number?: string;
+  has_attachment?: boolean;
+  attachment_name?: string | null;
 }
+
+const MAX_PDF_BYTES = 25 * 1024 * 1024;
+const isPdfFile = (f: File) => f.type === 'application/pdf' || /\.pdf$/i.test(f.name);
+const fileSize = (n: number) => (n >= 1024 * 1024 ? `${(n / (1024 * 1024)).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`);
 
 interface ClientOption {
   id: string;
@@ -113,6 +120,9 @@ export const AdminInvoicesPanel: React.FC<{
   const [formService, setFormService] = useState('');
   const [formAmount, setFormAmount] = useState('');
   const [formDue, setFormDue] = useState('');
+  const [formFile, setFormFile] = useState<File | null>(null);
+  const [dragOver, setDragOver] = useState(false);
+  const fileInput = useRef<HTMLInputElement | null>(null);
   const [saving, setSaving] = useState(false);
 
   const headers = useMemo(
@@ -216,6 +226,26 @@ export const AdminInvoicesPanel: React.FC<{
     setBusyId(null);
   };
 
+  const pickFile = (f: File | null | undefined) => {
+    if (!f) return;
+    if (!isPdfFile(f)) {
+      error(isDe ? 'Nur PDF-Dateien können angehängt werden.' : 'Only PDF files can be attached.');
+      return;
+    }
+    if (f.size > MAX_PDF_BYTES) {
+      error(isDe ? 'Die Datei ist größer als 25 MB.' : 'The file is larger than 25 MB.');
+      return;
+    }
+    setFormFile(f);
+  };
+
+  const previewFile = () => {
+    if (!formFile) return;
+    const url = URL.createObjectURL(formFile);
+    window.open(url, '_blank');
+    window.setTimeout(() => URL.revokeObjectURL(url), 60000);
+  };
+
   const submitNew = async (send: boolean) => {
     if (!formClient || !formService.trim() || !formAmount || !formDue) {
       error(isDe ? 'Bitte alle Felder ausfüllen.' : 'Please fill in all fields.');
@@ -223,10 +253,27 @@ export const AdminInvoicesPanel: React.FC<{
     }
     setSaving(true);
     try {
+      let body: BodyInit;
+      let reqHeaders: Record<string, string>;
+      if (formFile) {
+        // multipart: the PDF goes with the invoice (no Content-Type header, the browser sets the boundary)
+        const fd = new FormData();
+        fd.append('client_id', formClient);
+        fd.append('service', formService.trim());
+        fd.append('amount', formAmount);
+        fd.append('due_date', formDue);
+        fd.append('send', send ? 'true' : 'false');
+        fd.append('document', formFile, formFile.name);
+        body = fd;
+        reqHeaders = token ? { Authorization: `Bearer ${token}` } : {};
+      } else {
+        body = JSON.stringify({ client_id: formClient, service: formService.trim(), amount: formAmount, due_date: formDue, send });
+        reqHeaders = headers;
+      }
       const res = await fetch(`${API_BASE}/admin/invoices`, {
         method: 'POST',
-        headers,
-        body: JSON.stringify({ client_id: formClient, service: formService.trim(), amount: formAmount, due_date: formDue, send }),
+        headers: reqHeaders,
+        body,
       });
       const data = await res.json();
       if (!res.ok || !data.success) throw new Error(data.error || 'Create failed');
@@ -238,6 +285,8 @@ export const AdminInvoicesPanel: React.FC<{
       setFormService('');
       setFormAmount('');
       setFormDue('');
+      setFormFile(null);
+      if (fileInput.current) fileInput.current.value = '';
       await load();
     } catch (e: any) {
       error(e.message || 'Create failed');
@@ -524,6 +573,20 @@ export const AdminInvoicesPanel: React.FC<{
                           {statusText(i)}
                         </span>
                         <div style={{ display: 'flex', gap: '0.35rem', alignItems: 'center', position: 'relative', flexWrap: 'wrap' }}>
+                          {i.has_attachment && (
+                            <button
+                              type="button"
+                              style={smallBtn()}
+                              title={i.attachment_name || 'PDF'}
+                              onClick={() =>
+                                openAuthenticatedFileInNewTab(`${API_BASE}/fintax-invoices/${encodeURIComponent(i.id)}/pdf`).catch((e: any) =>
+                                  error(e?.message || 'Could not open PDF')
+                                )
+                              }
+                            >
+                              <Paperclip size={12} /> PDF
+                            </button>
+                          )}
                           {i.admin_status === 'DRAFT' && (
                             <button type="button" disabled={busy} style={smallBtn('dark')} onClick={() => act(i, 'send')}>
                               <Send size={12} /> {isDe ? 'Senden' : 'Send'}
@@ -613,6 +676,72 @@ export const AdminInvoicesPanel: React.FC<{
           {isDe ? 'Fällig am' : 'Due date'}
           <input type="date" value={formDue} onChange={(e) => setFormDue(e.target.value)} style={{ ...inputStyle, marginTop: 4 }} />
         </label>
+        <div style={{ fontSize: '0.75rem', fontWeight: 700, color: '#475569' }}>
+          {isDe ? 'Rechnung als PDF (optional)' : 'Invoice PDF (optional)'}
+          <input
+            ref={fileInput}
+            type="file"
+            accept="application/pdf,.pdf"
+            style={{ display: 'none' }}
+            onChange={(e) => {
+              pickFile(e.target.files?.[0]);
+              e.target.value = '';
+            }}
+          />
+          {formFile ? (
+            <div style={{ marginTop: 4, display: 'flex', alignItems: 'center', gap: 8, padding: '0.6rem 0.7rem', borderRadius: 10, border: '1px solid #bbf7d0', background: '#f0fdf4' }}>
+              <FileText size={18} color="#15803d" />
+              <div style={{ flex: 1, minWidth: 0 }}>
+                <div style={{ fontSize: '0.8rem', fontWeight: 700, color: '#0f172a', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{formFile.name}</div>
+                <div style={{ fontSize: '0.7rem', fontWeight: 600, color: '#64748b' }}>{fileSize(formFile.size)}</div>
+              </div>
+              <button type="button" onClick={previewFile} style={{ ...smallBtn(), padding: '0.2rem 0.5rem' }}>
+                {isDe ? 'Ansehen' : 'View'}
+              </button>
+              <button type="button" aria-label={isDe ? 'Entfernen' : 'Remove'} onClick={() => setFormFile(null)} style={{ border: 'none', background: 'none', cursor: 'pointer', color: '#64748b', padding: 2, display: 'flex' }}>
+                <X size={16} />
+              </button>
+            </div>
+          ) : (
+            <div
+              role="button"
+              tabIndex={0}
+              onClick={() => fileInput.current?.click()}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  fileInput.current?.click();
+                }
+              }}
+              onDragOver={(e) => {
+                e.preventDefault();
+                setDragOver(true);
+              }}
+              onDragLeave={() => setDragOver(false)}
+              onDrop={(e) => {
+                e.preventDefault();
+                setDragOver(false);
+                pickFile(e.dataTransfer.files?.[0]);
+              }}
+              style={{
+                marginTop: 4,
+                border: `2px dashed ${dragOver ? '#2563eb' : '#cbd5e1'}`,
+                background: dragOver ? '#eff6ff' : '#f8fafc',
+                borderRadius: 10,
+                padding: '1rem 0.75rem',
+                textAlign: 'center',
+                cursor: 'pointer',
+                transition: 'border-color .15s ease, background .15s ease',
+              }}
+            >
+              <UploadCloud size={22} color={dragOver ? '#2563eb' : '#94a3b8'} />
+              <div style={{ fontSize: '0.8rem', fontWeight: 700, color: '#0f172a', marginTop: 4 }}>
+                {isDe ? 'PDF hierher ziehen' : 'Drag & drop PDF here'}
+              </div>
+              <div style={{ fontSize: '0.7rem', fontWeight: 600, color: '#64748b' }}>{isDe ? 'oder klicken zum Auswählen · max. 25 MB' : 'or click to choose · max 25 MB'}</div>
+            </div>
+          )}
+        </div>
         <button type="button" disabled={saving} onClick={() => submitNew(true)} style={{ ...smallBtn('dark'), justifyContent: 'center', padding: '0.6rem', fontSize: '0.85rem' }}>
           <Send size={14} /> {isDe ? 'An Mandant senden' : 'Send to client'}
         </button>
@@ -621,8 +750,8 @@ export const AdminInvoicesPanel: React.FC<{
         </button>
         <div style={{ fontSize: '0.72rem', color: '#94a3b8', lineHeight: 1.4 }}>
           {isDe
-            ? `Entwürfe sind für den Mandanten nicht sichtbar. Mahnstufen werden ab Tag ${stageDays.join(' / ')} nach Fälligkeit vorgeschlagen (Button wird gelb).`
-            : `Drafts are not visible to the client. Dunning stages are suggested from day ${stageDays.join(' / ')} after the due date (button turns amber).`}
+            ? `Mit PDF sieht der Mandant genau diese Datei als Rechnung. Entwürfe sind für den Mandanten nicht sichtbar. Mahnstufen werden ab Tag ${stageDays.join(' / ')} nach Fälligkeit vorgeschlagen (Button wird gelb).`
+            : `With a PDF, the client gets exactly this file as the invoice. Drafts are not visible to the client. Dunning stages are suggested from day ${stageDays.join(' / ')} after the due date (button turns amber).`}
         </div>
       </div>
     </div>

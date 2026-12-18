@@ -7788,6 +7788,28 @@ app.get('/api/compliance/masked-sample', (_req, res) => {
   });
 });
 
+// Optional PDF (drag & drop in Admin → Invoices). The client gets this PDF instead of the generated one.
+const invoiceUpload = multer({
+  dest: getTempDir(),
+  limits: { fileSize: 25 * 1024 * 1024 },
+});
+const INVOICE_FILES_DIR = path.join(getStorageDir(), 'fintax_invoices');
+
+function isInsideDir(file: string, dir: string): boolean {
+  const rel = path.relative(path.resolve(dir), path.resolve(file));
+  return !!rel && !rel.startsWith('..') && !path.isAbsolute(rel);
+}
+
+function removeTempUpload(file?: Express.Multer.File): void {
+  if (file?.path && fs.existsSync(file.path)) {
+    try {
+      fs.unlinkSync(file.path);
+    } catch {
+      // ignore cleanup error
+    }
+  }
+}
+
 // ==========================================
 // --- FINTAX INVOICES TO CLIENT (inv_list & inv) ---
 // ==========================================
@@ -7825,8 +7847,15 @@ app.get('/api/fintax-invoices/:id/pdf', async (req: AuthenticatedRequest, res) =
     if (!inv || !canAccessClient(req, String(inv.client_id)) || (isDraft && req.user?.role === 'CLIENT')) {
       return res.status(404).json({ success: false, error: 'Invoice not found' });
     }
-    const pdfBuffer = fintaxInvoiceService.buildInvoicePdfBuffer(inv);
     const filename = `Invoice_${inv.invoice_number.replace(/[^a-zA-Z0-9_-]/g, '_')}.pdf`;
+    // PDF uploaded by FinTax (Admin → Invoices) is sent instead of the generated one
+    const uploaded = inv.pdf_path ? path.resolve(String(inv.pdf_path)) : '';
+    if (uploaded && isInsideDir(uploaded, INVOICE_FILES_DIR) && fs.existsSync(uploaded)) {
+      res.setHeader('Content-Type', 'application/pdf');
+      res.setHeader('Content-Disposition', `inline; filename="${filename}"`);
+      return res.sendFile(uploaded);
+    }
+    const pdfBuffer = fintaxInvoiceService.buildInvoicePdfBuffer(inv);
     res.setHeader('Content-Type', 'application/pdf');
     res.setHeader('Content-Disposition', `inline; filename="${filename}"`);
     res.setHeader('Content-Length', pdfBuffer.length);
@@ -7870,7 +7899,8 @@ app.get('/api/admin/invoices', async (_req, res) => {
   }
 });
 
-app.post('/api/admin/invoices', async (req: AuthenticatedRequest, res) => {
+app.post('/api/admin/invoices', invoiceUpload.single('document'), async (req: AuthenticatedRequest, res) => {
+  const file = req.file;
   try {
     const clientId = String(req.body?.client_id || '').trim();
     const service = String(req.body?.service || '').trim();
@@ -7882,18 +7912,46 @@ app.post('/api/admin/invoices', async (req: AuthenticatedRequest, res) => {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(dueDate)) return res.status(400).json({ success: false, error: 'Please enter a due date.' });
     const client = await pool.query(`SELECT id FROM users WHERE id = $1 AND role = 'CLIENT' LIMIT 1`, [clientId]);
     if (client.rowCount === 0) return res.status(400).json({ success: false, error: 'Client not found.' });
+
+    // optional uploaded PDF: must really be a PDF (the app always opens the invoice as .pdf)
+    let pdfPath: string | null = null;
+    let attachmentName: string | null = null;
+    if (file) {
+      const head = Buffer.alloc(5);
+      const fd = fs.openSync(file.path, 'r');
+      try {
+        fs.readSync(fd, head, 0, 5, 0);
+      } finally {
+        fs.closeSync(fd);
+      }
+      if (head.toString('latin1') !== '%PDF-') {
+        return res.status(400).json({ success: false, error: 'Only PDF files can be attached to an invoice.' });
+      }
+      const safeClient = clientId.replace(/[^a-zA-Z0-9_-]/g, '_');
+      const dir = path.join(INVOICE_FILES_DIR, safeClient);
+      fs.mkdirSync(dir, { recursive: true });
+      pdfPath = path.join(dir, `inv_${Date.now()}_${uuidv4().slice(0, 8)}.pdf`);
+      fs.copyFileSync(file.path, pdfPath);
+      attachmentName = String(file.originalname || 'invoice.pdf');
+    }
+
+    const sendRaw = req.body?.send;
     const invoice = await fintaxInvoiceService.createInvoice({
       client_id: clientId,
       service,
       amount,
       due_date: dueDate,
-      send: req.body?.send !== false,
+      send: !(sendRaw === false || sendRaw === 'false'),
       created_by: req.user?.id,
+      pdf_path: pdfPath,
+      attachment_name: attachmentName,
     });
     res.json({ success: true, invoice });
   } catch (err: any) {
     console.error('[admin-invoices] create error:', err);
     res.status(500).json({ success: false, error: err.message });
+  } finally {
+    removeTempUpload(file);
   }
 });
 

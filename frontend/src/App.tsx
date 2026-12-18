@@ -239,6 +239,8 @@ function MainAppContent() {
     }
     const path = buildPath(activePortal, { clientTab: clientNavTab, staffTab, adminTab: adminNavTab });
     const current = window.location.pathname;
+    // New client portal: ClientAppPortal sets its own /mandant/<screen> paths.
+    if (clientAppMode && current.startsWith('/mandant/')) return;
     // Keep deeper paths of the same screen (e.g. /admin/clients/100).
     if (current === path || current.startsWith(`${path}/`)) return;
     const route = parseRoute(current);
@@ -247,7 +249,7 @@ function MainAppContent() {
     } else {
       window.history.pushState(window.history.state, '', path);
     }
-  }, [user, activePortal, clientNavTab, staffTab, adminNavTab]);
+  }, [user, activePortal, clientNavTab, staffTab, adminNavTab, clientAppMode]);
 
   // Browser Back/Forward -> screen.
   useEffect(() => {

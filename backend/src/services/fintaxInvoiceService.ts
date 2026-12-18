@@ -55,6 +55,9 @@ export interface AdminInvoiceView extends FinTaxInvoiceRecord {
   next_stage_due: boolean;
   client_name?: string;
   client_number?: string;
+  /** a PDF uploaded by FinTax replaces the generated invoice PDF */
+  has_attachment?: boolean;
+  attachment_name?: string | null;
 }
 
 const CLOSED_STATUSES = ['CREDITED', 'CANCELLED', 'OFFSET'];
@@ -168,6 +171,7 @@ export const fintaxInvoiceService = {
         ALTER TABLE fintax_invoices ADD COLUMN IF NOT EXISTS sent_at TIMESTAMP;
         ALTER TABLE fintax_invoices ADD COLUMN IF NOT EXISTS dunning_changed_at TIMESTAMP;
         ALTER TABLE fintax_invoices ADD COLUMN IF NOT EXISTS created_by VARCHAR(64);
+        ALTER TABLE fintax_invoices ADD COLUMN IF NOT EXISTS attachment_name VARCHAR(255);
       `);
       tableInitialized = true;
     } catch (err: any) {
@@ -643,6 +647,8 @@ export const fintaxInvoiceService = {
       next_stage_due: next !== null && nextDay !== null && daysOverdue >= nextDay,
       client_name: row.client_name || undefined,
       client_number: row.client_number || undefined,
+      has_attachment: Boolean(row.pdf_path),
+      attachment_name: row.attachment_name || null,
     };
   },
 
@@ -652,7 +658,7 @@ export const fintaxInvoiceService = {
       `SELECT i.id, i.client_id, i.invoice_number, i.title, i.service_description, i.amount, i.currency,
               to_char(i.invoice_date, 'YYYY-MM-DD') AS invoice_date,
               to_char(i.due_date, 'YYYY-MM-DD') AS due_date,
-              i.is_paid, i.paid_at, i.record_status, i.dunning_stage,
+              i.is_paid, i.paid_at, i.record_status, i.dunning_stage, i.pdf_path, i.attachment_name,
               u.name AS client_name, u.client_number
        FROM fintax_invoices i
        LEFT JOIN users u ON u.id = i.client_id
@@ -667,7 +673,7 @@ export const fintaxInvoiceService = {
       `SELECT id, client_id, invoice_number, title, service_description, amount, currency,
               to_char(invoice_date, 'YYYY-MM-DD') AS invoice_date,
               to_char(due_date, 'YYYY-MM-DD') AS due_date,
-              is_paid, paid_at, record_status, dunning_stage
+              is_paid, paid_at, record_status, dunning_stage, pdf_path, attachment_name
        FROM fintax_invoices WHERE id = $1`,
       [id]
     );
@@ -695,6 +701,9 @@ export const fintaxInvoiceService = {
     due_date: string;
     send: boolean;
     created_by?: string;
+    /** uploaded PDF (already stored on disk) that the client gets instead of the generated PDF */
+    pdf_path?: string | null;
+    attachment_name?: string | null;
   }): Promise<AdminInvoiceView> {
     await this.initTables();
     const now = new Date();
@@ -704,8 +713,8 @@ export const fintaxInvoiceService = {
     const id = `finv_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
     await pool.query(
       `INSERT INTO fintax_invoices (id, client_id, invoice_number, title, service_description, amount, currency,
-         invoice_date, due_date, is_paid, record_status, dunning_stage, sent_at, created_by)
-       VALUES ($1, $2, $3, $4, $11, $5, 'EUR', $6, $7, FALSE, $8, 0, $9, $10)`,
+         invoice_date, due_date, is_paid, record_status, dunning_stage, sent_at, created_by, pdf_path, attachment_name)
+       VALUES ($1, $2, $3, $4, $11, $5, 'EUR', $6, $7, FALSE, $8, 0, $9, $10, $12, $13)`,
       [
         id,
         input.client_id,
@@ -718,6 +727,8 @@ export const fintaxInvoiceService = {
         input.send ? now.toISOString() : null,
         input.created_by || null,
         input.service, // service_description (own parameter – same value, different column type)
+        input.pdf_path || null,
+        input.attachment_name ? String(input.attachment_name).slice(0, 255) : null,
       ]
     );
     console.log(`[Invoices] ${number} for ${input.client_id}: ${input.amount.toFixed(2)} EUR, ${input.send ? 'sent' : 'draft'}`);

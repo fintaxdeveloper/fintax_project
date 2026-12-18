@@ -3,6 +3,8 @@ import type { CSSProperties, ReactNode } from 'react';
 import { useSnackbar } from '../../context/SnackbarContext';
 import { openAuthenticatedFileInNewTab } from '../../utils/authFile';
 import { API_BASE, C, MONTHS_DE, MONTHS_EN, apiGet, apiPost, apiPut, apiUpload, fmtEur } from './clientApi';
+import { UI } from './clientApi';
+import { CardGrid, ModuleCard } from './clientUi';
 
 /*
  * Payroll – same flow as the app (fintex_app/lib/features/client/payroll):
@@ -36,11 +38,11 @@ type View =
   | { id: 'change_pay'; empId: string }
   | { id: 'timesheets' };
 
-const card: CSSProperties = { background: C.surface, border: `1px solid ${C.border}`, borderRadius: 16, padding: 16 };
-const btnPrimary: CSSProperties = { background: C.primary, color: '#fff', border: 'none', borderRadius: 12, padding: '11px 16px', fontWeight: 800, cursor: 'pointer', fontSize: 14 };
-const btnSmall: CSSProperties = { background: '#fff', color: C.text2, border: `1px solid ${C.border}`, borderRadius: 999, padding: '7px 14px', fontWeight: 700, cursor: 'pointer', fontSize: 13 };
-const inputStyle: CSSProperties = { padding: '10px 12px', borderRadius: 10, border: `1px solid ${C.border}`, fontSize: 14, fontFamily: 'inherit', width: '100%', boxSizing: 'border-box' };
-const overlay: CSSProperties = { position: 'fixed', inset: 0, background: 'rgba(15,23,42,0.45)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1000, padding: 16 };
+const card: CSSProperties = { ...UI.card, padding: 16 };
+const btnPrimary: CSSProperties = { ...UI.btnPrimary };
+const btnSmall: CSSProperties = { ...UI.btnSmall, color: C.text2 };
+const inputStyle: CSSProperties = { ...UI.input };
+const overlay: CSSProperties = { ...UI.overlay };
 
 /** <input type=date> value (YYYY-MM-DD) <-> app format (DD.MM.YYYY) */
 const toDmy = (iso: string) => (/^\d{4}-\d{2}-\d{2}$/.test(iso) ? `${iso.slice(8, 10)}.${iso.slice(5, 7)}.${iso.slice(0, 4)}` : iso);
@@ -1140,25 +1142,32 @@ export function ClientPayrollModule({ isDe, clientId, onTitleChange }: { isDe: b
     return (
       <div>
         {back}
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-          <button type="button" onClick={() => setView({ id: 'immediate' })} style={{ ...card, textAlign: 'left', cursor: 'pointer', borderColor: ov.sofortmeldungRequired ? '#f59e0b' : C.border }}>
-            <div style={{ fontWeight: 900, fontSize: 17 }}>⚡ {isDe ? 'Sofortmeldung' : 'Immediate notification'}</div>
-            <div style={{ fontSize: 13.5, color: C.text2, marginTop: 4 }}>
-              {isDe ? 'Nur die Pflichtdaten – vor dem ersten Arbeitstag. Den Rest ergänzen Sie danach.' : 'Only the required data – before the first working day. You complete the rest afterwards.'}
-            </div>
-            {ov.sofortmeldungRequired && (
-              <div style={{ fontSize: 12.5, color: C.amber, fontWeight: 800, marginTop: 6 }}>
-                {isDe ? 'Für Ihre Branche gesetzlich vorgeschrieben (§ 28a Abs. 4 SGB IV).' : 'Required by law for your industry (§ 28a (4) SGB IV).'}
-              </div>
-            )}
-          </button>
-          <button type="button" onClick={() => setView({ id: 'form', emp: null })} style={{ ...card, textAlign: 'left', cursor: 'pointer' }}>
-            <div style={{ fontWeight: 900, fontSize: 17 }}>📝 {isDe ? 'Vollständige Anmeldung' : 'Full registration'}</div>
-            <div style={{ fontSize: 13.5, color: C.text2, marginTop: 4 }}>
-              {isDe ? 'Personalfragebogen mit allen Angaben – Unterlagen hochladen und wir füllen vor.' : 'Personnel form with all details – upload documents and we prefill.'}
-            </div>
-          </button>
-        </div>
+        <CardGrid min={300}>
+          <ModuleCard
+            icon="⚡" from="#f59e0b" to="#b45309"
+            title={isDe ? 'Sofortmeldung' : 'Immediate notification'}
+            description={
+              <>
+                {isDe ? 'Nur die Pflichtdaten – vor dem ersten Arbeitstag. Den Rest ergänzen Sie danach.' : 'Only the required data – before the first working day. You complete the rest afterwards.'}
+                {ov.sofortmeldungRequired && (
+                  <div style={{ fontSize: 12.5, color: C.amber, fontWeight: 800, marginTop: 6 }}>
+                    {isDe ? 'Für Ihre Branche gesetzlich vorgeschrieben (§ 28a Abs. 4 SGB IV).' : 'Required by law for your industry (§ 28a (4) SGB IV).'}
+                  </div>
+                )}
+              </>
+            }
+            badge={ov.sofortmeldungRequired ? (isDe ? 'Pflicht' : 'Required') : undefined}
+            cta={isDe ? 'Starten' : 'Start'}
+            onClick={() => setView({ id: 'immediate' })}
+          />
+          <ModuleCard
+            icon="📝" from="#8b5cf6" to="#6d28d9"
+            title={isDe ? 'Vollständige Anmeldung' : 'Full registration'}
+            description={isDe ? 'Personalfragebogen mit allen Angaben – Unterlagen hochladen und wir füllen vor.' : 'Personnel form with all details – upload documents and we prefill.'}
+            cta={isDe ? 'Starten' : 'Start'}
+            onClick={() => setView({ id: 'form', emp: null })}
+          />
+        </CardGrid>
       </div>
     );
   }
@@ -1255,22 +1264,24 @@ export function ClientPayrollModule({ isDe, clientId, onTitleChange }: { isDe: b
         </div>
       )}
 
-      <button type="button" onClick={() => setView({ id: 'choice' })} style={{ ...card, border: '1.5px solid #10b981', display: 'flex', alignItems: 'center', gap: 14, cursor: 'pointer', textAlign: 'left' }}>
-        <div style={{ width: 52, height: 52, borderRadius: 14, background: '#34d399', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 24 }}>👤</div>
-        <div style={{ flex: 1 }}>
-          <div style={{ fontWeight: 900, fontSize: 17 }}>{isDe ? 'Neuer Mitarbeiter' : 'New employee'}</div>
-          <div style={{ fontSize: 13.5, color: C.text2 }}>{isDe ? 'Neuen Mitarbeiter anmelden' : 'Register a new employee'}</div>
-        </div>
-        <span style={{ fontSize: 22, color: C.text2 }}>›</span>
-      </button>
-      <button type="button" onClick={() => setView({ id: 'timesheets' })} style={{ ...card, display: 'flex', alignItems: 'center', gap: 14, cursor: 'pointer', textAlign: 'left' }}>
-        <div style={{ width: 52, height: 52, borderRadius: 14, background: '#d1fae5', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 24 }}>🕒</div>
-        <div style={{ flex: 1 }}>
-          <div style={{ fontWeight: 900, fontSize: 17 }}>{isDe ? 'Stundenzettel' : 'Timesheets'}</div>
-          <div style={{ fontSize: 13.5, color: C.text2 }}>{isDe ? 'Stunden dieses Monats senden' : 'Send this month’s hours'}</div>
-        </div>
-        <span style={{ fontSize: 22, color: C.text2 }}>›</span>
-      </button>
+      <CardGrid>
+        <ModuleCard
+          icon="👤" from="#8b5cf6" to="#6d28d9"
+          title={isDe ? 'Neuer Mitarbeiter' : 'New employee'}
+          description={isDe ? 'Neuen Mitarbeiter anmelden – Sofortmeldung oder vollständige Anmeldung.' : 'Register a new employee – immediate notification or full registration.'}
+          meta={[{ label: isDe ? 'Aktiv' : 'Active', value: String(activeCount) }]}
+          cta={isDe ? 'Anmelden' : 'Register'}
+          onClick={() => setView({ id: 'choice' })}
+        />
+        <ModuleCard
+          icon="🕒" from="#10b981" to="#047857"
+          title={isDe ? 'Stundenzettel' : 'Timesheets'}
+          description={isDe ? 'Stunden dieses Monats an FinTax senden.' : 'Send this month’s hours to FinTax.'}
+          meta={[{ label: isDe ? 'Fällig' : 'Due', value: isDe ? '25.' : '25th' }]}
+          cta={isDe ? 'Senden' : 'Send'}
+          onClick={() => setView({ id: 'timesheets' })}
+        />
+      </CardGrid>
 
       <div>
         <div style={{ fontWeight: 800, color: C.text2, marginBottom: 8 }}>{isDe ? 'Ihr Team' : 'Your team'}</div>
@@ -1281,34 +1292,37 @@ export function ClientPayrollModule({ isDe, clientId, onTitleChange }: { isDe: b
             </button>
           ))}
         </div>
-        <div style={{ ...card, padding: '0 12px' }}>
+        <div>
           {list.length === 0 ? (
-            <div style={{ padding: 16, color: C.text2, textAlign: 'center' }}>{tab === 'active' ? (isDe ? 'Noch keine Mitarbeiter.' : 'No employees yet.') : isDe ? 'Niemand ausgetreten.' : 'Nobody has left.'}</div>
+            <div style={{ ...card, padding: 22, color: C.text2, textAlign: 'center' }}>{tab === 'active' ? (isDe ? 'Noch keine Mitarbeiter.' : 'No employees yet.') : isDe ? 'Niemand ausgetreten.' : 'Nobody has left.'}</div>
           ) : (
-            list.map((e, i) => {
-              const b = empBadge(e, isDe);
-              const draft = String(e.onboarding_status || '').toUpperCase() === 'DRAFT';
-              return (
-                <button
-                  key={e.id}
-                  type="button"
-                  onClick={() => (draft ? setView({ id: 'form', emp: e }) : setView({ id: 'employee', empId: e.id }))}
-                  style={{ width: '100%', background: 'none', border: 'none', borderTop: i ? `1px solid ${C.border}` : 'none', padding: '14px 4px', display: 'flex', alignItems: 'center', gap: 12, cursor: 'pointer', textAlign: 'left' }}
-                >
-                  <div style={{ width: 42, height: 42, borderRadius: 999, background: draft ? C.redBg : '#f1f5f9', color: draft ? C.red : C.text, display: 'flex', alignItems: 'center', justifyContent: 'center', fontWeight: 900, fontSize: 13 }}>{initials(e)}</div>
-                  <div style={{ flex: 1, minWidth: 0 }}>
-                    <div style={{ fontWeight: 800, fontSize: 15, color: draft ? C.red : C.text }}>{fullName(e)}</div>
-                    <div style={{ fontSize: 13, color: C.text2 }}>
-                      {draft
+            <CardGrid>
+              {list.map((e) => {
+                const b = empBadge(e, isDe);
+                const draft = String(e.onboarding_status || '').toUpperCase() === 'DRAFT';
+                return (
+                  <ModuleCard
+                    key={e.id}
+                    icon={<span style={{ fontSize: 14 }}>{initials(e)}</span>}
+                    from={draft ? '#ef4444' : '#8b5cf6'}
+                    to={draft ? C.red : '#6d28d9'}
+                    title={fullName(e)}
+                    titleColor={draft ? C.red : undefined}
+                    description={
+                      draft
                         ? isDe ? 'Unvollständig – tippen zum Ausfüllen' : 'Incomplete – tap to complete'
-                        : `${e.job_title && e.job_title !== 'Immediate notification' ? e.job_title : '—'} · ${empTypeLabel(String(e.employment_type || ''), isDe)}`}
-                    </div>
-                  </div>
-                  {b && <span style={{ background: b.bg, color: b.fg, borderRadius: 8, padding: '3px 9px', fontWeight: 800, fontSize: 12, whiteSpace: 'nowrap' }}>{b.text}</span>}
-                  <span style={{ color: C.text2, fontSize: 20 }}>›</span>
-                </button>
-              );
-            })
+                        : `${e.job_title && e.job_title !== 'Immediate notification' ? e.job_title : '—'} · ${empTypeLabel(String(e.employment_type || ''), isDe)}`
+                    }
+                    meta={e.start_date ? [{ label: isDe ? 'Beginn' : 'Start', value: String(e.start_date) }] : []}
+                    badge={b ? b.text : undefined}
+                    badgeColors={b ? { bg: b.bg, fg: b.fg } : undefined}
+                    cta={draft ? (isDe ? 'Ausfüllen' : 'Complete') : isDe ? 'Details' : 'Details'}
+                    minHeight={150}
+                    onClick={() => (draft ? setView({ id: 'form', emp: e }) : setView({ id: 'employee', empId: e.id }))}
+                  />
+                );
+              })}
+            </CardGrid>
           )}
         </div>
       </div>

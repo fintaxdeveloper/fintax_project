@@ -3,6 +3,8 @@ import type { CSSProperties } from 'react';
 import { useSnackbar } from '../../context/SnackbarContext';
 import { openAuthenticatedFileInNewTab } from '../../utils/authFile';
 import { API_BASE, C, apiGet, apiUpload, fmtDmy, fmtEur } from './clientApi';
+import { UI } from './clientApi';
+import { CardGrid, ModuleCard } from './clientUi';
 
 /* Same flow as the app: correspondence_screen -> upload_letter_screen / letter_detail_screen */
 
@@ -39,10 +41,10 @@ interface Letter {
   client_answer_filename?: string | null;
 }
 
-const card: CSSProperties = { background: C.surface, border: `1px solid ${C.border}`, borderRadius: 16, padding: 16 };
-const btnPrimary: CSSProperties = { background: C.primary, color: '#fff', border: 'none', borderRadius: 12, padding: '11px 16px', fontWeight: 800, cursor: 'pointer', fontSize: 14 };
-const btnSmall: CSSProperties = { background: '#fff', color: C.text2, border: `1px solid ${C.border}`, borderRadius: 999, padding: '7px 14px', fontWeight: 700, cursor: 'pointer', fontSize: 13 };
-const inputStyle: CSSProperties = { padding: '10px 12px', borderRadius: 10, border: `1px solid ${C.border}`, fontSize: 14, fontFamily: 'inherit', width: '100%', boxSizing: 'border-box' };
+const card: CSSProperties = { ...UI.card, padding: 16 };
+const btnPrimary: CSSProperties = { ...UI.btnPrimary };
+const btnSmall: CSSProperties = { ...UI.btnSmall, color: C.text2 };
+const inputStyle: CSSProperties = { ...UI.input };
 
 const REQUESTS: Array<{ value: string; de: string; en: string }> = [
   { value: 'For information only', de: 'Nur zur Information', en: 'For information only' },
@@ -396,39 +398,32 @@ export function ClientCorrespondenceModule({
 
   const letterRow = (l: Letter, archived: boolean) => {
     const dc = daysColor(l.days_left);
+    const stBg = l.status === 'DONE' ? C.greenBg : l.status === 'QUERY' ? C.redBg : l.status === 'IN_PROGRESS' ? '#dbeafe' : '#f1f5f9';
+    const stFg = l.status === 'DONE' ? C.green : l.status === 'QUERY' ? C.red : l.status === 'IN_PROGRESS' ? '#1d4ed8' : C.text2;
+    const meta: Array<{ label: string; value: string }> = [{ label: isDe ? 'Datum' : 'Date', value: fmtDmy(l.letter_date || l.received_date || '') }];
+    if (l.amount_to_pay) meta.push({ label: isDe ? 'Zu zahlen' : 'To pay', value: `${fmtEur(l.amount_to_pay, isDe)}${l.is_paid ? (isDe ? ' · Bezahlt' : ' · Paid') : ''}` });
     return (
-      <button key={l.id} type="button" onClick={() => openLetter(l)} style={{ width: '100%', background: 'none', border: 'none', borderTop: `1px solid ${C.border}`, padding: '14px 4px', display: 'flex', gap: 12, cursor: 'pointer', textAlign: 'left' }}>
-        <div style={{ width: 42, height: 42, borderRadius: 12, background: '#f1f5f9', display: 'flex', alignItems: 'center', justifyContent: 'center', fontWeight: 900, fontSize: 12.5, color: C.text }}>{l.initials || 'FA'}</div>
-        <div style={{ flex: 1, minWidth: 0 }}>
-          <div style={{ fontWeight: 800, fontSize: 15, color: C.text }}>{l.letter_type}</div>
-          <div style={{ fontSize: 13, color: C.text2 }}>
-            {catLabel(l, isDe)} · {fmtDmy(l.letter_date || l.received_date || '')}
-          </div>
-          {l.amount_to_pay ? (
-            <div style={{ fontSize: 13, color: C.text2 }}>
-              {isDe ? 'Zu zahlen' : 'To pay'}: {fmtEur(l.amount_to_pay, isDe)}
-              {l.is_paid ? (isDe ? ' · Bezahlt' : ' · Paid') : ''}
-            </div>
-          ) : null}
-        </div>
-        <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 4 }}>
-          {!archived && l.days_left !== null && (
-            <span style={{ background: dc.bg, color: dc.fg, borderRadius: 8, padding: '3px 8px', fontWeight: 800, fontSize: 12 }}>{daysText(l.days_left, isDe)}</span>
-          )}
-          <span
-            style={{
-              background: l.status === 'DONE' ? C.greenBg : l.status === 'QUERY' ? C.redBg : l.status === 'IN_PROGRESS' ? '#dbeafe' : '#f1f5f9',
-              color: l.status === 'DONE' ? C.green : l.status === 'QUERY' ? C.red : l.status === 'IN_PROGRESS' ? '#1d4ed8' : C.text2,
-              borderRadius: 8,
-              padding: '3px 8px',
-              fontWeight: 800,
-              fontSize: 12,
-            }}
-          >
-            {l.status === 'QUERY' ? (isDe ? 'Rückfrage' : 'Query') : isDe ? l.status_label_de : l.status_label_en}
-          </span>
-        </div>
-      </button>
+      <ModuleCard
+        key={l.id}
+        icon={<span style={{ fontSize: 14 }}>{l.initials || 'FA'}</span>}
+        from={archived ? '#94a3b8' : '#f97316'}
+        to={archived ? '#64748b' : '#c2410c'}
+        title={l.letter_type}
+        description={
+          <>
+            {catLabel(l, isDe)}
+            {!archived && l.days_left !== null && (
+              <span style={{ marginLeft: 8, background: dc.bg, color: dc.fg, borderRadius: 8, padding: '2px 8px', fontWeight: 800, fontSize: 12 }}>{daysText(l.days_left, isDe)}</span>
+            )}
+          </>
+        }
+        meta={meta}
+        badge={l.status === 'QUERY' ? (isDe ? 'Rückfrage' : 'Query') : isDe ? l.status_label_de : l.status_label_en}
+        badgeColors={{ bg: stBg, fg: stFg }}
+        cta={isDe ? 'Öffnen' : 'Open'}
+        minHeight={150}
+        onClick={() => openLetter(l)}
+      />
     );
   };
 
@@ -457,24 +452,27 @@ export function ClientCorrespondenceModule({
         </div>
       )}
 
-      <button type="button" onClick={() => setMode('upload')} style={{ ...card, border: `1.5px solid #10b981`, display: 'flex', alignItems: 'center', gap: 14, cursor: 'pointer', textAlign: 'left' }}>
-        <div style={{ width: 52, height: 52, borderRadius: 14, background: '#34d399', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 24 }}>📷</div>
-        <div style={{ flex: 1 }}>
-          <div style={{ fontWeight: 900, fontSize: 17 }}>{isDe ? 'Brief hochladen' : 'Upload letter'}</div>
-          <div style={{ fontSize: 13.5, color: C.text2 }}>
-            {isDe ? 'Foto machen – wir lesen Absender, Frist und Betrag' : 'Take a photo, we read sender, deadline and amount'}
-          </div>
-        </div>
-        <span style={{ fontSize: 22, color: C.text2 }}>›</span>
-      </button>
+      <CardGrid>
+        <ModuleCard
+          icon="📷" from="#f97316" to="#c2410c"
+          title={isDe ? 'Brief hochladen' : 'Upload letter'}
+          description={isDe ? 'Foto machen – wir lesen Absender, Frist und Betrag.' : 'Take a photo, we read sender, deadline and amount.'}
+          meta={[
+            { label: isDe ? 'Offen' : 'Open', value: String(open.length) },
+            { label: isDe ? 'Archiv' : 'Archive', value: String(letters.length - open.length) },
+          ]}
+          cta={isDe ? 'Hochladen' : 'Upload'}
+          onClick={() => setMode('upload')}
+        />
+      </CardGrid>
 
       <div>
         <div style={{ fontWeight: 800, color: C.text2, marginBottom: 8 }}>{isDe ? 'Offene Briefe' : 'Open letters'}</div>
-        <div style={{ ...card, padding: '0 12px' }}>
+        <div>
           {open.length === 0 ? (
-            <div style={{ padding: 16, color: C.text2, textAlign: 'center' }}>{isDe ? 'Keine offenen Briefe.' : 'No open letters.'}</div>
+            <div style={{ ...card, padding: 22, color: C.text2, textAlign: 'center' }}>{isDe ? 'Keine offenen Briefe.' : 'No open letters.'}</div>
           ) : (
-            open.map((l) => letterRow(l, false))
+            <CardGrid>{open.map((l) => letterRow(l, false))}</CardGrid>
           )}
         </div>
       </div>
@@ -489,11 +487,11 @@ export function ClientCorrespondenceModule({
             </button>
           ))}
         </div>
-        <div style={{ ...card, padding: '0 12px' }}>
+        <div>
           {archive.length === 0 ? (
-            <div style={{ padding: 16, color: C.text2, textAlign: 'center' }}>{isDe ? 'Keine Briefe im Archiv.' : 'No letters in the archive.'}</div>
+            <div style={{ ...card, padding: 22, color: C.text2, textAlign: 'center' }}>{isDe ? 'Keine Briefe im Archiv.' : 'No letters in the archive.'}</div>
           ) : (
-            archive.map((l) => letterRow(l, true))
+            <CardGrid>{archive.map((l) => letterRow(l, true))}</CardGrid>
           )}
         </div>
       </div>

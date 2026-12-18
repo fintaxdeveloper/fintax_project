@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties, ReactNode } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { useSnackbar } from '../context/SnackbarContext';
@@ -8,7 +8,8 @@ import { openAuthenticatedFileInNewTab } from '../utils/authFile';
 import { ClientBankModule } from '../components/clientApp/ClientBankModule';
 import { ClientCorrespondenceModule } from '../components/clientApp/ClientCorrespondenceModule';
 import { ClientPayrollModule } from '../components/clientApp/ClientPayrollModule';
-import { API_BASE, C, apiGet, apiPost, fmtDmy, fmtEur } from '../components/clientApp/clientApi';
+import { API_BASE, C, UI, apiGet, apiPost, fmtDmy, fmtEur } from '../components/clientApp/clientApi';
+import { CardGrid, ModuleCard } from '../components/clientApp/clientUi';
 
 /**
  * Client web portal with the same flow as the mobile app (fintex_app):
@@ -34,58 +35,13 @@ interface ClientAppPortalProps {
   onSwitchToClassic: () => void;
 }
 
-const card: CSSProperties = { background: C.surface, border: `1px solid ${C.border}`, borderRadius: 18, padding: 16 };
-const btnPrimary: CSSProperties = { background: C.primary, color: '#fff', border: 'none', borderRadius: 12, padding: '10px 16px', fontWeight: 800, cursor: 'pointer', fontSize: 14 };
-const btnSmall: CSSProperties = { background: '#fff', color: C.primary, border: `1px solid ${C.border}`, borderRadius: 999, padding: '7px 14px', fontWeight: 700, cursor: 'pointer', fontSize: 13 };
-const inputStyle: CSSProperties = { padding: '10px 12px', borderRadius: 10, border: `1px solid ${C.border}`, fontSize: 14, fontFamily: 'inherit', width: '100%', boxSizing: 'border-box' };
+const card: CSSProperties = { ...UI.card, padding: 16 };
+const btnPrimary: CSSProperties = { ...UI.btnPrimary };
+const btnSmall: CSSProperties = { ...UI.btnSmall };
+const inputStyle: CSSProperties = { ...UI.input };
 
 function openFile(url: string, onError: (m: string) => void) {
   openAuthenticatedFileInNewTab(url).catch((err) => onError(err?.message || 'Could not open the file'));
-}
-
-/* ------------------------------------------------------------------ */
-/* Home tile (home_card.dart)                                          */
-/* ------------------------------------------------------------------ */
-function Tile(props: {
-  icon: string;
-  boxBg: string;
-  title: string;
-  subtitle: string;
-  badge?: string;
-  badgeBg?: string;
-  badgeFg?: string;
-  action: string;
-  actionColor: string;
-  onClick: () => void;
-  wide?: boolean;
-}) {
-  return (
-    <button
-      type="button"
-      onClick={props.onClick}
-      style={{
-        ...card,
-        cursor: 'pointer',
-        textAlign: 'left',
-        display: 'flex',
-        flexDirection: 'column',
-        gap: 8,
-        minHeight: 150,
-        gridColumn: props.wide ? '1 / -1' : undefined,
-        boxShadow: '0 1px 2px rgba(15,23,42,0.04)',
-      }}
-    >
-      <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', width: '100%' }}>
-        <div style={{ width: 46, height: 46, borderRadius: 14, background: props.boxBg, display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 22 }}>{props.icon}</div>
-        {props.badge && (
-          <span style={{ background: props.badgeBg || '#f1f5f9', color: props.badgeFg || C.text2, borderRadius: 999, padding: '4px 10px', fontSize: 12, fontWeight: 800 }}>{props.badge}</span>
-        )}
-      </div>
-      <div style={{ fontWeight: 800, fontSize: 17, color: C.text, marginTop: 4 }}>{props.title}</div>
-      <div style={{ fontSize: 13.5, color: C.text2, flex: 1 }}>{props.subtitle}</div>
-      <div style={{ fontWeight: 800, fontSize: 14, color: props.actionColor }}>{props.action} ›</div>
-    </button>
-  );
 }
 
 /* ------------------------------------------------------------------ */
@@ -384,16 +340,33 @@ function categoryLabel(cat: string, isDe: boolean): string {
   if (/schrift/i.test(cat)) return isDe ? 'Schriftverkehr' : 'Correspondence';
   return isDe ? 'Finanzbuchhaltung' : 'Financial accounting';
 }
-function DocRow({ d, isDe }: { d: any; isDe: boolean }) {
+function DocRow({ d, isDe, asCard }: { d: any; isDe: boolean; asCard?: boolean }) {
   const { error } = useSnackbar();
   const st = docStatus(d.status, isDe);
+  const open = () => openFile(`${API_BASE}/documents/${encodeURIComponent(d.id)}/file`, error);
+  const icon = /\.(png|jpe?g)$/i.test(d.original_filename || '') ? '🖼️' : '📄';
+  if (asCard) {
+    return (
+      <ModuleCard
+        icon={icon} from="#0ea5e9" to="#0369a1"
+        title={d.original_filename || '—'}
+        description={categoryLabel(String(d.category || ''), isDe)}
+        meta={[{ label: isDe ? 'Hochgeladen' : 'Uploaded', value: fmtDmy(d.uploaded_at || d.created_at) }]}
+        badge={st.label}
+        badgeColors={{ bg: st.bg, fg: st.fg }}
+        cta={isDe ? 'Öffnen' : 'Open'}
+        minHeight={150}
+        onClick={open}
+      />
+    );
+  }
   return (
     <button
       type="button"
-      onClick={() => openFile(`${API_BASE}/documents/${encodeURIComponent(d.id)}/file`, error)}
+      onClick={open}
       style={{ ...card, width: '100%', display: 'flex', alignItems: 'center', gap: 12, padding: 12, marginBottom: 8, cursor: 'pointer', textAlign: 'left' }}
     >
-      <div style={{ width: 38, height: 38, borderRadius: 10, background: '#f1f5f9', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>{/\.(png|jpe?g)$/i.test(d.original_filename || '') ? '🖼️' : '📄'}</div>
+      <div style={{ width: 38, height: 38, borderRadius: 10, background: '#f1f5f9', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>{icon}</div>
       <div style={{ flex: 1, minWidth: 0 }}>
         <div style={{ fontWeight: 700, fontSize: 14, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: C.text }}>{d.original_filename}</div>
         <div style={{ fontSize: 12.5, color: C.text2 }}>
@@ -406,13 +379,203 @@ function DocRow({ d, isDe }: { d: any; isDe: boolean }) {
 }
 
 /* ------------------------------------------------------------------ */
+/* URL of every screen: /mandant/<slug>                                */
+/* ------------------------------------------------------------------ */
+const SCREEN_SLUG: Record<string, string> = {
+  home: 'overview',
+  fibu: 'accounting',
+  bank: 'bank',
+  cash: 'cash',
+  payroll: 'payroll',
+  correspondence: 'correspondence',
+  master: 'master-data',
+  invoices: 'invoices',
+  contracts: 'contracts',
+  appointments: 'appointments',
+  documents: 'documents',
+};
+
+function pathForScreen(s: Screen): string {
+  if (s.id === 'legacy') return `/mandant/${s.tab === 'FORMATION' ? SCREEN_SLUG.master : SCREEN_SLUG.cash}`;
+  return `/mandant/${SCREEN_SLUG[s.id] || SCREEN_SLUG.home}`;
+}
+
+function screenFromPath(pathname: string, isDe: boolean): Screen {
+  const slug = pathname.split('/').filter(Boolean)[1] || 'overview';
+  switch (slug) {
+    case 'accounting':
+      return { id: 'fibu' };
+    case 'bank':
+      return { id: 'bank' };
+    case 'cash':
+      return { id: 'legacy', tab: 'ACCOUNTING', title: isDe ? 'Kasse' : 'Cash' };
+    case 'payroll':
+      return { id: 'payroll' };
+    case 'correspondence':
+      return { id: 'correspondence' };
+    case 'master-data':
+    case 'formation':
+      return { id: 'legacy', tab: 'FORMATION', title: isDe ? 'Stammdaten' : 'Master Records' };
+    case 'invoices':
+      return { id: 'invoices' };
+    case 'contracts':
+      return { id: 'contracts' };
+    case 'appointments':
+      return { id: 'appointments' };
+    case 'documents':
+      return { id: 'documents' };
+    default:
+      return { id: 'home' };
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Portal shell: sidebar + dashboard                                   */
+/* ------------------------------------------------------------------ */
+type NavKey = 'home' | 'fibu' | 'bank' | 'cash' | 'payroll' | 'correspondence' | 'master' | 'invoices' | 'contracts' | 'appointments' | 'documents';
+
+function useIsWide(minWidth = 960): boolean {
+  const get = () => (typeof window !== 'undefined' ? window.innerWidth >= minWidth : true);
+  const [wide, setWide] = useState(get);
+  useEffect(() => {
+    const onResize = () => setWide(get());
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  return wide;
+}
+
+function SideNav(props: {
+  isDe: boolean;
+  active: NavKey;
+  onNavigate: (key: NavKey) => void;
+  displayName: string;
+  initials: string;
+  clientNumber?: string;
+  badges: Partial<Record<NavKey, number>>;
+  onSwitchToClassic: () => void;
+  onLogout: () => void;
+}) {
+  const { isDe, active, onNavigate, badges } = props;
+  const groups: Array<{ label: string; items: Array<{ key: NavKey; icon: string; label: string; indent?: boolean }> }> = [
+    { label: '', items: [{ key: 'home', icon: '🏠', label: isDe ? 'Übersicht' : 'Dashboard' }] },
+    {
+      label: isDe ? 'Buchhaltung' : 'Accounting',
+      items: [
+        { key: 'fibu', icon: '📊', label: isDe ? 'Finanzbuchhaltung' : 'Financial accounting' },
+        { key: 'payroll', icon: '👥', label: isDe ? 'Lohn & Team' : 'Payroll & team' },
+        { key: 'correspondence', icon: '✉️', label: isDe ? 'Schriftverkehr' : 'Correspondence' },
+      ],
+    },
+    {
+      label: isDe ? 'Unternehmen' : 'Company',
+      items: [
+        { key: 'master', icon: '🏢', label: isDe ? 'Stammdaten' : 'Master records' },
+        { key: 'contracts', icon: '📄', label: isDe ? 'Verträge' : 'Contracts' },
+        { key: 'documents', icon: '🗂️', label: isDe ? 'Alle Dokumente' : 'All documents' },
+      ],
+    },
+    {
+      label: 'FinTax',
+      items: [
+        { key: 'invoices', icon: '🧾', label: isDe ? 'Rechnungen von FinTax' : 'Invoices from FinTax' },
+        { key: 'appointments', icon: '📅', label: isDe ? 'Termine' : 'Appointments' },
+      ],
+    },
+  ];
+  return (
+    <nav style={{ display: 'flex', flexDirection: 'column', height: '100%', padding: '16px 12px', boxSizing: 'border-box', gap: 4 }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '8px 10px 16px' }}>
+        <div style={{ width: 40, height: 40, borderRadius: 12, background: `linear-gradient(135deg, ${C.primary}, ${C.primaryDark})`, color: '#fff', display: 'flex', alignItems: 'center', justifyContent: 'center', fontWeight: 900, fontSize: 15, flexShrink: 0 }}>
+          {props.initials || 'C'}
+        </div>
+        <div style={{ minWidth: 0 }}>
+          <div style={{ fontWeight: 800, fontSize: 14.5, color: C.text, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{props.displayName}</div>
+          {props.clientNumber && <div style={{ fontSize: 12, color: C.text2 }}>{isDe ? 'Mandanten-Nr.' : 'Client no.'} {props.clientNumber}</div>}
+        </div>
+      </div>
+      <div style={{ flex: 1, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 2 }}>
+        {groups.map((g, gi) => (
+          <div key={gi} style={{ marginBottom: 8 }}>
+            {g.label && (
+              <div style={{ fontSize: 11, fontWeight: 800, letterSpacing: 0.6, textTransform: 'uppercase', color: '#94a3b8', padding: '8px 12px 4px' }}>{g.label}</div>
+            )}
+            {g.items.map((it) => {
+              const on = active === it.key;
+              const badge = badges[it.key] || 0;
+              return (
+                <button
+                  key={it.key}
+                  type="button"
+                  onClick={() => onNavigate(it.key)}
+                  style={{
+                    width: '100%',
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 10,
+                    padding: it.indent ? '8px 12px 8px 30px' : '9px 12px',
+                    borderRadius: 10,
+                    border: 'none',
+                    cursor: 'pointer',
+                    textAlign: 'left',
+                    fontSize: it.indent ? 13.5 : 14,
+                    fontWeight: on ? 800 : 600,
+                    background: on ? '#e6f1f1' : 'transparent',
+                    color: on ? C.primary : '#334155',
+                    boxShadow: on ? `inset 3px 0 0 ${C.primary}` : 'none',
+                  }}
+                >
+                  <span style={{ width: 20, textAlign: 'center', fontSize: it.indent ? 14 : 16 }}>{it.icon}</span>
+                  <span style={{ flex: 1 }}>{it.label}</span>
+                  {badge > 0 && (
+                    <span style={{ minWidth: 20, height: 20, borderRadius: 999, background: C.red, color: '#fff', fontSize: 11, fontWeight: 800, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', padding: '0 6px' }}>{badge}</span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        ))}
+      </div>
+      <div style={{ borderTop: `1px solid ${C.border}`, paddingTop: 10, display: 'flex', flexDirection: 'column', gap: 2 }}>
+        <button type="button" onClick={props.onSwitchToClassic} style={{ background: 'none', border: 'none', textAlign: 'left', padding: '8px 12px', color: C.text2, fontSize: 13, cursor: 'pointer', borderRadius: 8 }}>
+          ↺ {isDe ? 'Bisherige Ansicht' : 'Previous view'}
+        </button>
+        <button type="button" onClick={props.onLogout} style={{ background: 'none', border: 'none', textAlign: 'left', padding: '8px 12px', color: C.red, fontSize: 13, fontWeight: 700, cursor: 'pointer', borderRadius: 8 }}>
+          ⎋ {isDe ? 'Abmelden' : 'Sign out'}
+        </button>
+      </div>
+    </nav>
+  );
+}
+
+
+function StatCard(props: { icon: string; tint: string; label: string; value: string; hint?: string; onClick?: () => void }) {
+  return (
+    <button
+      type="button"
+      onClick={props.onClick}
+      style={{ ...card, display: 'flex', alignItems: 'center', gap: 14, textAlign: 'left', cursor: props.onClick ? 'pointer' : 'default', padding: '16px 18px', boxShadow: '0 1px 2px rgba(15,23,42,0.04)' }}
+    >
+      <div style={{ width: 44, height: 44, borderRadius: 12, background: props.tint, display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 20, flexShrink: 0 }}>{props.icon}</div>
+      <div style={{ minWidth: 0 }}>
+        <div style={{ fontSize: 12.5, color: C.text2, fontWeight: 600 }}>{props.label}</div>
+        <div style={{ fontSize: 20, fontWeight: 900, color: C.text, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{props.value}</div>
+        {props.hint && <div style={{ fontSize: 12, color: C.text2, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{props.hint}</div>}
+      </div>
+    </button>
+  );
+}
+
+
+/* ------------------------------------------------------------------ */
 /* Portal shell                                                        */
 /* ------------------------------------------------------------------ */
 export function ClientAppPortal({ lang, renderLegacy, onSwitchToClassic }: ClientAppPortalProps) {
   const { user } = useAuth();
   const isDe = lang === 'de';
   const clientId = user?.id || '';
-  const [screen, setScreen] = useState<Screen>({ id: 'home' });
+  const [screen, setScreen] = useState<Screen>(() => screenFromPath(window.location.pathname, isDe));
   const [subTitle, setSubTitle] = useState<{ title: string; subtitle?: string } | null>(null);
   const [docs, setDocs] = useState<any[]>([]);
   const [invoices, setInvoices] = useState<any>(null);
@@ -439,13 +602,41 @@ export function ClientAppPortal({ lang, renderLegacy, onSwitchToClassic }: Clien
     setLoading(false);
   }, [clientId]);
 
+  // dashboard data: on the dashboard, and once when the portal opens on another screen (direct link / refresh)
+  const loadedOnce = useRef(false);
   useEffect(() => {
-    if (screen.id === 'home') loadHome();
-  }, [screen.id, loadHome]);
+    if (!clientId) return;
+    if (screen.id === 'home' || !loadedOnce.current) {
+      loadedOnce.current = true;
+      loadHome();
+    }
+  }, [screen.id, loadHome, clientId]);
 
   const onBankTitle = useCallback((title: string | null, subtitle?: string) => {
     setSubTitle(title ? { title, subtitle } : null);
   }, []);
+
+  // Browser Back/Forward -> screen
+  useEffect(() => {
+    const onPop = () => {
+      if (!window.location.pathname.startsWith('/mandant/')) return;
+      setSubTitle(null);
+      setScreen(screenFromPath(window.location.pathname, isDe));
+    };
+    window.addEventListener('popstate', onPop);
+    return () => window.removeEventListener('popstate', onPop);
+  }, [isDe]);
+
+  // Screen -> URL (/mandant/<screen>)
+  useEffect(() => {
+    const path = pathForScreen(screen);
+    // sub-pages of a screen (e.g. /mandant/bank/<account>) are managed by the module itself
+    if (window.location.pathname !== path && !window.location.pathname.startsWith(`${path}/`)) {
+      const fromApp = window.location.pathname.startsWith('/mandant/');
+      if (fromApp) window.history.pushState(window.history.state, '', path);
+      else window.history.replaceState(window.history.state, '', path);
+    }
+  }, [screen]);
 
   const go = (s: Screen) => {
     setSubTitle(null);
@@ -476,7 +667,11 @@ export function ClientAppPortal({ lang, renderLegacy, onSwitchToClassic }: Clien
   );
 
   const back = () => {
-    if (screen.id === 'bank') go({ id: 'fibu' });
+    if (screen.id === 'bank' && window.location.pathname.startsWith('/mandant/bank/')) {
+      // account page -> bank list
+      window.history.pushState(window.history.state, '', '/mandant/bank');
+      window.dispatchEvent(new PopStateEvent('popstate'));
+    } else if (screen.id === 'bank') go({ id: 'fibu' });
     else go({ id: 'home' });
   };
 
@@ -488,107 +683,292 @@ export function ClientAppPortal({ lang, renderLegacy, onSwitchToClassic }: Clien
     .map((p) => p[0]?.toUpperCase())
     .join('');
 
-  /* ---------------- Home ---------------- */
-  if (screen.id === 'home') {
+  /* ---------------- Navigation ---------------- */
+  const { logout } = useAuth();
+  const isWide = useIsWide();
+  const [menuOpen, setMenuOpen] = useState(false);
+
+  const activeNav: NavKey =
+    screen.id === 'legacy'
+      ? screen.tab === 'FORMATION'
+        ? 'master'
+        : 'cash'
+      : (screen.id as NavKey);
+
+  const navigate = (key: NavKey) => {
+    setMenuOpen(false);
+    if (key === 'master') go({ id: 'legacy', tab: 'FORMATION', title: isDe ? 'Stammdaten' : 'Master Records' });
+    else if (key === 'cash') go({ id: 'legacy', tab: 'ACCOUNTING', title: isDe ? 'Kasse' : 'Cash' });
+    else go({ id: key as Exclude<NavKey, 'master' | 'cash'> });
+  };
+
+  const reviewDocs = docs.filter((d) => /NEEDS_ATTENTION|READY_FOR_REVIEW/i.test(String(d.status || ''))).length;
+  const invoiceAction = Number(invoices?.action_needed_count || 0);
+  const contractAction = Number(contracts?.action_needed_count || 0);
+  const navBadges: Partial<Record<NavKey, number>> = {
+    invoices: invoiceAction || undefined,
+    contracts: contractAction || undefined,
+  };
+
+  const hour = new Date().getHours();
+  const greeting = isDe
+    ? hour < 11 ? 'Guten Morgen' : hour < 18 ? 'Guten Tag' : 'Guten Abend'
+    : hour < 12 ? 'Good morning' : hour < 18 ? 'Good afternoon' : 'Good evening';
+  const firstName = displayName.split(/\s+/)[0] || displayName;
+  const today = new Date().toLocaleDateString(isDe ? 'de-DE' : 'en-GB', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+
+  const catOf = (d: any) => String(d.category || '');
+  const fibuDocs = docs.filter((d) => !/stammdaten|gruendung|lobu|lohn|schrift/i.test(catOf(d)));
+  const statementDocs = fibuDocs.filter((d) => /kontoauszug|statement|1200-bank/i.test(String(d.original_filename || ''))).length;
+  const payrollDocs = docs.filter((d) => /lobu|lohn/i.test(catOf(d))).length;
+  const letterDocs = docs.filter((d) => /schrift/i.test(catOf(d))).length;
+
+  /* ---------------- Dashboard ---------------- */
+  const renderDashboard = () => {
+    const todos: Array<{ icon: string; text: string; tone: 'red' | 'amber' | 'blue'; onClick: () => void }> = [];
+    if (invoiceAction > 0)
+      todos.push({ icon: '🧾', tone: 'red', text: isDe ? `${invoiceAction} Rechnung(en) von FinTax brauchen Ihre Aufmerksamkeit` : `${invoiceAction} FinTax invoice(s) need your attention`, onClick: () => navigate('invoices') });
+    if (contractAction > 0)
+      todos.push({ icon: '📄', tone: 'red', text: isDe ? `${contractAction} Vertrag/Verträge: Handlung nötig` : `${contractAction} contract(s) need action`, onClick: () => navigate('contracts') });
+    if (reviewDocs > 0)
+      todos.push({ icon: '🔎', tone: 'amber', text: isDe ? `${reviewDocs} Dokument(e) werden gerade geprüft` : `${reviewDocs} document(s) are being reviewed`, onClick: () => navigate('documents') });
+    const day = new Date().getDate();
+    if (day >= 15 && day <= 25)
+      todos.push({ icon: '👥', tone: 'blue', text: isDe ? 'Stundenzettel für den Lohn bis zum 25. einreichen' : 'Submit timesheets for payroll by the 25th', onClick: () => navigate('payroll') });
+    todos.push({ icon: '🏦', tone: 'blue', text: isDe ? 'Kontoauszug und Belege des letzten Monats hochladen' : "Upload last month's statement and receipts", onClick: () => navigate('bank') });
+    const toneStyle = (t: 'red' | 'amber' | 'blue') =>
+      t === 'red' ? { bg: C.redBg, fg: C.red, bd: C.redBorder } : t === 'amber' ? { bg: C.amberBg, fg: C.amber, bd: C.amberBorder } : { bg: '#eff6ff', fg: '#1d4ed8', bd: '#bfdbfe' };
+
     return (
-      <main style={{ background: C.bg, minHeight: '100%', flex: 1 }}>
-        <div style={{ background: `linear-gradient(135deg, ${C.primary} 0%, ${C.primaryDark} 100%)`, color: '#fff', padding: '28px 20px 48px' }}>
-          <div style={{ maxWidth: 1000, margin: '0 auto', display: 'flex', alignItems: 'center', gap: 14 }}>
-            <div style={{ width: 54, height: 54, borderRadius: 999, background: 'rgba(255,255,255,0.18)', display: 'flex', alignItems: 'center', justifyContent: 'center', fontWeight: 900, fontSize: 20 }}>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
+        {/* Header */}
+        <section
+          style={{
+            position: 'relative',
+            overflow: 'hidden',
+            borderRadius: 24,
+            padding: '26px 26px 64px',
+            background: `linear-gradient(135deg, ${C.primary} 0%, ${C.primaryDark} 60%, #082f32 100%)`,
+            color: '#fff',
+            boxShadow: '0 12px 32px rgba(11,63,67,0.25)',
+          }}
+        >
+          <div style={{ position: 'absolute', right: -70, top: -80, width: 260, height: 260, borderRadius: '50%', background: 'rgba(255,255,255,0.07)' }} />
+          <div style={{ position: 'absolute', right: 140, bottom: -110, width: 220, height: 220, borderRadius: '50%', background: 'rgba(255,255,255,0.05)' }} />
+          <div style={{ position: 'relative', display: 'flex', alignItems: 'center', gap: 16, flexWrap: 'wrap' }}>
+            <div style={{ width: 58, height: 58, borderRadius: 18, background: 'rgba(255,255,255,0.16)', border: '1px solid rgba(255,255,255,0.25)', display: 'flex', alignItems: 'center', justifyContent: 'center', fontWeight: 900, fontSize: 21, flexShrink: 0 }}>
               {initials || 'C'}
             </div>
-            <div style={{ flex: 1 }}>
-              <div style={{ fontSize: 14, opacity: 0.85 }}>{isDe ? 'Willkommen,' : 'Welcome,'}</div>
-              <div style={{ fontSize: 22, fontWeight: 900 }}>{displayName}</div>
-              {user?.clientNumber && <div style={{ fontSize: 12.5, opacity: 0.8 }}>{isDe ? 'Mandanten-Nr.' : 'Client no.'} {user.clientNumber}</div>}
+            <div style={{ flex: 1, minWidth: 220 }}>
+              <div style={{ fontSize: 13, opacity: 0.8, textTransform: 'capitalize' }}>{today}</div>
+              <div style={{ fontSize: 26, fontWeight: 900, marginTop: 2, letterSpacing: -0.3 }}>
+                {greeting}, {firstName} 👋
+              </div>
+              <div style={{ fontSize: 14, opacity: 0.88, marginTop: 4 }}>
+                {isDe ? 'Hier ist der Stand Ihrer Buchhaltung bei FinTax.' : 'Here is where your bookkeeping with FinTax stands.'}
+                {user?.clientNumber && (
+                  <span style={{ marginLeft: 8, background: 'rgba(255,255,255,0.16)', borderRadius: 999, padding: '2px 10px', fontSize: 12, fontWeight: 800 }}>
+                    {isDe ? 'Mandanten-Nr.' : 'Client no.'} {user.clientNumber}
+                  </span>
+                )}
+              </div>
             </div>
-            <button type="button" onClick={loadHome} title={isDe ? 'Aktualisieren' : 'Refresh'} style={{ background: 'rgba(255,255,255,0.15)', border: 'none', color: '#fff', borderRadius: 12, width: 42, height: 42, cursor: 'pointer', fontSize: 18 }}>
-              ⟳
-            </button>
+            <div style={{ display: 'flex', gap: 8 }}>
+              <button type="button" onClick={loadHome} title={isDe ? 'Aktualisieren' : 'Refresh'} style={{ background: 'rgba(255,255,255,0.14)', border: '1px solid rgba(255,255,255,0.3)', color: '#fff', borderRadius: 12, padding: '10px 14px', cursor: 'pointer', fontSize: 15 }}>
+                ⟳
+              </button>
+              <button type="button" onClick={() => navigate('bank')} style={{ background: '#fff', color: C.primaryDark, border: 'none', borderRadius: 12, padding: '10px 18px', fontWeight: 800, fontSize: 14, cursor: 'pointer' }}>
+                ＋ {isDe ? 'Dokument hochladen' : 'Upload document'}
+              </button>
+            </div>
           </div>
+        </section>
+
+        {/* Key figures */}
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(220px, 1fr))', gap: 12, marginTop: -64, padding: '0 14px', position: 'relative' }}>
+          <StatCard icon="🗂️" tint="#e0f2fe" label={isDe ? 'Dokumente' : 'Documents'} value={loading ? '…' : String(docs.length)} hint={reviewDocs > 0 ? `${reviewDocs} ${isDe ? 'in Prüfung' : 'in review'}` : isDe ? 'alle bearbeitet' : 'all processed'} onClick={() => navigate('documents')} />
+          <StatCard icon="🧾" tint="#dbeafe" label={isDe ? 'Offen bei FinTax' : 'Open with FinTax'} value={invoices ? fmtEur(invoices.still_to_pay, isDe) : '…'} hint={`${openInvoices} ${isDe ? 'offene Rechnung(en)' : 'open invoice(s)'}`} onClick={() => navigate('invoices')} />
+          <StatCard icon="📄" tint="#fce7f3" label={isDe ? 'Laufende Kosten' : 'Running costs'} value={contracts ? `${fmtEur(contracts.running_costs_per_month, isDe)}` : '…'} hint={`${contracts?.active_contracts_count || 0} ${isDe ? 'Verträge / Monat' : 'contracts / month'}`} onClick={() => navigate('contracts')} />
+          <StatCard
+            icon="📅"
+            tint="#d1fae5"
+            label={isDe ? 'Nächster Termin' : 'Next appointment'}
+            value={nextAppt ? `${fmtDmy(String(nextAppt.start_berlin || '').slice(0, 10))} ${String(nextAppt.start_berlin || '').slice(11, 16)}` : '—'}
+            hint={nextAppt ? String(nextAppt.title || '') : isDe ? 'Jetzt Termin buchen' : 'Book an appointment'}
+            onClick={() => navigate('appointments')}
+          />
         </div>
 
-        <div style={{ maxWidth: 1000, margin: '-28px auto 0', padding: '0 20px 40px' }}>
-          <div style={{ fontWeight: 800, fontSize: 18, color: C.text, margin: '0 0 12px', background: C.bg, display: 'inline-block', padding: '4px 10px', borderRadius: 10 }}>
-            {isDe ? 'Ihre Ordner' : 'Your folders'}
+        {/* Modules */}
+        <div>
+          <div style={{ display: 'flex', alignItems: 'baseline', gap: 10, margin: '6px 0 12px' }}>
+            <div style={{ fontWeight: 900, fontSize: 20, color: C.text }}>{isDe ? 'Ihre Module' : 'Your modules'}</div>
+            <div style={{ fontSize: 13, color: C.text2 }}>{isDe ? 'Alles für Ihre Buchhaltung an einem Ort' : 'Everything for your bookkeeping in one place'}</div>
           </div>
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(260px, 1fr))', gap: 12 }}>
-            <Tile icon="📊" boxBg="#d1fae5" title={isDe ? 'Finanzbuchhaltung' : 'Financial Accounting'} subtitle={isDe ? 'Rechnungen & Kontoauszüge' : 'Invoices & bank statements'} badge={isDe ? 'Aktiv' : 'Active'} badgeBg="#d1fae5" badgeFg="#047857" action={isDe ? 'Einreichen' : 'Submit'} actionColor="#047857" onClick={() => go({ id: 'fibu' })} />
-            <Tile icon="👥" boxBg="#ede9fe" title={isDe ? 'Lohn & Team' : 'Payroll & Team'} subtitle={isDe ? 'Stundenzettel & Lohnabrechnungen' : 'Timesheets & payslips'} badge={isDe ? 'Fällig: 25.' : 'Due: 25th'} badgeBg="#ede9fe" badgeFg="#6d28d9" action={isDe ? 'Einreichen' : 'Submit'} actionColor="#6d28d9" onClick={() => go({ id: 'payroll' })} />
-            <Tile icon="✉️" boxBg="#ffedd5" title={isDe ? 'Schriftverkehr' : 'Correspondence'} subtitle={isDe ? 'Steuerbriefe & Fristen' : 'Tax letters & deadlines'} badge={isDe ? 'Steuerbescheide' : 'Tax notices'} badgeBg="#ffedd5" badgeFg="#c2410c" action={isDe ? 'Hochladen' : 'Upload'} actionColor="#c2410c" onClick={() => go({ id: 'correspondence' })} />
-            <Tile icon="🏢" boxBg="#e0e7ff" title={isDe ? 'Stammdaten' : 'Master Records'} subtitle={isDe ? 'Register, Gewerbe & Satzung' : 'Register, Gewerbe & bylaws'} badge={`${masterCount} ${isDe ? 'gespeichert' : 'saved'}`} badgeBg="#e0e7ff" badgeFg="#4338ca" action={isDe ? 'Verwalten' : 'Manage'} actionColor="#4338ca" onClick={() => go({ id: 'legacy', tab: 'FORMATION', title: isDe ? 'Stammdaten' : 'Master Records' })} />
-            <Tile
-              icon="🧾"
-              boxBg="#dbeafe"
+            <ModuleCard
+              icon="📊" from="#10b981" to="#047857"
+              title={isDe ? 'Finanzbuchhaltung' : 'Financial accounting'}
+              description={isDe ? 'Kontoauszüge, Belege und Kasse für Ihre monatliche Buchhaltung.' : 'Bank statements, receipts and cash for your monthly bookkeeping.'}
+              meta={[
+                { label: isDe ? 'Auszüge' : 'Statements', value: String(statementDocs) },
+                { label: isDe ? 'Belege' : 'Receipts', value: String(Math.max(0, fibuDocs.length - statementDocs)) },
+              ]}
+              badge={isDe ? 'Aktiv' : 'Active'}
+              cta={isDe ? 'Einreichen' : 'Submit'}
+              onClick={() => navigate('fibu')}
+            />
+            <ModuleCard
+              icon="👥" from="#8b5cf6" to="#6d28d9"
+              title={isDe ? 'Lohn & Team' : 'Payroll & team'}
+              description={isDe ? 'Mitarbeiter anmelden, Stundenzettel einreichen, Lohnabrechnungen ansehen.' : 'Register employees, submit timesheets, view payslips.'}
+              meta={[
+                { label: isDe ? 'Dokumente' : 'Documents', value: String(payrollDocs) },
+                { label: isDe ? 'Fällig' : 'Due', value: isDe ? '25.' : '25th' },
+              ]}
+              cta={isDe ? 'Einreichen' : 'Submit'}
+              onClick={() => navigate('payroll')}
+            />
+            <ModuleCard
+              icon="✉️" from="#f97316" to="#c2410c"
+              title={isDe ? 'Schriftverkehr' : 'Correspondence'}
+              description={isDe ? 'Briefe vom Finanzamt und von Behörden – mit Fristen und Antworten.' : 'Letters from the tax office and authorities – with deadlines and answers.'}
+              meta={[{ label: isDe ? 'Briefe' : 'Letters', value: String(letterDocs) }]}
+              badge={isDe ? 'Steuerbescheide' : 'Tax notices'}
+              cta={isDe ? 'Hochladen' : 'Upload'}
+              onClick={() => navigate('correspondence')}
+            />
+            <ModuleCard
+              icon="🏢" from="#6366f1" to="#4338ca"
+              title={isDe ? 'Stammdaten' : 'Master records'}
+              description={isDe ? 'Handelsregister, Gewerbeanmeldung, Satzung und Unternehmensdaten.' : 'Commercial register, business registration, bylaws and company data.'}
+              meta={[{ label: isDe ? 'Gespeichert' : 'Saved', value: String(masterCount) }]}
+              cta={isDe ? 'Verwalten' : 'Manage'}
+              onClick={() => navigate('master')}
+            />
+            <ModuleCard
+              icon="🧾" from="#3b82f6" to="#1d4ed8"
               title={isDe ? 'Rechnungen von FinTax' : 'Invoices from FinTax'}
-              subtitle={invoices ? `${fmtEur(invoices.still_to_pay, isDe)} ${isDe ? 'offen' : 'open'}` : isDe ? 'Lade…' : 'Loading…'}
-              badge={openInvoices > 0 ? String(openInvoices) : undefined}
-              badgeBg={Number(invoices?.action_needed_count || 0) > 0 ? C.redBg : '#dbeafe'}
-              badgeFg={Number(invoices?.action_needed_count || 0) > 0 ? C.red : '#1d4ed8'}
-              action={isDe ? 'Ansehen' : 'View'}
-              actionColor="#1d4ed8"
-              onClick={() => go({ id: 'invoices' })}
+              description={isDe ? 'Unsere Rechnungen an Sie – offen, überfällig und bezahlt.' : 'Our invoices to you – open, overdue and paid.'}
+              meta={[
+                { label: isDe ? 'Offen' : 'Open', value: invoices ? fmtEur(invoices.still_to_pay, isDe) : '…' },
+                { label: isDe ? 'Rechnungen' : 'Invoices', value: String(openInvoices) },
+              ]}
+              badge={invoiceAction > 0 ? String(invoiceAction) : undefined}
+              badgeRed
+              cta={isDe ? 'Ansehen' : 'View'}
+              onClick={() => navigate('invoices')}
             />
-            <Tile
-              icon="📄"
-              boxBg="#fce7f3"
+            <ModuleCard
+              icon="📄" from="#ec4899" to="#be185d"
               title={isDe ? 'Verträge' : 'Contracts'}
-              subtitle={
-                contracts
-                  ? `${contracts.active_contracts_count || 0} ${isDe ? 'Verträge' : 'contracts'} • ${fmtEur(contracts.running_costs_per_month, isDe)} / ${isDe ? 'Monat' : 'month'}`
-                  : isDe ? 'Lade…' : 'Loading…'
-              }
-              badge={Number(contracts?.action_needed_count || 0) > 0 ? String(contracts.action_needed_count) : undefined}
-              badgeBg={C.redBg}
-              badgeFg={C.red}
-              action={isDe ? 'Verwalten' : 'Manage'}
-              actionColor="#be185d"
-              onClick={() => go({ id: 'contracts' })}
-            />
-            <Tile
-              wide
-              icon="📅"
-              boxBg="#d1fae5"
-              title={isDe ? 'Termine' : 'Appointments'}
-              subtitle={
-                nextAppt
-                  ? `${isDe ? 'Nächster Termin' : 'Next'}: ${fmtDmy(String(nextAppt.start_berlin || '').slice(0, 10))} ${String(nextAppt.start_berlin || '').slice(11, 16)} · ${nextAppt.title}`
-                  : isDe ? 'Im Büro, per Video oder Telefon' : 'At the office, by video or phone'
-              }
-              badge={isDe ? 'Buchen' : 'Book'}
-              badgeBg="#d1fae5"
-              badgeFg="#047857"
-              action={isDe ? 'Termine öffnen' : 'Open appointments'}
-              actionColor="#047857"
-              onClick={() => go({ id: 'appointments' })}
+              description={isDe ? 'Miete, Leasing, Versicherungen – Laufzeiten und Kosten im Blick.' : 'Rent, leasing, insurance – terms and costs at a glance.'}
+              meta={[
+                { label: isDe ? 'Verträge' : 'Contracts', value: String(contracts?.active_contracts_count || 0) },
+                { label: isDe ? 'Pro Monat' : 'Per month', value: contracts ? fmtEur(contracts.running_costs_per_month, isDe) : '…' },
+              ]}
+              badge={contractAction > 0 ? `${contractAction} ${isDe ? 'offen' : 'open'}` : undefined}
+              badgeRed
+              cta={isDe ? 'Verwalten' : 'Manage'}
+              onClick={() => navigate('contracts')}
             />
           </div>
 
-          <div style={{ display: 'flex', alignItems: 'center', margin: '28px 0 10px' }}>
-            <div style={{ flex: 1, fontWeight: 800, fontSize: 18 }}>{isDe ? 'Letzte Dokumente' : 'Recent documents'}</div>
-            {docs.length > 6 && (
-              <button type="button" style={btnSmall} onClick={() => go({ id: 'documents' })}>
-                {isDe ? 'Alle ansehen' : 'View all'}
-              </button>
-            )}
-          </div>
-          {loading ? (
-            <div style={{ ...card, color: C.text2, textAlign: 'center' }}>{isDe ? 'Lade…' : 'Loading…'}</div>
-          ) : docs.length === 0 ? (
-            <div style={{ ...card, color: C.text2, textAlign: 'center' }}>{isDe ? 'Noch keine Dokumente.' : 'No documents yet.'}</div>
-          ) : (
-            docs.slice(0, 6).map((d) => <DocRow key={d.id} d={d} isDe={isDe} />)
-          )}
-
-          <div style={{ textAlign: 'center', marginTop: 24 }}>
-            <button type="button" onClick={onSwitchToClassic} style={{ background: 'none', border: 'none', color: C.text2, fontSize: 12.5, textDecoration: 'underline', cursor: 'pointer' }}>
-              {isDe ? 'Zur bisherigen Ansicht wechseln' : 'Switch to the previous view'}
+          {/* Appointments */}
+          <div
+            style={{
+              marginTop: 12,
+              display: 'flex',
+              alignItems: 'center',
+              gap: 16,
+              flexWrap: 'wrap',
+              border: `1px solid ${C.border}`,
+              borderTop: '3px solid #047857',
+              borderRadius: 16,
+              padding: '16px 18px',
+              background: 'linear-gradient(90deg, #ffffff 0%, #ffffff 55%, #ecfdf5 100%)',
+              boxShadow: '0 1px 2px rgba(15,23,42,0.04)',
+            }}
+          >
+            <div style={{ width: 48, height: 48, borderRadius: 14, background: '#0596691f', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 24, flexShrink: 0 }}>📅</div>
+            <div style={{ flex: 1, minWidth: 220 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                <span style={{ fontWeight: 800, fontSize: 16, color: C.text }}>{isDe ? 'Termine' : 'Appointments'}</span>
+                {nextAppt && (
+                  <span style={{ background: '#d1fae5', color: '#047857', borderRadius: 999, padding: '3px 9px', fontSize: 12, fontWeight: 800 }}>
+                    {isDe ? 'Nächster' : 'Next'}: {fmtDmy(String(nextAppt.start_berlin || '').slice(0, 10))} {String(nextAppt.start_berlin || '').slice(11, 16)}
+                  </span>
+                )}
+              </div>
+              <div style={{ fontSize: 13.5, color: C.text2, marginTop: 2 }}>
+                {nextAppt ? String(nextAppt.title || '') : isDe ? 'Sprechen Sie mit Ihrem FinTax-Berater – wie es Ihnen passt.' : 'Talk to your FinTax advisor – the way that suits you.'}
+              </div>
+              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 8 }}>
+                {[
+                  { i: '🏢', t: isDe ? 'Im Büro' : 'At the office' },
+                  { i: '🎥', t: isDe ? 'Per Video' : 'By video' },
+                  { i: '📞', t: isDe ? 'Telefon' : 'Phone' },
+                ].map((o) => (
+                  <button
+                    key={o.t}
+                    type="button"
+                    onClick={() => navigate('appointments')}
+                    style={{ display: 'inline-flex', alignItems: 'center', gap: 6, background: '#fff', border: `1px solid ${C.border}`, borderRadius: 999, padding: '5px 11px', fontSize: 12.5, fontWeight: 700, color: C.text, cursor: 'pointer' }}
+                  >
+                    <span>{o.i}</span>
+                    {o.t}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <button type="button" onClick={() => navigate('appointments')} style={{ background: '#047857', color: '#fff', border: 'none', borderRadius: 12, padding: '11px 18px', fontWeight: 800, fontSize: 14, cursor: 'pointer', whiteSpace: 'nowrap' }}>
+              {isDe ? 'Termin buchen' : 'Book appointment'} →
             </button>
           </div>
         </div>
-      </main>
+
+        <div style={{ display: 'grid', gridTemplateColumns: isWide ? 'minmax(0, 1fr) minmax(0, 1.4fr)' : '1fr', gap: 20, alignItems: 'start' }}>
+          {/* To do */}
+          <div>
+            <div style={{ fontWeight: 900, fontSize: 18, color: C.text, margin: '0 0 10px' }}>{isDe ? 'Zu erledigen' : 'To do'}</div>
+            <div style={{ ...card, padding: 8, display: 'flex', flexDirection: 'column', gap: 6 }}>
+              {todos.map((t, i) => {
+                const ts = toneStyle(t.tone);
+                return (
+                  <button key={i} type="button" onClick={t.onClick} style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '11px 12px', borderRadius: 12, border: `1px solid ${ts.bd}`, background: ts.bg, color: ts.fg, cursor: 'pointer', textAlign: 'left', fontSize: 13.5, fontWeight: 700 }}>
+                    <span style={{ fontSize: 17 }}>{t.icon}</span>
+                    <span style={{ flex: 1 }}>{t.text}</span>
+                    <span>›</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Recent documents */}
+          <div>
+            <div style={{ display: 'flex', alignItems: 'center', margin: '0 0 10px' }}>
+              <div style={{ flex: 1, fontWeight: 900, fontSize: 18, color: C.text }}>{isDe ? 'Letzte Dokumente' : 'Recent documents'}</div>
+              {docs.length > 5 && (
+                <button type="button" style={btnSmall} onClick={() => navigate('documents')}>
+                  {isDe ? 'Alle ansehen' : 'View all'}
+                </button>
+              )}
+            </div>
+            {loading ? (
+              <div style={{ ...card, color: C.text2, textAlign: 'center' }}>{isDe ? 'Lade…' : 'Loading…'}</div>
+            ) : docs.length === 0 ? (
+              <div style={{ ...card, color: C.text2, textAlign: 'center' }}>{isDe ? 'Noch keine Dokumente.' : 'No documents yet.'}</div>
+            ) : (
+              docs.slice(0, 5).map((d) => <DocRow key={d.id} d={d} isDe={isDe} />)
+            )}
+          </div>
+        </div>
+      </div>
     );
-  }
+  };
+
+  /* ---------------- Module headers ---------------- */
 
   /* ---------------- Inner screens ---------------- */
   const head =
@@ -599,12 +979,27 @@ export function ClientAppPortal({ lang, renderLegacy, onSwitchToClassic }: Clien
         : titles[screen.id] || { t: '' };
 
   let body: ReactNode = null;
-  if (screen.id === 'fibu') {
+  if (screen.id === 'home') {
+    body = renderDashboard();
+  } else if (screen.id === 'fibu') {
     body = (
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(260px, 1fr))', gap: 12 }}>
-        <Tile icon="🏦" boxBg="#d1fae5" title="Bank" subtitle={isDe ? 'Kontoauszüge und Belege je Monat' : 'Statements and receipts per month'} action={isDe ? 'Öffnen' : 'Open'} actionColor="#047857" onClick={() => go({ id: 'bank' })} />
-        <Tile icon="💶" boxBg="#fef3c7" title={isDe ? 'Kasse' : 'Cash'} subtitle={isDe ? 'Kassenbuch & Kassenbelege' : 'Cash book & cash receipts'} action={isDe ? 'Öffnen' : 'Open'} actionColor={C.amber} onClick={() => go({ id: 'legacy', tab: 'ACCOUNTING', title: isDe ? 'Kasse' : 'Cash' })} />
-      </div>
+      <CardGrid>
+        <ModuleCard
+          icon="🏦" from="#10b981" to="#047857"
+          title="Bank"
+          description={isDe ? 'Kontoauszüge und Belege je Monat hochladen.' : 'Upload bank statements and receipts per month.'}
+          meta={[{ label: isDe ? 'Auszüge' : 'Statements', value: String(statementDocs) }]}
+          cta={isDe ? 'Öffnen' : 'Open'}
+          onClick={() => go({ id: 'bank' })}
+        />
+        <ModuleCard
+          icon="💶" from="#f59e0b" to="#b45309"
+          title={isDe ? 'Kasse' : 'Cash'}
+          description={isDe ? 'Kassenbuch und Kassenbelege.' : 'Cash book and cash receipts.'}
+          cta={isDe ? 'Öffnen' : 'Open'}
+          onClick={() => navigate('cash')}
+        />
+      </CardGrid>
     );
   } else if (screen.id === 'bank') {
     body = <ClientBankModule isDe={isDe} clientId={clientId} onTitleChange={onBankTitle} />;
@@ -619,25 +1014,84 @@ export function ClientAppPortal({ lang, renderLegacy, onSwitchToClassic }: Clien
   } else if (screen.id === 'appointments') {
     body = <AppointmentsScreen isDe={isDe} clientId={clientId} />;
   } else if (screen.id === 'documents') {
-    body = <div>{docs.map((d) => <DocRow key={d.id} d={d} isDe={isDe} />)}</div>;
+    body = docs.length === 0 ? <div style={{ ...card, color: C.text2, textAlign: 'center' }}>{isDe ? 'Noch keine Dokumente.' : 'No documents yet.'}</div> : <CardGrid>{docs.map((d) => <DocRow key={d.id} d={d} isDe={isDe} asCard />)}</CardGrid>;
   } else if (screen.id === 'legacy') {
     body = <div style={{ background: '#fff', borderRadius: 18, border: `1px solid ${C.border}`, overflow: 'hidden' }}>{renderLegacy(screen.tab)}</div>;
   }
 
+  const sideNav = (
+    <SideNav
+      isDe={isDe}
+      active={activeNav === 'bank' || activeNav === 'cash' ? 'fibu' : activeNav}
+      onNavigate={navigate}
+      displayName={displayName}
+      initials={initials}
+      clientNumber={user?.clientNumber}
+      badges={navBadges}
+      onSwitchToClassic={onSwitchToClassic}
+      onLogout={logout}
+    />
+  );
+
+  const maxW = screen.id === 'legacy' ? 1400 : 1100;
+
   return (
-    <main style={{ background: C.bg, minHeight: '100%', flex: 1 }}>
-      <div style={{ background: C.surface, borderBottom: `1px solid ${C.border}`, position: 'sticky', top: 0, zIndex: 20 }}>
-        <div style={{ maxWidth: screen.id === 'legacy' ? 1400 : 1000, margin: '0 auto', padding: '12px 20px', display: 'flex', alignItems: 'center', gap: 12 }}>
-          <button type="button" onClick={back} aria-label="Back" style={{ background: 'none', border: 'none', fontSize: 24, cursor: 'pointer', color: C.text, padding: 4 }}>
-            ←
-          </button>
-          <div>
-            <div style={{ fontWeight: 800, fontSize: 18, color: C.text }}>{head.t}</div>
-            {head.s && <div style={{ fontSize: 13, color: C.text2 }}>{head.s}</div>}
-          </div>
+    <div style={{ display: 'flex', flex: 1, minHeight: '100%', background: C.bg }}>
+      {isWide && (
+        <aside style={{ width: 256, flexShrink: 0, background: C.surface, borderRight: `1px solid ${C.border}`, position: 'sticky', top: 64, alignSelf: 'flex-start', height: 'calc(100vh - 64px)' }}>
+          {sideNav}
+        </aside>
+      )}
+
+      {!isWide && menuOpen && (
+        <div onClick={() => setMenuOpen(false)} style={{ position: 'fixed', inset: 0, background: 'rgba(15,23,42,0.4)', zIndex: 60 }}>
+          <aside onClick={(e) => e.stopPropagation()} style={{ position: 'absolute', top: 0, left: 0, bottom: 0, width: 280, maxWidth: '85vw', background: C.surface, boxShadow: '4px 0 24px rgba(15,23,42,0.15)' }}>
+            {sideNav}
+          </aside>
         </div>
-      </div>
-      <div style={{ maxWidth: screen.id === 'legacy' ? 1400 : 1000, margin: '0 auto', padding: '16px 20px 40px' }}>{body}</div>
-    </main>
+      )}
+
+      <main style={{ flex: 1, minWidth: 0 }}>
+        {/* Page header (inner screens) / menu button on small screens */}
+        {(screen.id !== 'home' || !isWide) && (
+          <div style={{ background: C.surface, borderBottom: `1px solid ${C.border}`, position: 'sticky', top: 64, zIndex: 20 }}>
+            <div style={{ maxWidth: maxW, margin: '0 auto', padding: '12px 20px', display: 'flex', alignItems: 'center', gap: 10 }}>
+              {!isWide && (
+                <button type="button" onClick={() => setMenuOpen(true)} aria-label="Menu" style={{ background: 'none', border: `1px solid ${C.border}`, borderRadius: 10, fontSize: 18, cursor: 'pointer', color: C.text, width: 38, height: 38 }}>
+                  ☰
+                </button>
+              )}
+              {screen.id !== 'home' && (
+                <button type="button" onClick={back} aria-label="Back" style={{ background: 'none', border: 'none', fontSize: 22, cursor: 'pointer', color: C.text, padding: 4 }}>
+                  ←
+                </button>
+              )}
+              <div style={{ minWidth: 0 }}>
+                {screen.id !== 'home' && (
+                  <div style={{ fontSize: 12, color: C.text2 }}>
+                    <span style={{ cursor: 'pointer' }} onClick={() => navigate('home')}>
+                      {isDe ? 'Übersicht' : 'Dashboard'}
+                    </span>
+                    {(screen.id === 'bank' || (screen.id === 'legacy' && screen.tab === 'ACCOUNTING')) && (
+                      <>
+                        {' › '}
+                        <span style={{ cursor: 'pointer' }} onClick={() => navigate('fibu')}>
+                          {isDe ? 'Finanzbuchhaltung' : 'Financial accounting'}
+                        </span>
+                      </>
+                    )}
+                  </div>
+                )}
+                <div style={{ fontWeight: 800, fontSize: 18, color: C.text }}>{screen.id === 'home' ? (isDe ? 'Übersicht' : 'Dashboard') : head.t}</div>
+                {screen.id !== 'home' && head.s && <div style={{ fontSize: 13, color: C.text2 }}>{head.s}</div>}
+              </div>
+            </div>
+          </div>
+        )}
+        <div style={{ maxWidth: maxW, margin: '0 auto', padding: '20px 20px 40px' }}>
+          {body}
+        </div>
+      </main>
+    </div>
   );
 }

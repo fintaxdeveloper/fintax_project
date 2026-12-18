@@ -3,6 +3,8 @@ import type { CSSProperties } from 'react';
 import { useSnackbar } from '../../context/SnackbarContext';
 import { openAuthenticatedFileInNewTab } from '../../utils/authFile';
 import { API_BASE, C, MONTHS_DE, MONTHS_EN, apiGet, apiPost, apiUpload } from './clientApi';
+import { UI } from './clientApi';
+import { CardGrid, ModuleCard } from './clientUi';
 
 /* Same flow as the app: bank_screen -> bank_account_months_screen -> bank_month_accordion_widget */
 
@@ -72,42 +74,10 @@ function viewDoc(docId: string | null | undefined, onError: (m: string) => void)
   );
 }
 
-const card: CSSProperties = {
-  background: C.surface,
-  border: `1px solid ${C.border}`,
-  borderRadius: 16,
-  padding: 16,
-};
-const btnPrimary: CSSProperties = {
-  background: C.primary,
-  color: '#fff',
-  border: 'none',
-  borderRadius: 12,
-  padding: '10px 16px',
-  fontWeight: 800,
-  cursor: 'pointer',
-  fontSize: 14,
-};
-const btnOutline: CSSProperties = {
-  background: '#fff',
-  color: C.primary,
-  border: `1px solid ${C.primary}`,
-  borderRadius: 12,
-  padding: '10px 16px',
-  fontWeight: 800,
-  cursor: 'pointer',
-  fontSize: 14,
-};
-const btnSmall: CSSProperties = {
-  background: '#fff',
-  color: C.primary,
-  border: `1px solid ${C.border}`,
-  borderRadius: 999,
-  padding: '7px 14px',
-  fontWeight: 700,
-  cursor: 'pointer',
-  fontSize: 13,
-};
+const card: CSSProperties = { ...UI.card, padding: 16 };
+const btnPrimary: CSSProperties = { ...UI.btnPrimary };
+const btnOutline: CSSProperties = { ...UI.btnOutline };
+const btnSmall: CSSProperties = { ...UI.btnSmall };
 
 /* ------------------------------------------------------------------ */
 /* Upload dialog (bank_upload_flow_sheet)                              */
@@ -313,16 +283,7 @@ function UploadDialog({ isDe, clientId, account, initialMonth, initialYear, forc
   );
 }
 
-const overlay: CSSProperties = {
-  position: 'fixed',
-  inset: 0,
-  background: 'rgba(15,23,42,0.45)',
-  display: 'flex',
-  alignItems: 'center',
-  justifyContent: 'center',
-  zIndex: 1000,
-  padding: 16,
-};
+const overlay: CSSProperties = { ...UI.overlay };
 const inputStyle: CSSProperties = {
   flex: 1,
   padding: '10px 12px',
@@ -382,9 +343,19 @@ interface MonthCardProps {
   onUpload: (type?: 'statement' | 'receipt', entry?: BankEntry) => void;
   onAnswer: (entry: BankEntry) => void;
   onSendQuestionAnswer: (entry: BankEntry, text: string) => Promise<boolean>;
+  /** shown as the right-hand detail panel (always open, no toggle) */
+  panel?: boolean;
 }
 
-function MonthCard({ isDe, month: m, open, onToggle, onUpload, onAnswer, onSendQuestionAnswer }: MonthCardProps) {
+function monthBadge(m: BankMonth, isDe: boolean): { text: string; bg: string; fg: string } {
+  const missing = m.entries.filter(isOpenEntry).length;
+  if (!m.statement_pdf) return { text: isDe ? 'Auszug fehlt' : 'statement missing', bg: '#fef3c7', fg: C.amber };
+  if (monthAnyProcessing(m)) return { text: isDe ? 'Wird gelesen…' : 'Reading…', bg: '#e0f2fe', fg: '#0369a1' };
+  if (missing > 0) return { text: `${missing} ${isDe ? 'fehlen' : 'missing'}`, bg: C.redBg, fg: C.red };
+  return { text: m.csv_generated ? (isDe ? 'Abgeschlossen' : 'Closed') : isDe ? '✓ alles gut' : '✓ all fine', bg: C.greenBg, fg: C.green };
+}
+
+function MonthCard({ isDe, month: m, open, onToggle, onUpload, onAnswer, onSendQuestionAnswer, panel }: MonthCardProps) {
   const { error } = useSnackbar();
   const [tab, setTab] = useState<'statement' | 'receipts'>('statement');
   const [drafts, setDrafts] = useState<Record<string, string>>({});
@@ -394,14 +365,8 @@ function MonthCard({ isDe, month: m, open, onToggle, onUpload, onAnswer, onSendQ
   const missing = m.entries.filter(isOpenEntry).length;
   const answered = m.entries.filter(isAnsweredEntry).length;
   const withReceipt = m.entries.filter((e) => e.status === 'matched').length;
-  const processing = monthAnyProcessing(m);
   const closed = Boolean(m.csv_generated);
-
-  let badge: { text: string; bg: string; fg: string };
-  if (!m.statement_pdf) badge = { text: isDe ? 'Auszug fehlt' : 'statement missing', bg: '#fef3c7', fg: C.amber };
-  else if (processing) badge = { text: isDe ? 'Wird gelesen…' : 'Reading…', bg: '#e0f2fe', fg: '#0369a1' };
-  else if (missing > 0) badge = { text: `${missing} ${isDe ? 'fehlen' : 'missing'}`, bg: C.redBg, fg: C.red };
-  else badge = { text: closed ? (isDe ? 'Abgeschlossen' : 'Closed') : isDe ? '✓ alles gut' : '✓ all fine', bg: C.greenBg, fg: C.green };
+  const badge = monthBadge(m, isDe);
 
   const sendAnswer = async (e: BankEntry) => {
     const txt = (drafts[e.id] || '').trim();
@@ -421,21 +386,22 @@ function MonthCard({ isDe, month: m, open, onToggle, onUpload, onAnswer, onSendQ
   };
 
   return (
-    <div style={{ ...card, padding: 0, marginBottom: 12, overflow: 'hidden' }}>
+    <div className={open ? undefined : 'fx-tile'} style={{ ...card, padding: 0, marginBottom: panel ? 0 : 12, overflow: 'hidden', borderRadius: 16, borderTop: `3px solid ${badge.fg}`, boxShadow: '0 1px 2px rgba(15,23,42,0.04)' }}>
       <button
         type="button"
-        onClick={onToggle}
-        style={{ width: '100%', background: 'none', border: 'none', padding: 16, display: 'flex', alignItems: 'center', gap: 12, cursor: 'pointer', textAlign: 'left' }}
+        onClick={panel ? undefined : onToggle}
+        style={{ width: '100%', background: 'none', border: 'none', padding: 18, display: 'flex', alignItems: 'center', gap: 12, cursor: panel ? 'default' : 'pointer', textAlign: 'left', fontFamily: 'inherit' }}
       >
+        <div className="fx-ico" style={{ width: 44, height: 44, borderRadius: 12, background: badge.bg, display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 22, flexShrink: 0 }}>📅</div>
         <div style={{ flex: 1 }}>
-          <div style={{ fontWeight: 800, fontSize: 17, color: C.text }}>{label}</div>
+          <div style={{ fontWeight: 800, fontSize: 16, color: C.text }}>{label}</div>
           <div style={{ fontSize: 13, color: C.text2, marginTop: 2 }}>
             {m.statement_pdf ? (isDe ? 'Auszug ✓' : 'Statement ✓') : isDe ? 'Auszug fehlt' : 'statement missing'} ·{' '}
             {isDe ? 'Belege' : 'Receipts'}: {m.receipts.length}
           </div>
         </div>
         <span style={{ background: badge.bg, color: badge.fg, borderRadius: 999, padding: '4px 12px', fontWeight: 700, fontSize: 13 }}>{badge.text}</span>
-        <span style={{ color: C.text2 }}>{open ? '▴' : '▾'}</span>
+        {!panel && <span style={{ color: C.text2 }}>{open ? '▴' : '▾'}</span>}
       </button>
 
       {open && (
@@ -640,14 +606,28 @@ function MonthCard({ isDe, month: m, open, onToggle, onUpload, onAnswer, onSendQ
 }
 
 /* ------------------------------------------------------------------ */
-/* Account months screen (bank_account_months_screen)                   */
+/* Account page: month list (left) + month detail / overview (right)   */
 /* ------------------------------------------------------------------ */
+
+function useWide(minWidth: number): boolean {
+  const get = () => (typeof window !== 'undefined' ? window.innerWidth >= minWidth : true);
+  const [wide, setWide] = useState(get);
+  useEffect(() => {
+    const onResize = () => setWide(get());
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [minWidth]);
+  return wide;
+}
 
 function AccountMonths({ isDe, clientId, account }: { isDe: boolean; clientId: string; account: BankAccountSlot }) {
   const { success, error } = useSnackbar();
+  const wide = useWide(980);
   const [months, setMonths] = useState<BankMonth[]>([]);
   const [loading, setLoading] = useState(true);
   const [openKey, setOpenKey] = useState<string | null>(null);
+  const [search, setSearch] = useState('');
   const [upload, setUpload] = useState<{ month: number; year: number; type?: 'statement' | 'receipt'; entry?: BankEntry; monthKey?: string } | null>(null);
   const [answerFor, setAnswerFor] = useState<{ entry: BankEntry; monthKey: string } | null>(null);
   const timer = useRef<number | null>(null);
@@ -661,10 +641,7 @@ function AccountMonths({ isDe, clientId, account }: { isDe: boolean; clientId: s
       );
       const list = (data?.months || []).map((m) => ({ ...m, entries: m.entries || [], receipts: m.receipts || [] }));
       setMonths(list);
-      if (!silent) {
-        setLoading(false);
-        if (list.length > 0) setOpenKey((k) => k ?? list[0].month_key);
-      }
+      if (!silent) setLoading(false);
     },
     [clientId, accKey]
   );
@@ -694,6 +671,11 @@ function AccountMonths({ isDe, clientId, account }: { isDe: boolean; clientId: s
     const [y, mo] = monthKey.split('-');
     const now = new Date();
     return { year: Number(y) || now.getFullYear(), month: Number(mo) || now.getMonth() + 1 };
+  };
+  const prevMonth = () => {
+    const now = new Date();
+    const prev = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+    return { month: prev.getMonth() + 1, year: prev.getFullYear() };
   };
 
   const sendQuestionAnswer = async (monthKey: string, entry: BankEntry, text: string, documentId?: string) => {
@@ -729,51 +711,210 @@ function AccountMonths({ isDe, clientId, account }: { isDe: boolean; clientId: s
     }
   };
 
-  const now = new Date();
-  return (
-    <div>
-      <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 12, flexWrap: 'wrap' }}>
-        <div style={{ flex: 1, fontSize: 13, color: C.text2 }}>
-          {isDe ? 'Monat antippen, um Auszug und Belege zu sehen.' : 'Tap a month to see statement and receipts.'}
+  const labelOf = (m: BankMonth) => (isDe ? m.label_de : m.label_en) || m.month_key;
+  const q = search.trim().toLowerCase();
+  const shown = q ? months.filter((m) => labelOf(m).toLowerCase().includes(q) || m.month_key.includes(q)) : months;
+  const selected = months.find((m) => m.month_key === openKey) || null;
+
+  const totalReceipts = months.reduce((s, m) => s + m.receipts.length, 0);
+  const statements = months.filter((m) => !!m.statement_pdf).length;
+  const openItems = months.flatMap((m) =>
+    m.entries.filter((e) => isOpenEntry(e)).map((e) => ({ m, e }))
+  );
+
+  /* ---------- left: month list (CRM style) ---------- */
+  const monthList = (
+    <div style={{ ...card, padding: 0, overflow: 'hidden' }}>
+      <div style={{ padding: 14, borderBottom: `1px solid ${C.border}` }}>
+        <input
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+          placeholder={isDe ? 'Monat suchen: z. B. Mai 2026' : 'Search month: e.g. May 2026'}
+          style={{ ...inputStyle, width: '100%', boxSizing: 'border-box' }}
+        />
+      </div>
+      <button
+        type="button"
+        onClick={() => setOpenKey(null)}
+        style={{
+          width: '100%',
+          display: 'flex',
+          alignItems: 'center',
+          gap: 12,
+          padding: '14px 16px',
+          border: 'none',
+          borderBottom: `1px solid ${C.border}`,
+          background: openKey === null ? '#eef6f5' : '#fff',
+          cursor: 'pointer',
+          textAlign: 'left',
+          fontFamily: 'inherit',
+        }}
+      >
+        <span style={{ width: 4, alignSelf: 'stretch', borderRadius: 4, background: C.primary }} />
+        <div style={{ flex: 1 }}>
+          <div style={{ fontWeight: 800, fontSize: 15, color: C.text }}>{isDe ? 'Übersicht' : 'Overview'}</div>
+          <div style={{ fontSize: 12.5, color: C.text2 }}>{isDe ? 'Hochladen & offene Punkte' : 'Upload & open items'}</div>
         </div>
-        <button
-          type="button"
-          style={btnPrimary}
-          onClick={() => {
-            if (openKey) {
-              setUpload(ymOf(openKey));
-            } else {
-              const prev = new Date(now.getFullYear(), now.getMonth() - 1, 1);
-              setUpload({ month: prev.getMonth() + 1, year: prev.getFullYear() });
-            }
-          }}
-        >
-          + {isDe ? 'Hochladen' : 'Upload'}
+        {openItems.length > 0 && (
+          <span style={{ background: C.redBg, color: C.red, borderRadius: 8, padding: '3px 8px', fontSize: 12, fontWeight: 800 }}>⏰ {openItems.length}</span>
+        )}
+      </button>
+      <div style={{ maxHeight: wide ? 'calc(100vh - 330px)' : undefined, minHeight: wide ? 200 : undefined, overflowY: 'auto' }}>
+        {loading ? (
+          <div style={{ padding: 18, color: C.text2, textAlign: 'center', fontSize: 13.5 }}>{isDe ? 'Lade…' : 'Loading…'}</div>
+        ) : shown.length === 0 ? (
+          <div style={{ padding: 18, color: C.text2, textAlign: 'center', fontSize: 13.5 }}>
+            {months.length === 0 ? (isDe ? 'Noch keine Monate.' : 'No months yet.') : isDe ? 'Kein Monat gefunden.' : 'No month found.'}
+          </div>
+        ) : (
+          shown.map((m) => {
+            const b = monthBadge(m, isDe);
+            const active = m.month_key === openKey;
+            return (
+              <button
+                key={m.month_key}
+                type="button"
+                onClick={() => setOpenKey(m.month_key)}
+                style={{
+                  width: '100%',
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 12,
+                  padding: '14px 16px',
+                  border: 'none',
+                  borderBottom: `1px solid ${C.border}`,
+                  background: active ? '#eef6f5' : '#fff',
+                  cursor: 'pointer',
+                  textAlign: 'left',
+                  fontFamily: 'inherit',
+                  transition: 'background .15s ease',
+                }}
+                onMouseEnter={(e) => {
+                  if (!active) e.currentTarget.style.background = '#f8fafc';
+                }}
+                onMouseLeave={(e) => {
+                  e.currentTarget.style.background = active ? '#eef6f5' : '#fff';
+                }}
+              >
+                <span style={{ width: 4, alignSelf: 'stretch', borderRadius: 4, background: b.fg }} />
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <div style={{ fontWeight: 800, fontSize: 15, color: C.text }}>{labelOf(m)}</div>
+                  <div style={{ fontSize: 12.5, color: C.text2 }}>
+                    {m.statement_pdf ? (isDe ? 'Auszug ✓' : 'Statement ✓') : isDe ? 'Auszug fehlt' : 'Statement missing'} · {isDe ? 'Belege' : 'Receipts'}: {m.receipts.length}
+                  </div>
+                </div>
+                <span style={{ background: b.bg, color: b.fg, borderRadius: 8, padding: '3px 8px', fontSize: 12, fontWeight: 800, whiteSpace: 'nowrap' }}>{b.text}</span>
+              </button>
+            );
+          })
+        )}
+      </div>
+    </div>
+  );
+
+  /* ---------- right: overview ---------- */
+  const overview = (
+    <div style={{ ...card, padding: 22, display: 'flex', flexDirection: 'column', gap: 16 }}>
+      <div style={{ fontSize: 14, color: C.text2, lineHeight: 1.6 }}>
+        {isDe
+          ? 'Alle Kontoauszüge und Belege dieses Kontos an einem Ort. Links einen Monat anklicken, um seine Dokumente zu sehen.'
+          : 'All bank statements and receipts of this account in one place. Click a month on the left to see its documents.'}
+      </div>
+      <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+        <button type="button" style={btnPrimary} onClick={() => setUpload({ ...prevMonth(), type: 'statement' })}>
+          ⬆ {isDe ? 'Kontoauszug hochladen' : 'Upload bank statement'}
+        </button>
+        <button type="button" style={btnOutline} onClick={() => setUpload({ ...prevMonth(), type: 'receipt' })}>
+          🧾 {isDe ? 'Beleg hochladen' : 'Upload receipt'}
         </button>
       </div>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(150px, 1fr))', gap: 10 }}>
+        {[
+          { l: isDe ? 'Monate' : 'Months', v: months.length },
+          { l: isDe ? 'Auszüge' : 'Statements', v: statements },
+          { l: isDe ? 'Belege' : 'Receipts', v: totalReceipts },
+          { l: isDe ? 'Offene Punkte' : 'Open items', v: openItems.length, red: openItems.length > 0 },
+        ].map((x) => (
+          <div key={x.l} style={{ background: '#f8fafc', border: `1px solid ${C.border}`, borderRadius: 12, padding: '10px 14px' }}>
+            <div style={{ fontSize: 12, color: C.text2, fontWeight: 600 }}>{x.l}</div>
+            <div style={{ fontSize: 20, fontWeight: 900, color: x.red ? C.red : C.text }}>{loading ? '…' : x.v}</div>
+          </div>
+        ))}
+      </div>
 
-      {loading ? (
-        <div style={{ ...card, textAlign: 'center', color: C.text2 }}>{isDe ? 'Lade… (erste Prüfung kann etwas dauern)' : 'Loading… (first check can take a while)'}</div>
-      ) : months.length === 0 ? (
-        <div style={{ ...card, textAlign: 'center', color: C.text2 }}>{isDe ? 'Noch keine Uploads für dieses Konto.' : 'No uploads for this account yet.'}</div>
-      ) : (
-        months.map((m) => (
-          <MonthCard
-            key={m.month_key}
-            isDe={isDe}
-            month={m}
-            open={openKey === m.month_key}
-            onToggle={() => setOpenKey((k) => (k === m.month_key ? null : m.month_key))}
-            onUpload={(type, entry) => setUpload({ ...ymOf(m.month_key), type, entry, monthKey: m.month_key })}
-            onAnswer={(entry) => setAnswerFor({ entry, monthKey: m.month_key })}
-            onSendQuestionAnswer={(entry, text) => sendQuestionAnswer(m.month_key, entry, text)}
-          />
-        ))
-      )}
-
-      <div style={{ fontSize: 12, color: C.text2, marginTop: 8 }}>
+      <div>
+        <div style={{ fontWeight: 800, fontSize: 15, color: C.text2, marginBottom: 8 }}>{isDe ? 'Offene Punkte (alle Monate)' : 'Open items (all months)'}</div>
+        {openItems.length === 0 ? (
+          <div style={{ fontSize: 13.5, color: C.text2 }}>{loading ? (isDe ? 'Lade…' : 'Loading…') : isDe ? 'Keine offenen Punkte. 👍' : 'No open items. 👍'}</div>
+        ) : (
+          openItems.slice(0, 30).map(({ m, e }) => {
+            const req = isRequestedEntry(e);
+            return (
+              <button
+                key={`${m.month_key}-${e.id}`}
+                type="button"
+                onClick={() => setOpenKey(m.month_key)}
+                style={{ width: '100%', display: 'flex', alignItems: 'center', gap: 12, padding: '12px 4px', border: 'none', borderBottom: `1px solid ${C.border}`, background: 'none', cursor: 'pointer', textAlign: 'left', fontFamily: 'inherit' }}
+              >
+                <span style={{ width: 4, alignSelf: 'stretch', borderRadius: 4, background: req ? C.amber : C.red }} />
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <div style={{ fontSize: 12.5, color: C.text2 }}>
+                    {labelOf(m)} · {e.date}
+                  </div>
+                  <div style={{ fontWeight: 800, fontSize: 14.5, color: C.text, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{e.text}</div>
+                  <div style={{ fontSize: 12.5, color: C.text2 }}>{e.amount.toFixed(2)} €</div>
+                </div>
+                <span style={{ background: req ? C.amberBg : C.redBg, color: req ? C.amber : C.red, borderRadius: 8, padding: '3px 8px', fontSize: 12, fontWeight: 800, whiteSpace: 'nowrap' }}>
+                  {req ? (isDe ? 'Rückfrage' : 'Query') : isDe ? 'Beleg fehlt' : 'Receipt missing'}
+                </span>
+              </button>
+            );
+          })
+        )}
+      </div>
+      <div style={{ fontSize: 12, color: C.text2 }}>
         {isDe ? 'Konto ändern oder löschen? Das erledigt FinTax – schreiben Sie uns einfach.' : 'Change or delete an account? FinTax does that – just let us know.'}
       </div>
+    </div>
+  );
+
+  /* ---------- right: selected month ---------- */
+  const detail = selected && (
+    <div>
+      {!wide && (
+        <button type="button" style={{ ...btnSmall, marginBottom: 10 }} onClick={() => setOpenKey(null)}>
+          ← {isDe ? 'Alle Monate' : 'All months'}
+        </button>
+      )}
+      <MonthCard
+        key={selected.month_key}
+        panel
+        isDe={isDe}
+        month={selected}
+        open
+        onToggle={() => undefined}
+        onUpload={(type, entry) => setUpload({ ...ymOf(selected.month_key), type, entry, monthKey: selected.month_key })}
+        onAnswer={(entry) => setAnswerFor({ entry, monthKey: selected.month_key })}
+        onSendQuestionAnswer={(entry, text) => sendQuestionAnswer(selected.month_key, entry, text)}
+      />
+    </div>
+  );
+
+  return (
+    <div>
+      {wide ? (
+        <div style={{ display: 'grid', gridTemplateColumns: 'minmax(300px, 380px) 1fr', gap: 20, alignItems: 'start' }}>
+          {monthList}
+          {detail || overview}
+        </div>
+      ) : selected ? (
+        detail
+      ) : (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+          {overview}
+          {monthList}
+        </div>
+      )}
 
       {upload && (
         <UploadDialog
@@ -812,8 +953,19 @@ function AccountMonths({ isDe, clientId, account }: { isDe: boolean; clientId: s
 }
 
 /* ------------------------------------------------------------------ */
-/* Bank screen: accounts list (bank_screen)                            */
+/* Bank screen: list of the client's bank accounts                     */
+/* URL: /mandant/bank  ->  /mandant/bank/<account>                      */
 /* ------------------------------------------------------------------ */
+
+const BANK_PATH = '/mandant/bank';
+const accountKeyOf = (a: BankAccountSlot) => String(a.id || a.last4);
+function accountKeyFromPath(): string | null {
+  if (typeof window === 'undefined') return null;
+  const p = window.location.pathname;
+  if (!p.startsWith(`${BANK_PATH}/`)) return null;
+  const k = p.slice(BANK_PATH.length + 1).split('/')[0];
+  return k ? decodeURIComponent(k) : null;
+}
 
 export function ClientBankModule({
   isDe,
@@ -829,7 +981,7 @@ export function ClientBankModule({
   const [accounts, setAccounts] = useState<BankAccountSlot[]>([]);
   const [unassigned, setUnassigned] = useState<string[]>([]);
   const [loading, setLoading] = useState(true);
-  const [selected, setSelected] = useState<BankAccountSlot | null>(null);
+  const [selKey, setSelKey] = useState<string | null>(accountKeyFromPath);
   const [adding, setAdding] = useState(false);
   const [iban, setIban] = useState('');
   const [bankName, setBankName] = useState('');
@@ -843,15 +995,37 @@ export function ClientBankModule({
     setAccounts(Array.isArray(data?.accounts) ? data.accounts : []);
     setUnassigned(Array.isArray(data?.unassigned_statements) ? data.unassigned_statements : []);
     setLoading(false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [clientId]);
 
   useEffect(() => {
     load();
   }, [load]);
 
+  // Browser Back/Forward between bank list and account page
   useEffect(() => {
-    if (selected) onTitleChange(`${selected.bank_name} ··· ${selected.last4}`, isDe ? 'Dokumente nach Monat' : 'Documents by month');
-    else onTitleChange(null);
+    const onPop = () => setSelKey(accountKeyFromPath());
+    window.addEventListener('popstate', onPop);
+    return () => window.removeEventListener('popstate', onPop);
+  }, []);
+
+  const selected = selKey ? accounts.find((a) => accountKeyOf(a) === selKey) || null : null;
+
+  const openAccount = (a: BankAccountSlot | null) => {
+    const k = a ? accountKeyOf(a) : null;
+    setSelKey(k);
+    const path = k ? `${BANK_PATH}/${encodeURIComponent(k)}` : BANK_PATH;
+    if (window.location.pathname !== path) window.history.pushState(window.history.state, '', path);
+    try {
+      window.scrollTo({ top: 0 });
+    } catch {
+      // ignore
+    }
+  };
+
+  useEffect(() => {
+    if (selected) onTitleChange(`${selected.bank_name} ··· ${selected.last4}`, isDe ? 'Kontoauszüge & Belege nach Monat' : 'Statements & receipts by month');
+    else onTitleChange(isDe ? 'Meine Bankkonten' : 'My bank accounts', isDe ? 'Konto wählen' : 'Choose an account');
   }, [selected, isDe, onTitleChange]);
 
   const saveAccount = async () => {
@@ -874,13 +1048,17 @@ export function ClientBankModule({
     load();
   };
 
+  if (selKey && loading) {
+    return <div style={{ ...card, textAlign: 'center', color: C.text2 }}>{isDe ? 'Lade…' : 'Loading…'}</div>;
+  }
+
   if (selected) {
     return (
       <div>
-        <button type="button" style={{ ...btnSmall, marginBottom: 12 }} onClick={() => setSelected(null)}>
-          ← {isDe ? 'Alle Konten' : 'All accounts'}
+        <button type="button" style={{ ...btnSmall, marginBottom: 12 }} onClick={() => openAccount(null)}>
+          ← {isDe ? 'Alle Bankkonten' : 'All bank accounts'}
         </button>
-        <AccountMonths isDe={isDe} clientId={clientId} account={selected} />
+        <AccountMonths key={accountKeyOf(selected)} isDe={isDe} clientId={clientId} account={selected} />
       </div>
     );
   }
@@ -889,46 +1067,54 @@ export function ClientBankModule({
     <div>
       <div style={{ display: 'flex', alignItems: 'center', marginBottom: 12, gap: 10 }}>
         <div style={{ flex: 1 }}>
-          <div style={{ fontWeight: 800, fontSize: 18 }}>{isDe ? 'Kontoauszüge und Belege' : 'Statements and receipts'}</div>
-          <div style={{ fontSize: 13, color: C.text2 }}>{isDe ? 'Konto wählen, um Monate zu sehen.' : 'Choose an account to see its months.'}</div>
+          <div style={{ fontWeight: 800, fontSize: 18 }}>{isDe ? 'Meine Bankkonten' : 'My bank accounts'}</div>
+          <div style={{ fontSize: 13, color: C.text2 }}>
+            {isDe ? 'Konto anklicken, um alle Monate mit Auszügen und Belegen zu sehen.' : 'Click an account to see all months with statements and receipts.'}
+          </div>
         </div>
         <button type="button" style={btnOutline} onClick={() => setAdding(true)}>
           + {isDe ? 'Bank hinzufügen' : 'Add bank'}
         </button>
       </div>
 
+      {unassigned.length > 0 && (
+        <div style={{ ...card, background: C.amberBg, borderColor: C.amberBorder, color: C.amber, fontWeight: 700, fontSize: 13.5, marginBottom: 12 }}>
+          {unassigned.length} {isDe ? 'Kontoauszug/-auszüge warten auf ein Konto.' : 'statement(s) are waiting for an account.'}
+        </div>
+      )}
+
       {loading ? (
         <div style={{ ...card, textAlign: 'center', color: C.text2 }}>{isDe ? 'Lade…' : 'Loading…'}</div>
       ) : accounts.length === 0 ? (
         <div style={{ ...card, textAlign: 'center', color: C.text2 }}>
           {isDe ? 'Noch kein Bankkonto gespeichert. Fügen Sie zuerst Ihr Konto hinzu.' : 'No bank account saved yet. Add your account first.'}
-          {unassigned.length > 0 && (
-            <div style={{ marginTop: 8, color: C.amber, fontWeight: 700 }}>
-              {unassigned.length} {isDe ? 'Kontoauszug/-auszüge warten auf ein Konto.' : 'statement(s) are waiting for an account.'}
-            </div>
-          )}
+          <div style={{ marginTop: 12 }}>
+            <button type="button" style={btnPrimary} onClick={() => setAdding(true)}>
+              + {isDe ? 'Bank hinzufügen' : 'Add bank'}
+            </button>
+          </div>
         </div>
       ) : (
-        accounts.map((a) => (
-          <button
-            key={a.id || a.last4}
-            type="button"
-            onClick={() => setSelected(a)}
-            style={{ ...card, width: '100%', display: 'flex', alignItems: 'center', gap: 12, marginBottom: 10, cursor: 'pointer', textAlign: 'left' }}
-          >
-            <div style={{ width: 44, height: 44, borderRadius: 12, background: '#e0f2f1', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 22 }}>🏦</div>
-            <div style={{ flex: 1 }}>
-              <div style={{ fontWeight: 800, fontSize: 16, color: C.text }}>
-                {a.bank_name} ··· {a.last4}
-              </div>
-              <div style={{ fontSize: 13, color: C.text2 }}>
-                {(isDe ? MONTHS_DE : MONTHS_EN)[now.getMonth()]}: {a.statement_present ? (isDe ? 'Auszug ✓' : 'Statement ✓') : isDe ? 'Auszug fehlt' : 'statement missing'} ·{' '}
-                {isDe ? 'Belege' : 'Receipts'}: {a.receipts_count || 0}
-              </div>
-            </div>
-            <span style={{ color: C.text2, fontSize: 20 }}>›</span>
-          </button>
-        ))
+        <CardGrid>
+          {accounts.map((a) => (
+            <ModuleCard
+              key={accountKeyOf(a)}
+              icon="🏦" from="#10b981" to="#047857"
+              title={`${a.bank_name} ··· ${a.last4}`}
+              description={isDe ? 'Kontoauszüge und Belege je Monat.' : 'Statements and receipts per month.'}
+              meta={[
+                { label: (isDe ? MONTHS_DE : MONTHS_EN)[now.getMonth()], value: a.statement_present ? (isDe ? 'Auszug ✓' : 'Statement ✓') : isDe ? 'Auszug fehlt' : 'statement missing' },
+                { label: isDe ? 'Belege' : 'Receipts', value: String(a.receipts_count || 0) },
+              ]}
+              cta={isDe ? 'Monate öffnen' : 'Open months'}
+              onClick={() => openAccount(a)}
+            />
+          ))}
+        </CardGrid>
+      )}
+
+      {selKey && !loading && !selected && (
+        <div style={{ ...card, marginTop: 12, color: C.text2, fontSize: 13.5 }}>{isDe ? 'Dieses Konto wurde nicht gefunden.' : 'This account was not found.'}</div>
       )}
 
       {adding && (
@@ -951,4 +1137,3 @@ export function ClientBankModule({
     </div>
   );
 }
-
