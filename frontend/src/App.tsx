@@ -384,14 +384,14 @@ function MainAppContent() {
         body: formData,
       });
       if (res.ok) {
-        success(lang === 'de' ? 'Finanzamt-Schreiben hochgeladen und von KI analysiert.' : 'Tax correspondence uploaded and analyzed.', 'Finanzamt-Brief');
+        success(lang === 'de' ? 'Finanzamt-Schreiben hochgeladen und von KI analysiert.' : 'Tax correspondence uploaded and analyzed.', lang === 'de' ? 'Finanzamt-Brief' : 'Tax office letter');
         await fetchCorrespondence();
       } else {
         const err = await res.json();
-        error(`Upload-Fehler: ${err.error || 'Server error'}`);
+        error(`${lang === 'de' ? 'Upload-Fehler' : 'Upload error'}: ${err.error || (lang === 'de' ? 'Serverfehler' : 'Server error')}`);
       }
     } catch (err: any) {
-      error(`Netzwerkfehler: ${err?.message}`);
+      error(`${lang === 'de' ? 'Netzwerkfehler' : 'Network error'}: ${err?.message}`);
     } finally {
       setCorrUploading(false);
       if (corrFileRef.current) corrFileRef.current.value = '';
@@ -466,17 +466,17 @@ function MainAppContent() {
 
       if (res.ok) {
         const result = await res.json();
-        success(lang === 'de' ? 'Beleg erfolgreich hochgeladen und von KI erfasst.' : 'Document uploaded and processed by AI.', 'Beleg-Upload');
+        success(lang === 'de' ? 'Beleg erfolgreich hochgeladen und von KI erfasst.' : 'Document uploaded and processed by AI.', lang === 'de' ? 'Beleg-Upload' : 'Document upload');
         await fetchDocuments();
         if (result.document && (activePortal === 'STAFF' || user?.role === 'STAFF')) {
           openReviewModal(result.document);
         }
       } else {
         const err = await res.json();
-        error(`Upload-Fehler: ${err.error || 'Server error'}`);
+        error(`${lang === 'de' ? 'Upload-Fehler' : 'Upload error'}: ${err.error || (lang === 'de' ? 'Serverfehler' : 'Server error')}`);
       }
     } catch (err: any) {
-      error(`Netzwerkfehler beim Upload: ${err?.message}`);
+      error(`${lang === 'de' ? 'Netzwerkfehler beim Upload' : 'Network error during upload'}: ${err?.message}`);
     } finally {
       setUploading(false);
     }
@@ -552,14 +552,14 @@ function MainAppContent() {
           lang === 'de'
             ? `Löschantrag eingereicht! Liegt nun zur 2-Admin Freigabe vor.`
             : `Deletion request submitted for 2-Admin approval.`,
-          '2-Admin Löschfreigabe'
+          lang === 'de' ? '2-Admin Löschfreigabe' : '2-Admin deletion approval'
         );
         fetchDocuments();
       } else {
-        error(`Fehler: ${data.error || 'Löschantrag fehlgeschlagen'}`);
+        error(`${lang === 'de' ? 'Fehler' : 'Error'}: ${data.error || (lang === 'de' ? 'Löschantrag fehlgeschlagen' : 'Deletion request failed')}`);
       }
     } catch (err: any) {
-      error(`Fehler beim Einreichen des Löschantrags: ${err?.message}`);
+      error(`${lang === 'de' ? 'Fehler beim Einreichen des Löschantrags' : 'Error submitting the deletion request'}: ${err?.message}`);
     }
   };
 
@@ -1797,7 +1797,7 @@ function MainAppContent() {
                     try {
                       await openAuthenticatedFileInNewTab(`${API_BASE}/documents/${selectedDoc.id}/file`);
                     } catch (err: any) {
-                      error(err?.message || 'Dokument konnte nicht geöffnet werden.');
+                      error(err?.message || (lang === 'de' ? 'Dokument konnte nicht geöffnet werden.' : 'Could not open the document.'));
                     }
                   }}
                   className="btn btn-secondary"

@@ -21,6 +21,28 @@ interface SnackbarContextType {
 
 const SnackbarContext = createContext<SnackbarContextType | undefined>(undefined);
 
+/** Language the user picked in the navbar (App stores it as fintax_lang). Toast titles follow it. */
+function isGerman(): boolean {
+  try {
+    return (localStorage.getItem('fintax_lang') || 'en') === 'de';
+  } catch {
+    return false;
+  }
+}
+const defaultTitle = (type: SnackbarType): string => {
+  const de = isGerman();
+  switch (type) {
+    case 'success':
+      return de ? 'Erfolg' : 'Success';
+    case 'error':
+      return de ? 'Fehler' : 'Error';
+    case 'warning':
+      return de ? 'Achtung' : 'Warning';
+    default:
+      return de ? 'Hinweis' : 'Info';
+  }
+};
+
 export const SnackbarProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [snackbars, setSnackbars] = useState<SnackbarItem[]>([]);
 
@@ -41,10 +63,10 @@ export const SnackbarProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     }
   }, [removeSnackbar]);
 
-  const success = useCallback((msg: string, title?: string) => showSnackbar(msg, 'success', title || 'Erfolg'), [showSnackbar]);
-  const error = useCallback((msg: string, title?: string) => showSnackbar(msg, 'error', title || 'Fehler'), [showSnackbar]);
-  const info = useCallback((msg: string, title?: string) => showSnackbar(msg, 'info', title || 'Hinweis'), [showSnackbar]);
-  const warning = useCallback((msg: string, title?: string) => showSnackbar(msg, 'warning', title || 'Achtung'), [showSnackbar]);
+  const success = useCallback((msg: string, title?: string) => showSnackbar(msg, 'success', title || defaultTitle('success')), [showSnackbar]);
+  const error = useCallback((msg: string, title?: string) => showSnackbar(msg, 'error', title || defaultTitle('error')), [showSnackbar]);
+  const info = useCallback((msg: string, title?: string) => showSnackbar(msg, 'info', title || defaultTitle('info')), [showSnackbar]);
+  const warning = useCallback((msg: string, title?: string) => showSnackbar(msg, 'warning', title || defaultTitle('warning')), [showSnackbar]);
 
   const getTheme = (type: SnackbarType) => {
     switch (type) {
