@@ -3,6 +3,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import '../../../../../core/l10n/translations.dart';
 import '../../../../../core/theme/app_colors.dart';
+import '../../../../../core/widgets/app_loading_widget.dart';
 import '../../../../../core/widgets/app_snackbar.dart';
 import '../../../../../core/widgets/empty_state.dart';
 import '../../../../../core/widgets/screen_title_header.dart';
@@ -129,7 +130,7 @@ class _DocumentsScreenState extends State<DocumentsScreen> {
         AppSnackbar.error(context, Tr.get('uploadFailed'));
       }
     } catch (e) {
-      if (mounted) AppSnackbar.error(context, 'File upload error: $e');
+      if (mounted) AppSnackbar.error(context, AppSnackbar.tr('File upload error: $e', 'Fehler beim Hochladen: $e'));
     }
   }
 
@@ -218,7 +219,7 @@ class _DocumentsScreenState extends State<DocumentsScreen> {
                           if (_loading)
                             Padding(
                               padding: const EdgeInsets.all(40),
-                              child: Center(child: CircularProgressIndicator(color: _folder.color)),
+                              child: AppLoadingWidget.center(color: _folder.color),
                             )
                           else if (docs.isEmpty)
                             EmptyState(

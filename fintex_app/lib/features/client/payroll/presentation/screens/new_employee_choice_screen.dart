@@ -63,8 +63,8 @@ class NewEmployeeChoiceScreen extends StatelessWidget {
                 ],
               ),
               const SizedBox(height: 20),
-              if (sofortmeldungRequired) ...[
-                // Urgent Banner
+              // Immediate notification (Sofortmeldung) – always available
+              ...[
                 GestureDetector(
                   onTap: () {
                     Navigator.push(
@@ -80,19 +80,19 @@ class NewEmployeeChoiceScreen extends StatelessWidget {
                 child: Container(
                   padding: const EdgeInsets.all(16),
                   decoration: BoxDecoration(
-                    color: const Color(0xFF1E293B),
+                    color: const Color(0xFF3A2A0E),
                     borderRadius: BorderRadius.circular(18),
-                    border: Border.all(color: AppColors.accentGold),
+                    border: Border.all(color: AppColors.accentGold, width: 1.5),
                   ),
                   child: Row(
                     children: [
                       Container(
                         padding: const EdgeInsets.all(10),
                         decoration: BoxDecoration(
-                          color: AppColors.accentGold.withValues(alpha: 0.2),
+                          color: AppColors.accentGold,
                           borderRadius: BorderRadius.circular(12),
                         ),
-                        child: const Icon(Icons.access_time_rounded, color: AppColors.accentGold, size: 24),
+                        child: const Icon(Icons.access_time_rounded, color: Colors.white, size: 26),
                       ),
                       const SizedBox(width: 14),
                       Expanded(
@@ -109,7 +109,16 @@ class NewEmployeeChoiceScreen extends StatelessWidget {
                             ),
                             const SizedBox(height: 2),
                             Text(
-                              isDe ? 'Sofortmeldung. Nur Name, Start und Sozialversicherung. Alles andere später.' : 'Immediate notification. Only name, start and social security no. Everything else later.',
+                              isDe ? 'Sofortmeldung' : 'Immediate notification',
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 17,
+                                fontWeight: FontWeight.w900,
+                              ),
+                            ),
+                            const SizedBox(height: 4),
+                            Text(
+                              isDe ? 'Nur Name, Start und SV-Nummer. Alles andere später.' : 'Only name, start and social security no. Everything else later.',
                               style: const TextStyle(
                                 color: Colors.white70,
                                 fontSize: 12,

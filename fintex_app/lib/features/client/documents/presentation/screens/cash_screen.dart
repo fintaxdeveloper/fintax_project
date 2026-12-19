@@ -119,6 +119,7 @@ class _CashScreenState extends State<CashScreen> {
   // Cash keeping mode
   CashRecordMode _recordMode = CashRecordMode.inApp;
 
+
   // Upload lists for paper & cash register modes
   final List<PlatformFile> _paperBookPages = [];
   final List<PlatformFile> _zReports = [];
@@ -128,6 +129,7 @@ class _CashScreenState extends State<CashScreen> {
     'Januar', 'Februar', 'März', 'April', 'Mai', 'Juni',
     'Juli', 'August', 'September', 'Oktober', 'November', 'Dezember'
   ];
+
   static const _monthsEn = [
     'January', 'February', 'March', 'April', 'May', 'June',
     'July', 'August', 'September', 'October', 'November', 'December'
@@ -195,7 +197,7 @@ class _CashScreenState extends State<CashScreen> {
       }
     } catch (e) {
       if (mounted) {
-        AppSnackbar.error(context, 'Error picking files: $e');
+        AppSnackbar.error(context, AppSnackbar.tr('Error picking files: $e', 'Fehler bei der Dateiauswahl: $e'));
       }
     }
   }
@@ -264,10 +266,11 @@ class _CashScreenState extends State<CashScreen> {
       await OpenFilex.open(file.path);
     } catch (e) {
       if (ctx.mounted) {
-        AppSnackbar.error(ctx, 'ZIP save error: $e');
+        AppSnackbar.error(ctx, AppSnackbar.tr('ZIP save error: $e', 'Fehler beim Speichern der ZIP: $e'));
       }
     }
   }
+
 
   Future<void> _saveAndOpenCsvFile(
     BuildContext ctx,
@@ -293,7 +296,7 @@ class _CashScreenState extends State<CashScreen> {
       await OpenFilex.open(file.path);
     } catch (e) {
       if (ctx.mounted) {
-        AppSnackbar.error(ctx, 'CSV save error: $e');
+        AppSnackbar.error(ctx, AppSnackbar.tr('CSV save error: $e', 'Fehler beim Speichern der CSV: $e'));
       }
     }
   }
@@ -391,46 +394,18 @@ class _CashScreenState extends State<CashScreen> {
         _importingPdf = false;
         _importingFilename = null;
       });
-      AppSnackbar.error(context, 'Error: $e');
+      AppSnackbar.error(context, AppSnackbar.tr('Error: $e', 'Fehler: $e'));
     }
   }
 
   Future<void> _editOpeningBalanceDialog(bool isDe) async {
-    final ctrl = TextEditingController(text: _openingBalance.toStringAsFixed(2));
     final updated = await showDialog<double>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: AppColors.surface,
-        title: Text(
-          isDe ? 'Anfangsbestand bearbeiten' : 'Edit opening balance',
-          style: const TextStyle(color: AppColors.textPrimary, fontWeight: FontWeight.w800),
-        ),
-        content: TextField(
-          controller: ctrl,
-          keyboardType: const TextInputType.numberWithOptions(decimal: true),
-          decoration: InputDecoration(
-            labelText: isDe ? 'Betrag (€)' : 'Amount (€)',
-            border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: Text(isDe ? 'Abbrechen' : 'Cancel'),
-          ),
-          ElevatedButton(
-            onPressed: () {
-              final cleaned = ctrl.text.trim().replaceAll(',', '.');
-              final val = double.tryParse(cleaned);
-              if (val != null) Navigator.pop(ctx, val);
-            },
-            style: ElevatedButton.styleFrom(backgroundColor: AppColors.primary, foregroundColor: Colors.white),
-            child: Text(isDe ? 'Speichern' : 'Save'),
-          ),
-        ],
+      builder: (ctx) => _OpeningBalanceDialog(
+        isDe: isDe,
+        initialText: _openingBalance.toStringAsFixed(2),
       ),
     );
-    ctrl.dispose();
     if (updated == null || !mounted) return;
     final res = await ApiService.updateCashOpeningBalance(
       clientId: widget.user.id,
@@ -443,7 +418,7 @@ class _CashScreenState extends State<CashScreen> {
       setState(() => _openingBalance = updated);
       AppSnackbar.success(context, isDe ? 'Anfangsbestand aktualisiert' : 'Opening balance updated');
     } else {
-      AppSnackbar.error(context, (res['error'] ?? 'Error').toString());
+      AppSnackbar.error(context, (res['error'] ?? AppSnackbar.tr('Error', 'Fehler')).toString());
     }
   }
 
@@ -552,7 +527,6 @@ class _CashScreenState extends State<CashScreen> {
       await _refreshEntries();
     }
   }
-
 
 
   Future<void> _openMoneyModal({
@@ -737,6 +711,7 @@ class _CashScreenState extends State<CashScreen> {
                       ),
                     ],
                   ),
+
                   const SizedBox(height: 14),
                   Container(
                     padding: const EdgeInsets.all(12),
@@ -753,6 +728,7 @@ class _CashScreenState extends State<CashScreen> {
                           value: '+${totalInc.toStringAsFixed(2)} €',
                           color: const Color(0xFF10B981),
                         ),
+
                         _summaryItem(
                           label: isDe ? 'Ausgaben' : 'Expense',
                           value: '-${totalExp.toStringAsFixed(2)} €',
@@ -1018,6 +994,7 @@ class _CashScreenState extends State<CashScreen> {
         final monthLabel = isDe ? _monthsDe[_activeMonthIndex] : _monthsEn[_activeMonthIndex];
 
         final incomeEntries = _entries.where((e) => e.isIncome).toList();
+
         final expenseEntries = _entries.where((e) => !e.isIncome).toList();
 
         final filteredEntries = _filter == 'income'
@@ -1033,6 +1010,7 @@ class _CashScreenState extends State<CashScreen> {
             totalExpense += e.amount;
           }
         }
+
         final double closingBalance = _openingBalance + totalIncome - totalExpense;
         double runningCheck = _openingBalance;
         double minRunningBalance = _openingBalance;
@@ -1106,6 +1084,7 @@ class _CashScreenState extends State<CashScreen> {
                 ),
 
                 // Main Scrollable Content
+
                 Expanded(
                   child: RefreshIndicator(
                     onRefresh: _refreshEntries,
@@ -1115,12 +1094,7 @@ class _CashScreenState extends State<CashScreen> {
                       ),
                       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
                       children: [
-                        // 1. Light Theme Mode Selector Card
-                        CashModeSelectorWidget(
-                          isDe: isDe,
-                          selectedMode: _recordMode,
-                          onModeChanged: (mode) => setState(() => _recordMode = mode),
-                        ),
+
                         const SizedBox(height: 12),
 
                         // 2. Mode Content Display
@@ -1171,6 +1145,7 @@ class _CashScreenState extends State<CashScreen> {
                             closingBalance: closingBalance,
                             onEditOpeningBalance: () => _editOpeningBalanceDialog(isDe),
                           ),
+
                           const SizedBox(height: 10),
 
                           if (hasNegativeCash) ...[
@@ -1202,7 +1177,9 @@ class _CashScreenState extends State<CashScreen> {
                                       ),
                                     ],
                                   ),
+
                                   const SizedBox(height: 10),
+
                                   Wrap(
                                     spacing: 8,
                                     runSpacing: 8,
@@ -1284,7 +1261,9 @@ class _CashScreenState extends State<CashScreen> {
                                           )
                                         : const Icon(Icons.picture_as_pdf_rounded, color: Colors.white, size: 20),
                                   ),
+
                                   const SizedBox(width: 12),
+
                                   Expanded(
                                     child: Column(
                                       crossAxisAlignment: CrossAxisAlignment.start,
@@ -1434,6 +1413,70 @@ class _CashScreenState extends State<CashScreen> {
       ],
     );
   }
+}
 
+/// Owns the amount field so the controller is disposed with the dialog route,
+/// after the close animation, not while the TextField is still on screen.
+class _OpeningBalanceDialog extends StatefulWidget {
+  final bool isDe;
+  final String initialText;
 
+  const _OpeningBalanceDialog({
+    required this.isDe,
+    required this.initialText,
+  });
+
+  @override
+  State<_OpeningBalanceDialog> createState() => _OpeningBalanceDialogState();
+}
+
+class _OpeningBalanceDialogState extends State<_OpeningBalanceDialog> {
+  late final TextEditingController _ctrl;
+
+  @override
+  void initState() {
+    super.initState();
+    _ctrl = TextEditingController(text: widget.initialText);
+  }
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final isDe = widget.isDe;
+    return AlertDialog(
+      backgroundColor: AppColors.surface,
+      title: Text(
+        isDe ? 'Anfangsbestand bearbeiten' : 'Edit opening balance',
+        style: const TextStyle(color: AppColors.textPrimary, fontWeight: FontWeight.w800),
+      ),
+      content: TextField(
+        controller: _ctrl,
+        keyboardType: const TextInputType.numberWithOptions(decimal: true),
+        decoration: InputDecoration(
+          labelText: isDe ? 'Betrag (€)' : 'Amount (€)',
+          border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: Text(isDe ? 'Abbrechen' : 'Cancel'),
+        ),
+        ElevatedButton(
+          onPressed: () {
+            final cleaned = _ctrl.text.trim().replaceAll(',', '.');
+            final val = double.tryParse(cleaned);
+            if (val != null) Navigator.pop(context, val);
+          },
+          style: ElevatedButton.styleFrom(backgroundColor: AppColors.primary, foregroundColor: Colors.white),
+          child: Text(isDe ? 'Speichern' : 'Save'),
+        ),
+      ],
+    );
+  }
 }

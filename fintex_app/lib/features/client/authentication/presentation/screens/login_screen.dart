@@ -10,7 +10,6 @@ import '../../../home/presentation/screens/main_shell.dart';
 // import '../../../../admin/presentation/screens/admin_home_screen.dart';
 import '../widgets/auth_error_banner.dart';
 import '../widgets/auth_text_field.dart';
-import '../widgets/forgot_password_link.dart';
 import '../widgets/login_footer.dart';
 import '../widgets/login_form_card.dart';
 import '../widgets/login_header.dart';
@@ -318,33 +317,6 @@ class _LoginScreenState extends State<LoginScreen> {
                         ),
                         const SizedBox(height: 6),
 
-                        ForgotPasswordLink(
-                          label: Tr.get('forgotPassword'),
-                          onPressed: () {
-                            final isDe = Tr.languageNotifier.value == 'de';
-                            showDialog<void>(
-                              context: context,
-                              builder: (dCtx) => AlertDialog(
-                                backgroundColor: AppColors.surface,
-                                title: Text(
-                                  Tr.get('forgotPassword'),
-                                  style: const TextStyle(fontWeight: FontWeight.w800),
-                                ),
-                                content: Text(
-                                  isDe
-                                      ? 'Nur Ihr Administrator kann Ihr Passwort ändern. Bitte kontaktieren Sie FinTax.'
-                                      : 'Only your administrator can change your password. Please contact FinTax.',
-                                ),
-                                actions: [
-                                  TextButton(
-                                    onPressed: () => Navigator.pop(dCtx),
-                                    child: const Text('OK'),
-                                  ),
-                                ],
-                              ),
-                            );
-                          },
-                        ),
                         const SizedBox(height: 18),
 
                         LoginSubmitButton(

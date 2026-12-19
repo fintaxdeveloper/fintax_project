@@ -20,7 +20,6 @@ class _RegisterScreenState extends State<RegisterScreen> {
   final _companyController = TextEditingController();
   bool _isLoading = false;
   bool _obscurePassword = true;
-
   void _handleRegister() {
     if (_nameController.text.isEmpty ||
         _emailController.text.isEmpty ||

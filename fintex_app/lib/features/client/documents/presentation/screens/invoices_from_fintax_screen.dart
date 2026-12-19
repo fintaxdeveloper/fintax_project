@@ -1,7 +1,6 @@
 import 'package:flutter/material.dart';
 import '../../../../../core/l10n/translations.dart';
 import '../../../../../core/theme/app_colors.dart';
-import '../../../../../core/widgets/app_snackbar.dart';
 import '../../../../../localization.dart';
 import '../../../authentication/models/user_model.dart';
 import '../../models/fintax_invoice_model.dart';
@@ -37,11 +36,8 @@ class _InvoicesFromFinTaxScreenState extends State<InvoicesFromFinTaxScreen> {
     });
 
     try {
-      var summary = await ApiService.getFinTaxInvoices(clientId: widget.user.id);
-      if (summary == null || summary.invoices.isEmpty) {
-        // Auto-seed demo invoices if table is empty
-        summary = await ApiService.seedFinTaxDemoInvoices(clientId: widget.user.id);
-      }
+      // Real invoices only (created by FinTax in the admin). No demo data.
+      final summary = await ApiService.getFinTaxInvoices(clientId: widget.user.id);
 
       if (mounted) {
         setState(() {
@@ -57,6 +53,12 @@ class _InvoicesFromFinTaxScreenState extends State<InvoicesFromFinTaxScreen> {
         });
       }
     }
+  }
+
+  /// 2026-11-14 → 14/11/2026
+  String _dmy(String iso) {
+    final m = RegExp(r'^(\d{4})-(\d{2})-(\d{2})').firstMatch(iso);
+    return m == null ? iso : '${m.group(3)}/${m.group(2)}/${m.group(1)}';
   }
 
   Color _parseHex(String hex, {Color fallback = const Color(0xFF374151)}) {
@@ -84,6 +86,8 @@ class _InvoicesFromFinTaxScreenState extends State<InvoicesFromFinTaxScreen> {
         return _summary!.invoices.where((i) => i.computedStatus == 'REMINDER').toList();
       case 3:
         return _summary!.invoices.where((i) => i.computedStatus == 'PAID').toList();
+      case 4:
+        return _summary!.invoices.where((i) => i.computedStatus == 'OTHER').toList();
       default:
         return _summary!.invoices;
     }
@@ -95,13 +99,11 @@ class _InvoicesFromFinTaxScreenState extends State<InvoicesFromFinTaxScreen> {
       valueListenable: AppTranslations.languageNotifier,
       builder: (context, lang, _) {
         final isDe = lang == 'de';
-
         return Scaffold(
           backgroundColor: AppColors.background,
           body: SafeArea(
             child: Column(
               children: [
-                // Top App Bar with back and DE | EN toggle
                 Padding(
                   padding: const EdgeInsets.fromLTRB(16, 12, 16, 14),
                   child: Row(
@@ -131,54 +133,7 @@ class _InvoicesFromFinTaxScreenState extends State<InvoicesFromFinTaxScreen> {
                         ),
                       ),
                       // DE | EN Toggle Pill
-                      Container(
-                        decoration: BoxDecoration(
-                          color: const Color(0xFF1E293B),
-                          borderRadius: BorderRadius.circular(20),
-                          border: Border.all(color: AppColors.border),
-                        ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            GestureDetector(
-                              onTap: () => AppTranslations.changeLanguage('de'),
-                              child: Container(
-                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-                                decoration: BoxDecoration(
-                                  color: isDe ? Colors.white : Colors.transparent,
-                                  borderRadius: BorderRadius.circular(18),
-                                ),
-                                child: Text(
-                                  'DE',
-                                  style: TextStyle(
-                                    color: isDe ? Colors.black : Colors.white60,
-                                    fontSize: 12,
-                                    fontWeight: FontWeight.w900,
-                                  ),
-                                ),
-                              ),
-                            ),
-                            GestureDetector(
-                              onTap: () => AppTranslations.changeLanguage('en'),
-                              child: Container(
-                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-                                decoration: BoxDecoration(
-                                  color: !isDe ? Colors.white : Colors.transparent,
-                                  borderRadius: BorderRadius.circular(18),
-                                ),
-                                child: Text(
-                                  'EN',
-                                  style: TextStyle(
-                                    color: !isDe ? Colors.black : Colors.white60,
-                                    fontSize: 12,
-                                    fontWeight: FontWeight.w900,
-                                  ),
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
+
                     ],
                   ),
                 ),
@@ -254,7 +209,7 @@ class _InvoicesFromFinTaxScreenState extends State<InvoicesFromFinTaxScreen> {
                                           Expanded(
                                             child: Column(
                                               crossAxisAlignment: CrossAxisAlignment.start,
-                                              children: [
+                                            children: [
                                                 Text(
                                                   isDe
                                                       ? (_summary!.topNotification!['time_ago_de'] ?? 'FinTax • gerade eben')
@@ -392,6 +347,11 @@ class _InvoicesFromFinTaxScreenState extends State<InvoicesFromFinTaxScreen> {
                                       _filterTab(2, isDe ? 'Mahnung\n${_summary?.countReminder ?? 0}' : 'Reminder\n${_summary?.countReminder ?? 0}'),
                                       const SizedBox(width: 6),
                                       _filterTab(3, isDe ? 'Bezahlt\n${_summary?.countPaid ?? 0}' : 'Paid\n${_summary?.countPaid ?? 0}'),
+                                      // "Other" (credited, cancelled, offset) only when there are such invoices
+                                      if ((_summary?.countOther ?? 0) > 0) ...[
+                                        const SizedBox(width: 6),
+                                        _filterTab(4, isDe ? 'Sonstige\n${_summary?.countOther ?? 0}' : 'Other\n${_summary?.countOther ?? 0}'),
+                                      ],
                                     ],
                                   ),
                                   const SizedBox(height: 16),
@@ -408,8 +368,8 @@ class _InvoicesFromFinTaxScreenState extends State<InvoicesFromFinTaxScreen> {
                                       ),
                                       child: Text(
                                         isDe
-                                            ? 'Mahnung: Die Rechnung ist mehr als 7 Tage überfällig. Bitte zahlen Sie umgehend.'
-                                            : 'Reminder: the invoice is more than 7 days overdue. Please pay immediately.',
+                                            ? 'Mahnung: Die Rechnung ist deutlich überfällig. Bitte zahlen Sie umgehend.'
+                                            : 'Reminder: the invoice is well overdue. Please pay immediately.',
                                         style: const TextStyle(color: Color(0xFFFCA5A5), fontSize: 13, fontWeight: FontWeight.w600),
                                       ),
                                     ),
@@ -421,7 +381,7 @@ class _InvoicesFromFinTaxScreenState extends State<InvoicesFromFinTaxScreen> {
                                       onTap: () => _openDetail(inv),
                                       child: InvoiceItemCardWidget(
                                         title: inv.title,
-                                        subtitle: '${inv.invoiceNumber} • ${inv.invoiceDate}',
+                                        subtitle: '${inv.invoiceNumber} · ${_dmy(inv.invoiceDate)}',
                                         amount: '${inv.amount.toStringAsFixed(2)} €',
                                         dueDateBadge: inv.getBadgeLabel(isDe),
                                         badgeColor: _parseHex(inv.badgeBgColor),
@@ -456,22 +416,6 @@ class _InvoicesFromFinTaxScreenState extends State<InvoicesFromFinTaxScreen> {
                                   ),
                                   const SizedBox(height: 16),
 
-                                  // Demo admin link
-                                  GestureDetector(
-                                    onTap: _openAdminDemoSheet,
-                                    child: Padding(
-                                      padding: const EdgeInsets.symmetric(vertical: 8),
-                                      child: Text(
-                                        isDe ? 'Demo: FinTax Admin-Ansicht öffnen' : 'Demo: open FinTax admin view',
-                                        style: const TextStyle(
-                                          color: Color(0xFF38BDF8),
-                                          fontSize: 13,
-                                          fontWeight: FontWeight.w700,
-                                          decoration: TextDecoration.underline,
-                                        ),
-                                      ),
-                                    ),
-                                  ),
                                   const SizedBox(height: 32),
                                 ],
                               ),
@@ -498,118 +442,6 @@ class _InvoicesFromFinTaxScreenState extends State<InvoicesFromFinTaxScreen> {
     if (updated == true) {
       _fetchInvoices();
     }
-  }
-
-  void _openAdminDemoSheet() {
-    final isDe = AppTranslations.currentLang == 'de';
-    showModalBottomSheet(
-      context: context,
-      backgroundColor: const Color(0xFF1E293B),
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
-      ),
-      builder: (ctx) {
-        return StatefulBuilder(
-          builder: (ctx, setSheetState) {
-            final invoices = _summary?.invoices ?? [];
-
-            return SafeArea(
-              child: Padding(
-                padding: const EdgeInsets.all(20),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        Text(
-                          isDe ? 'FinTax Admin Demo Steuerung' : 'FinTax Admin Demo Controls',
-                          style: const TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.w900),
-                        ),
-                        IconButton(
-                          icon: const Icon(Icons.close_rounded, color: Colors.white60),
-                          onPressed: () => Navigator.pop(ctx),
-                        ),
-                      ],
-                    ),
-                    Text(
-                      isDe
-                          ? 'Kunde kann Rechnungen nicht als bezahlt markieren. Hier als Admin Status umschalten:'
-                          : 'Clients cannot mark invoices as paid. Switch status here as Admin:',
-                      style: const TextStyle(color: Colors.white70, fontSize: 12),
-                    ),
-                    const SizedBox(height: 14),
-                    Flexible(
-                      child: ListView(
-                        shrinkWrap: true,
-                        children: invoices.map((inv) {
-                          return Container(
-                            margin: const EdgeInsets.only(bottom: 8),
-                            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                            decoration: BoxDecoration(
-                              color: const Color(0xFF0F172A),
-                              borderRadius: BorderRadius.circular(12),
-                            ),
-                            child: Row(
-                              children: [
-                                Expanded(
-                                  child: Column(
-                                    crossAxisAlignment: CrossAxisAlignment.start,
-                                    children: [
-                                      Text('${inv.invoiceNumber} • ${inv.amount.toStringAsFixed(2)} €',
-                                          style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w700, fontSize: 13)),
-                                      Text('Status: ${inv.computedStatus}',
-                                          style: TextStyle(
-                                            color: inv.isPaid ? const Color(0xFF34D399) : const Color(0xFFFCD34D),
-                                            fontSize: 11,
-                                            fontWeight: FontWeight.w600,
-                                          )),
-                                    ],
-                                  ),
-                                ),
-                                Switch(
-                                  value: inv.isPaid,
-                                  activeColor: const Color(0xFF10B981),
-                                  onChanged: (val) async {
-                                    await ApiService.markFinTaxInvoicePaid(inv.id, val);
-                                    Navigator.pop(ctx);
-                                    _fetchInvoices();
-                                  },
-                                ),
-                              ],
-                            ),
-                          );
-                        }).toList(),
-                      ),
-                    ),
-                    const SizedBox(height: 12),
-                    SizedBox(
-                      width: double.infinity,
-                      child: OutlinedButton(
-                        onPressed: () async {
-                          Navigator.pop(ctx);
-                          await ApiService.seedFinTaxDemoInvoices(clientId: widget.user.id);
-                          _fetchInvoices();
-                          if (mounted) {
-                            AppSnackbar.success(context, isDe ? 'Demo-Daten zurückgesetzt' : 'Demo data reset');
-                          }
-                        },
-                        style: OutlinedButton.styleFrom(
-                          foregroundColor: Colors.white,
-                          side: const BorderSide(color: Color(0xFF38BDF8)),
-                        ),
-                        child: Text(isDe ? 'Demo-Rechnungen zurücksetzen' : 'Reset Demo Invoices'),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            );
-          },
-        );
-      },
-    );
   }
 
   Widget _actionRow(String title, String subtitle, Color dotColor) {

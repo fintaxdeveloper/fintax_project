@@ -78,7 +78,9 @@ class _NewEmployeeScreenState extends State<NewEmployeeScreen> {
       _jobTitleCtrl.text = emp.position;
       if ((emp.employmentType ?? '').isNotEmpty &&
           emp.employmentType != 'Sofortmeldung') {
-        _employmentType = emp.employmentType!;
+        _employmentType = emp.employmentType!.startsWith('Minijob')
+            ? 'Minijob bis 603 €'
+            : emp.employmentType!;
       }
       _hoursPerWeekCtrl.text = emp.hoursPerWeek ?? '';
       _vacationDaysCtrl.text = emp.vacationDays ?? '';
@@ -573,7 +575,7 @@ class _NewEmployeeScreenState extends State<NewEmployeeScreen> {
   static const Map<String, String> _employmentTypeEn = {
     'Vollzeit': 'Full-time',
     'Teilzeit': 'Part-time',
-    'Minijob bis 556 €': 'Mini-job up to €556',
+    'Minijob bis 603 €': 'Mini-job up to €603',
     'Aushilfe kurz': 'Short-term temp',
     'Azubi': 'Apprentice / Trainee',
     'Werkstudent': 'Working student',
@@ -894,7 +896,7 @@ class _NewEmployeeScreenState extends State<NewEmployeeScreen> {
             Wrap(
               spacing: 8,
               runSpacing: 8,
-              children: ['Vollzeit', 'Teilzeit', 'Minijob bis 556 €', 'Aushilfe kurz', 'Azubi', 'Werkstudent'].map((et) {
+              children: ['Vollzeit', 'Teilzeit', 'Minijob bis 603 €', 'Aushilfe kurz', 'Azubi', 'Werkstudent'].map((et) {
                 final sel = _employmentType == et;
                 return ChoiceChip(
                   label: Text(_trOption(et, _employmentTypeEn, isDe)),

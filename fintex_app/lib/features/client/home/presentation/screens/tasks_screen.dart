@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import '../../../../../core/l10n/translations.dart';
 import '../../../../../core/theme/app_colors.dart';
+import '../../../../../core/widgets/app_loading_widget.dart';
 import '../../../../../core/widgets/empty_state.dart';
 import '../../../../../core/widgets/screen_title_header.dart';
 import '../../../../../models/document_item.dart';
@@ -116,9 +117,9 @@ class _TasksScreenState extends State<TasksScreen> {
                     const SizedBox(height: 20),
 
                     if (_loading)
-                      const Padding(
-                        padding: EdgeInsets.all(40),
-                        child: Center(child: CircularProgressIndicator(color: AppColors.primary)),
+                      Padding(
+                        padding: const EdgeInsets.all(40),
+                        child: AppLoadingWidget.center(),
                       )
                     else if (openTasks.isEmpty && attentionDocs.isEmpty)
                       EmptyState(

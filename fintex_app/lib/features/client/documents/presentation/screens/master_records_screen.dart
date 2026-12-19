@@ -33,6 +33,9 @@ class _MasterRecordsScreenState extends State<MasterRecordsScreen> {
   bool _actionDropdownOpen = false;
   String? _uploadingItemKey;
 
+  /// Open question from FinTax ("Ask client" in admin) – shown as alert card on top.
+  Map<String, dynamic>? _fintaxQuery;
+
   final Map<String, GlobalKey> _itemKeys = {
     'previous_adviser': GlobalKey(),
     'company_info': GlobalKey(),
@@ -110,8 +113,10 @@ class _MasterRecordsScreenState extends State<MasterRecordsScreen> {
     final remote = await ApiService.fetchCompanyMasterData(
       clientId: widget.user.id,
     );
+    final query = await ApiService.fetchCompanyDetailsQuery(clientId: widget.user.id);
     if (!mounted) return;
     setState(() {
+      _fintaxQuery = query;
       if (remote != null) {
         _masterData = remote;
         _syncControllersFromMasterData(remote);
@@ -988,6 +993,15 @@ class _MasterRecordsScreenState extends State<MasterRecordsScreen> {
                           physics: const BouncingScrollPhysics(),
                           padding: const EdgeInsets.fromLTRB(16, 4, 16, 32),
                           children: [
+                            // Question from FinTax – answer with text and/or photo / file
+                            if (_fintaxQuery != null)
+                              _CompanyQueryCard(
+                                key: ValueKey('cdq_${_fintaxQuery!['asked_at']}'),
+                                query: _fintaxQuery!,
+                                isDe: isDe,
+                                clientId: widget.user.id,
+                                onAnswered: _loadMasterData,
+                              ),
                             // Action needed banner (expandable dropdown to jump to missing items)
                             if (actionCount > 0) ...[
                               ActionNeededCardWidget(
@@ -3129,4 +3143,188 @@ class _SignaturePainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant _SignaturePainter oldDelegate) => true;
+}
+
+/// Alert card: question from FinTax about the company details, with answer field and optional photo / file.
+class _CompanyQueryCard extends StatefulWidget {
+  final Map<String, dynamic> query;
+  final bool isDe;
+  final String clientId;
+  final Future<void> Function() onAnswered;
+
+  const _CompanyQueryCard({
+    super.key,
+    required this.query,
+    required this.isDe,
+    required this.clientId,
+    required this.onAnswered,
+  });
+
+  @override
+  State<_CompanyQueryCard> createState() => _CompanyQueryCardState();
+}
+
+class _CompanyQueryCardState extends State<_CompanyQueryCard> {
+  final TextEditingController _answer = TextEditingController();
+  File? _file;
+  bool _sending = false;
+
+  @override
+  void dispose() {
+    _answer.dispose();
+    super.dispose();
+  }
+
+  String _askedLabel() {
+    try {
+      final d = DateTime.parse((widget.query['asked_at'] ?? '').toString()).toLocal();
+      final date =
+          '${d.day.toString().padLeft(2, '0')}/${d.month.toString().padLeft(2, '0')}/${d.year}';
+      return widget.isDe ? 'am $date' : 'on $date';
+    } catch (_) {
+      return '';
+    }
+  }
+
+  Future<void> _pickFile() async {
+    try {
+      final res = await FilePicker.platform.pickFiles(
+        type: FileType.custom,
+        allowedExtensions: ['pdf', 'png', 'jpg', 'jpeg'],
+      );
+      if (res != null && res.files.single.path != null) {
+        setState(() => _file = File(res.files.single.path!));
+      }
+    } catch (e) {
+      debugPrint('[CompanyQueryCard] pickFile error: $e');
+    }
+  }
+
+  Future<void> _send() async {
+    final isDe = widget.isDe;
+    if (_answer.text.trim().isEmpty && _file == null) {
+      AppSnackbar.error(context, isDe ? 'Bitte Antwort schreiben oder Datei anhängen' : 'Please write an answer or attach a file');
+      return;
+    }
+    setState(() => _sending = true);
+    final err = await ApiService.answerCompanyDetailsQuery(
+      answer: _answer.text.trim(),
+      file: _file,
+      clientId: widget.clientId,
+    );
+    if (!mounted) return;
+    setState(() => _sending = false);
+    if (err == null) {
+      AppSnackbar.success(context, isDe ? 'Antwort an FinTax gesendet' : 'Answer sent to FinTax');
+      await widget.onAnswered();
+    } else {
+      AppSnackbar.error(context, err);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final isDe = widget.isDe;
+    final msg = (widget.query['message'] ?? '').toString();
+    final fileName = _file?.path.split(RegExp(r'[/\\]')).last;
+
+    return Container(
+      margin: const EdgeInsets.only(bottom: 14),
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: const Color(0xFF3B1515),
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: const Color(0xFFDC2626)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            isDe ? '💬 Rückfrage von FinTax' : '💬 Query from FinTax',
+            style: const TextStyle(color: Color(0xFFF87171), fontSize: 15, fontWeight: FontWeight.w900),
+          ),
+          if (_askedLabel().isNotEmpty) ...[
+            const SizedBox(height: 2),
+            Text(_askedLabel(), style: const TextStyle(color: Colors.white60, fontSize: 12)),
+          ],
+          const SizedBox(height: 10),
+          Text(msg, style: const TextStyle(color: Colors.white, fontSize: 15, height: 1.35)),
+          const SizedBox(height: 14),
+          Text(isDe ? 'Ihre Antwort' : 'Your answer', style: const TextStyle(color: Colors.white60, fontSize: 12)),
+          const SizedBox(height: 6),
+          TextField(
+            controller: _answer,
+            minLines: 3,
+            maxLines: 6,
+            style: const TextStyle(color: Colors.white),
+            decoration: InputDecoration(
+              filled: true,
+              fillColor: const Color(0xFF111827),
+              contentPadding: const EdgeInsets.all(12),
+              border: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(12),
+                borderSide: const BorderSide(color: Color(0xFF374151)),
+              ),
+              enabledBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(12),
+                borderSide: const BorderSide(color: Color(0xFF374151)),
+              ),
+            ),
+          ),
+          if (fileName != null) ...[
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                const Icon(Icons.attach_file_rounded, color: Colors.white70, size: 16),
+                const SizedBox(width: 4),
+                Expanded(
+                  child: Text(fileName, overflow: TextOverflow.ellipsis, style: const TextStyle(color: Colors.white70, fontSize: 12.5)),
+                ),
+                GestureDetector(
+                  onTap: () => setState(() => _file = null),
+                  child: const Icon(Icons.close_rounded, color: Colors.white54, size: 18),
+                ),
+              ],
+            ),
+          ],
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              Expanded(
+                child: OutlinedButton(
+                  onPressed: _sending ? null : _pickFile,
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: Colors.white,
+                    side: const BorderSide(color: Color(0xFF7F1D1D)),
+                    padding: const EdgeInsets.symmetric(vertical: 14),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                  ),
+                  child: Text(
+                    isDe ? '📷 Foto oder Datei anhängen' : '📷 Attach photo or file',
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(fontWeight: FontWeight.w800),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: ElevatedButton(
+                  onPressed: _sending ? null : _send,
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: const Color(0xFFB91C1C),
+                    foregroundColor: Colors.white,
+                    padding: const EdgeInsets.symmetric(vertical: 14),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                  ),
+                  child: _sending
+                      ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
+                      : Text(isDe ? 'Antwort senden' : 'Send answer', style: const TextStyle(fontWeight: FontWeight.w900)),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
 }

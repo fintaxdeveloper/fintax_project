@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../../../../core/theme/app_colors.dart';
+import '../../../../../core/widgets/app_loading_widget.dart';
 import '../../../../../localization.dart';
 import '../../../../../services/api_service.dart';
 import '../../models/admin_todo_model.dart';
@@ -174,9 +175,9 @@ class _AdminTodosScreenState extends State<AdminTodosScreen> {
                 const SizedBox(height: 12),
 
                 if (_loading && data == null)
-                  const Padding(
-                    padding: EdgeInsets.symmetric(vertical: 40),
-                    child: Center(child: CircularProgressIndicator()),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 40),
+                    child: AppLoadingWidget.center(),
                   )
                 else if (data == null)
                   Padding(

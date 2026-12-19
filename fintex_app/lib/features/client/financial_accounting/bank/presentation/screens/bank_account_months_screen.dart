@@ -111,6 +111,7 @@ class _BankAccountMonthsScreenState extends State<BankAccountMonthsScreen> {
         ],
       ),
     );
+
     // dispose only after the closing animation, the dialog TextField still uses the controller until then
     Future.delayed(const Duration(milliseconds: 400), ctrl.dispose);
 
@@ -159,7 +160,9 @@ class _BankAccountMonthsScreenState extends State<BankAccountMonthsScreen> {
             if (widget.controller.monthsLoading.value) {
               return const Center(child: CircularProgressIndicator(color: AppColors.primary));
             }
-            final months = widget.controller.accountMonths;
+            // oldest month first (January on top), year by year: "YYYY-MM" sorts in calendar order
+            final months = widget.controller.accountMonths.toList()
+              ..sort((a, b) => a.monthKey.compareTo(b.monthKey));
             return RefreshIndicator(
               onRefresh: () => widget.controller.loadAccountMonths(widget.account, silent: true),
               child: ListView(

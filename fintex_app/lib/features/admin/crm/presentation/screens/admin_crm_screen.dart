@@ -264,7 +264,7 @@ class _AdminCrmScreenState extends State<AdminCrmScreen> {
                                 } else {
                                   setSheetState(() => saving = false);
                                   if (mounted) {
-                                    AppSnackbar.error(context, res['error']?.toString() ?? 'Failed');
+                                    AppSnackbar.error(context, res['error']?.toString() ?? AppSnackbar.tr('Failed', 'Fehlgeschlagen'));
                                   }
                                 }
                               },

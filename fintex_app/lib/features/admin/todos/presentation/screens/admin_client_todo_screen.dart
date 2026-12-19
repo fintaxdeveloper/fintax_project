@@ -60,7 +60,7 @@ class _AdminClientTodoScreenState extends State<AdminClientTodoScreen> {
         widget.isDe ? 'Konfiguration gespeichert' : 'Configuration updated',
       );
     } else {
-      AppSnackbar.error(context, 'Update failed');
+      AppSnackbar.error(context, AppSnackbar.tr('Update failed', 'Aktualisierung fehlgeschlagen'));
     }
   }
 

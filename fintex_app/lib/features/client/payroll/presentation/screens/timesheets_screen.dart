@@ -177,7 +177,7 @@ class _TimesheetsScreenState extends State<TimesheetsScreen> {
       );
     } catch (e) {
       if (!mounted) return;
-      AppSnackbar.error(context, 'Error: $e');
+      AppSnackbar.error(context, AppSnackbar.tr('Error: $e', 'Fehler: $e'));
     }
   }
 
@@ -201,7 +201,7 @@ class _TimesheetsScreenState extends State<TimesheetsScreen> {
       });
     } catch (e) {
       if (!mounted) return;
-      AppSnackbar.error(context, 'Error: $e');
+      AppSnackbar.error(context, AppSnackbar.tr('Error: $e', 'Fehler: $e'));
     }
   }
 

@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import '../../../../../core/theme/app_colors.dart';
+import '../../../../../core/widgets/app_loading_widget.dart';
 import '../../../../../core/widgets/app_snackbar.dart';
 import '../../../../../services/api_service.dart';
 import '../../../models/admin_dashboard_model.dart';
@@ -216,7 +217,7 @@ class _BookkeepingScreenState extends State<BookkeepingScreen> {
         ],
       ),
       body: _loading
-          ? const Center(child: CircularProgressIndicator(color: AppColors.primary))
+          ? AppLoadingWidget.center()
           : _record == null
               ? _buildEmptyState()
               : _buildBody(),

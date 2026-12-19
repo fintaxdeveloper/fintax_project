@@ -282,6 +282,76 @@ class ApiService {
     }
   }
 
+  static Future<Map<String, dynamic>> forgotPassword(String email) async {
+    try {
+      final res = await _post(
+        Uri.parse('$baseUrl/auth/forgot-password'),
+        headers: {'Content-Type': 'application/json'},
+        body: jsonEncode({'email': email}),
+      );
+      final data = jsonDecode(res.body);
+      if (res.statusCode == 200 && data['success'] == true) {
+        return {
+          'success': true,
+          'maskedEmail': data['maskedEmail'],
+          'demoOtp': data['demoOtp'],
+          'message': data['message'],
+        };
+      }
+      return {'success': false, 'error': data['error'] ?? 'Failed to send OTP'};
+    } catch (e) {
+      return {'success': false, 'error': 'Connection error: $e'};
+    }
+  }
+
+  static Future<Map<String, dynamic>> verifyForgotPasswordOtp(String email, String otp) async {
+    try {
+      final res = await _post(
+        Uri.parse('$baseUrl/auth/forgot-password/verify-otp'),
+        headers: {'Content-Type': 'application/json'},
+        body: jsonEncode({'email': email, 'otp': otp}),
+      );
+      final data = jsonDecode(res.body);
+      if (res.statusCode == 200 && data['success'] == true) {
+        return {
+          'success': true,
+          'resetToken': data['resetToken'],
+        };
+      }
+      return {'success': false, 'error': data['error'] ?? 'Invalid OTP'};
+    } catch (e) {
+      return {'success': false, 'error': 'Connection error: $e'};
+    }
+  }
+
+  static Future<Map<String, dynamic>> resetForgotPassword({
+    required String email,
+    required String resetToken,
+    required String newPassword,
+  }) async {
+    try {
+      final res = await _post(
+        Uri.parse('$baseUrl/auth/forgot-password/reset'),
+        headers: {'Content-Type': 'application/json'},
+        body: jsonEncode({
+          'email': email,
+          'resetToken': resetToken,
+          'newPassword': newPassword,
+        }),
+      );
+      final data = jsonDecode(res.body);
+      if (res.statusCode == 200 && data['success'] == true) {
+        return {
+          'success': true,
+          'message': data['message'],
+        };
+      }
+      return {'success': false, 'error': data['error'] ?? 'Failed to reset password'};
+    } catch (e) {
+      return {'success': false, 'error': 'Connection error: $e'};
+    }
+  }
+
   static Future<Map<String, dynamic>?> fetchProfile(String userId) async {
     try {
       final res = await _get(
@@ -667,6 +737,36 @@ class ApiService {
     }
   }
 
+  /// Client answers a FinTax query on a letter: text and/or one file (photo or PDF).
+  static Future<Map<String, dynamic>> answerCorrespondenceQuery(
+    String letterId, {
+    String? answer,
+    List<int>? fileBytes,
+    String? fileName,
+  }) async {
+    try {
+      final request = http.MultipartRequest(
+        'POST',
+        Uri.parse('$baseUrl/correspondence/${Uri.encodeComponent(letterId)}/answer'),
+      );
+      request.headers.addAll(_authHeaders(jsonContent: false));
+      request.fields['answer'] = (answer ?? '').trim();
+      if (fileBytes != null && fileBytes.isNotEmpty) {
+        request.files.add(http.MultipartFile.fromBytes('file', fileBytes, filename: fileName ?? 'answer.jpg'));
+      }
+      final response = await _sendMultipart(request, timeout: const Duration(seconds: 60));
+      final data = jsonDecode(response.body);
+      final ok = response.statusCode == 200 && data is Map && data['success'] == true;
+      return {
+        'success': ok,
+        'correspondence': data is Map ? data['correspondence'] : null,
+        'error': ok ? null : (data is Map ? data['error'] : 'Error (${response.statusCode})'),
+      };
+    } catch (e) {
+      return {'success': false, 'error': '$e'};
+    }
+  }
+
   // ---------------------------------------------------------------------------
   // 5. PAYROLL (Employees CRUD, Events, Submissions, Payslips, Timesheets)
   // ---------------------------------------------------------------------------
@@ -700,6 +800,12 @@ class ApiService {
                   .map((e) => Map<String, dynamic>.from(e))
                   .toList()
               : <Map<String, dynamic>>[];
+          final queries = decoded['queries'] is List
+              ? (decoded['queries'] as List)
+                  .whereType<Map>()
+                  .map((e) => Map<String, dynamic>.from(e))
+                  .toList()
+              : <Map<String, dynamic>>[];
           return {
             'success': true,
             'employees': rawEmployees,
@@ -707,6 +813,7 @@ class ApiService {
             'companyNumber': (decoded['companyNumber'] ?? '').toString(),
             'industry': (decoded['industry'] ?? '').toString(),
             'actionNeeded': actions,
+            'queries': queries,
           };
         }
       }
@@ -719,7 +826,98 @@ class ApiService {
       'companyNumber': '',
       'industry': '',
       'actionNeeded': <Map<String, dynamic>>[],
+      'queries': <Map<String, dynamic>>[],
     };
+  }
+
+  // ---------------- Payroll: questions from FinTax + payslips ----------------
+
+  /// Open questions from FinTax (payroll "Ask client").
+  static Future<List<Map<String, dynamic>>> fetchPayrollQueries({String? clientId}) async {
+    try {
+      final effectiveClientId = clientId ?? AuthService.instance.currentUser?.id ?? '';
+      final uri = Uri.parse('$baseUrl/payroll/queries?client_id=${Uri.encodeComponent(effectiveClientId)}');
+      final res = await _get(uri, headers: _authHeaders());
+      if (res.statusCode == 200) {
+        final data = jsonDecode(res.body);
+        if (data is Map && data['queries'] is List) {
+          return (data['queries'] as List).whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList();
+        }
+      }
+    } catch (e) {
+      debugPrint('[ApiService] fetchPayrollQueries error: $e');
+    }
+    return [];
+  }
+
+  /// Answer a payroll question with text and/or files. Returns null on success, else an error text.
+  static Future<String?> answerPayrollQuery(
+    String itemId, {
+    required String answer,
+    List<File> files = const [],
+    String? clientId,
+  }) async {
+    try {
+      final effectiveClientId = clientId ?? AuthService.instance.currentUser?.id ?? '';
+      final uri = Uri.parse('$baseUrl/payroll/queries/${Uri.encodeComponent(itemId)}/answer');
+      final req = http.MultipartRequest('POST', uri);
+      _authHeaders(jsonContent: false).forEach((k, v) => req.headers[k] = v);
+      req.fields['answer'] = answer;
+      req.fields['client_id'] = effectiveClientId;
+      for (final f in files) {
+        req.files.add(await http.MultipartFile.fromPath('files', f.path));
+      }
+      final streamed = await req.send().timeout(const Duration(seconds: 90));
+      final res = await http.Response.fromStream(streamed);
+      if (res.statusCode == 200) return null;
+      try {
+        final data = jsonDecode(res.body);
+        if (data is Map && data['error'] != null) return data['error'].toString();
+      } catch (_) {}
+      return 'HTTP ${res.statusCode}';
+    } catch (e) {
+      debugPrint('[ApiService] answerPayrollQuery error: $e');
+      return e.toString();
+    }
+  }
+
+  /// Payslips of one employee (uploaded by FinTax, split per employee).
+  static Future<List<Map<String, dynamic>>> fetchEmployeePayslips(String employeeId, {String? clientId}) async {
+    try {
+      final effectiveClientId = clientId ?? AuthService.instance.currentUser?.id ?? '';
+      final uri = Uri.parse(
+        '$baseUrl/payroll/payslip-files?client_id=${Uri.encodeComponent(effectiveClientId)}&employee_id=${Uri.encodeComponent(employeeId)}',
+      );
+      final res = await _get(uri, headers: _authHeaders());
+      if (res.statusCode == 200) {
+        final data = jsonDecode(res.body);
+        if (data is Map && data['payslips'] is List) {
+          return (data['payslips'] as List).whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList();
+        }
+      }
+    } catch (e) {
+      debugPrint('[ApiService] fetchEmployeePayslips error: $e');
+    }
+    return [];
+  }
+
+  /// Downloads one payslip PDF to the app folder (to open it).
+  static Future<File?> downloadPayslip(String pageId, String fileName) async {
+    try {
+      final uri = Uri.parse('$baseUrl/payroll/payslip-files/${Uri.encodeComponent(pageId)}/file');
+      final res = await _get(uri, headers: _authHeaders(jsonContent: false), isBinary: true, timeout: const Duration(seconds: 30));
+      if (res.statusCode == 200 && res.bodyBytes.isNotEmpty) {
+        final dir = await getApplicationDocumentsDirectory();
+        var safeName = fileName.replaceAll(RegExp(r'[^a-zA-Z0-9._-]'), '_');
+        if (!safeName.toLowerCase().endsWith('.pdf')) safeName = '$safeName.pdf';
+        final file = File('${dir.path}/Payslip_$safeName');
+        await file.writeAsBytes(res.bodyBytes, flush: true);
+        return file;
+      }
+    } catch (e) {
+      debugPrint('[ApiService] downloadPayslip error: $e');
+    }
+    return null;
   }
 
   static Future<Map<String, dynamic>> savePayrollEmployeeDraft(
@@ -1060,6 +1258,7 @@ class ApiService {
     String? hoursPerWeek,
     String? payType,
     String? leavingDate,
+    String? employmentType,
   }) async {
     try {
       final res = await _post(
@@ -1073,6 +1272,7 @@ class ApiService {
           if (hoursPerWeek != null) 'hours_per_week': hoursPerWeek,
           if (payType != null) 'pay_type': payType,
           if (leavingDate != null) 'leaving_date': leavingDate,
+          if (employmentType != null) 'employment_type': employmentType,
         }),
       );
       final decoded = jsonDecode(res.body);
@@ -1645,6 +1845,64 @@ class ApiService {
     return null;
   }
 
+  /// Open question from FinTax about the company details ("Ask client" in admin).
+  /// Returns {message, asked_at} or null when there is no open question.
+  static Future<Map<String, dynamic>?> fetchCompanyDetailsQuery({
+    String? clientId,
+  }) async {
+    try {
+      final effectiveClientId = clientId ?? AuthService.instance.currentUser?.id;
+      final uri = (effectiveClientId != null && effectiveClientId.isNotEmpty)
+          ? Uri.parse(
+              '$baseUrl/master-data?client_id=${Uri.encodeComponent(effectiveClientId)}',
+            )
+          : Uri.parse('$baseUrl/master-data');
+      final res = await _get(
+        uri,
+        headers: _authHeaders(),
+        timeout: const Duration(seconds: 15),
+      );
+      if (res.statusCode == 200) {
+        final decoded = jsonDecode(res.body);
+        if (decoded is Map && decoded['fintaxQuery'] is Map) {
+          return Map<String, dynamic>.from(decoded['fintaxQuery']);
+        }
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  /// Answer FinTax's question about the company details (text and/or a photo / file).
+  /// Returns null on success, otherwise an error message.
+  static Future<String?> answerCompanyDetailsQuery({
+    required String answer,
+    File? file,
+    String? clientId,
+  }) async {
+    try {
+      final effectiveClientId = clientId ?? AuthService.instance.currentUser?.id ?? '';
+      final uri = Uri.parse('$baseUrl/master-data/query-answer');
+      final req = http.MultipartRequest('POST', uri);
+      _authHeaders(jsonContent: false).forEach((k, v) => req.headers[k] = v);
+      req.fields['answer'] = answer;
+      req.fields['client_id'] = effectiveClientId;
+      if (file != null) {
+        req.files.add(await http.MultipartFile.fromPath('file', file.path));
+      }
+      final streamed = await req.send().timeout(const Duration(seconds: 60));
+      final res = await http.Response.fromStream(streamed);
+      if (res.statusCode == 200) return null;
+      try {
+        final data = jsonDecode(res.body);
+        if (data is Map && data['error'] != null) return data['error'].toString();
+      } catch (_) {}
+      return 'HTTP ${res.statusCode}';
+    } catch (e) {
+      debugPrint('[ApiService] answerCompanyDetailsQuery error: $e');
+      return e.toString();
+    }
+  }
+
   static Future<Map<String, dynamic>> saveCompanyMasterDataDraft(
     CompanyMasterData data,
   ) async {
@@ -2000,6 +2258,129 @@ class ApiService {
     } catch (e) {
       debugPrint('[ApiService] getContractsSummary error: $e');
       return null;
+    }
+  }
+
+  /// Open questions from FinTax about the client's contracts ("Ask client" in admin).
+  static Future<List<Map<String, dynamic>>> fetchContractQueries({String? clientId}) async {
+    try {
+      final effectiveClientId = clientId ?? AuthService.instance.currentUser?.id ?? '';
+      final uri = Uri.parse('$baseUrl/contracts/queries?client_id=${Uri.encodeComponent(effectiveClientId)}');
+      final res = await _get(uri, headers: _authHeaders());
+      if (res.statusCode == 200) {
+        final data = jsonDecode(res.body);
+        if (data is Map && data['success'] == true && data['queries'] is List) {
+          return (data['queries'] as List)
+              .whereType<Map>()
+              .map((e) => Map<String, dynamic>.from(e))
+              .toList();
+        }
+      }
+    } catch (e) {
+      debugPrint('[ApiService] fetchContractQueries error: $e');
+    }
+    return [];
+  }
+
+  /// Answer a FinTax question about a contract (text and/or a photo / file).
+  /// Returns null on success, otherwise an error message.
+  static Future<String?> answerContractQuery(
+    String queueId, {
+    required String answer,
+    File? file,
+    String? clientId,
+  }) async {
+    try {
+      final effectiveClientId = clientId ?? AuthService.instance.currentUser?.id ?? '';
+      final uri = Uri.parse('$baseUrl/contracts/queries/${Uri.encodeComponent(queueId)}/answer');
+      final req = http.MultipartRequest('POST', uri);
+      _authHeaders(jsonContent: false).forEach((k, v) => req.headers[k] = v);
+      req.fields['answer'] = answer;
+      req.fields['client_id'] = effectiveClientId;
+      if (file != null) {
+        req.files.add(await http.MultipartFile.fromPath('file', file.path));
+      }
+      final streamed = await req.send().timeout(const Duration(seconds: 60));
+      final res = await http.Response.fromStream(streamed);
+      if (res.statusCode == 200) return null;
+      try {
+        final data = jsonDecode(res.body);
+        if (data is Map && data['error'] != null) return data['error'].toString();
+      } catch (_) {}
+      return 'HTTP ${res.statusCode}';
+    } catch (e) {
+      debugPrint('[ApiService] answerContractQuery error: $e');
+      return e.toString();
+    }
+  }
+
+  // ---------------- Appointments (client app) ----------------
+
+  /// The client's appointments: {upcoming: [...], past: [...], next: {...}|null}
+  static Future<Map<String, dynamic>?> fetchAppointments({String? clientId}) async {
+    try {
+      final effectiveClientId = clientId ?? AuthService.instance.currentUser?.id ?? '';
+      final uri = Uri.parse('$baseUrl/appointments?client_id=${Uri.encodeComponent(effectiveClientId)}');
+      final res = await _get(uri, headers: _authHeaders());
+      if (res.statusCode == 200) {
+        final data = jsonDecode(res.body);
+        if (data is Map && data['success'] == true) return Map<String, dynamic>.from(data);
+      }
+    } catch (e) {
+      debugPrint('[ApiService] fetchAppointments error: $e');
+    }
+    return null;
+  }
+
+  /// Free times grouped by day: [{date, weekday, slots: [{start_utc, end_utc, time_berlin}]}]
+  static Future<List<Map<String, dynamic>>?> fetchAppointmentSlots({String? clientId}) async {
+    try {
+      final effectiveClientId = clientId ?? AuthService.instance.currentUser?.id ?? '';
+      final uri = Uri.parse('$baseUrl/appointments/slots?client_id=${Uri.encodeComponent(effectiveClientId)}');
+      final res = await _get(uri, headers: _authHeaders());
+      if (res.statusCode == 200) {
+        final data = jsonDecode(res.body);
+        if (data is Map && data['success'] == true && data['days'] is List) {
+          return (data['days'] as List).whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList();
+        }
+      }
+    } catch (e) {
+      debugPrint('[ApiService] fetchAppointmentSlots error: $e');
+    }
+    return null;
+  }
+
+  /// Book an appointment (request). Returns null on success, otherwise an error message.
+  static Future<String?> bookAppointment({
+    required String topic,
+    required String meetingType,
+    required String startUtc,
+    String message = '',
+    String? clientId,
+  }) async {
+    try {
+      final effectiveClientId = clientId ?? AuthService.instance.currentUser?.id ?? '';
+      final uri = Uri.parse('$baseUrl/appointments/book');
+      final res = await _post(
+        uri,
+        headers: _authHeaders(),
+        body: jsonEncode({
+          'client_id': effectiveClientId,
+          'topic': topic,
+          'meeting_type': meetingType,
+          'start_utc': startUtc,
+          'message': message,
+        }),
+      );
+      if (res.statusCode == 200 || res.statusCode == 201) return null;
+      try {
+        final data = jsonDecode(res.body);
+        if (data is Map && data['error'] != null) return data['error'].toString();
+      } catch (_) {}
+      return 'HTTP ${res.statusCode}';
+    } catch (e) {
+      debugPrint('[ApiService] bookAppointment error: $e');
+      return e.toString();
     }
   }
 

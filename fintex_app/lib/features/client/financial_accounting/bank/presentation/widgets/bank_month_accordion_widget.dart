@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import '../../../../../../core/theme/app_colors.dart';
+import '../../../../../../core/widgets/app_snackbar.dart';
 import '../../models/bank_model.dart';
 
 class BankMonthAccordionWidget extends StatefulWidget {
@@ -134,6 +135,65 @@ class _BankMonthAccordionWidgetState extends State<BankMonthAccordionWidget> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
+                  // Upload buttons right below the month title
+                  if (m.csvGenerated)
+                    Container(
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(color: const Color(0xFFF1F5F9), borderRadius: BorderRadius.circular(10)),
+                      child: Text(
+                        de
+                            ? 'Monat abgeschlossen (Agenda CSV erstellt). Ergänzungen bitte mit FinTax absprechen.'
+                            : 'Closed month (office generated Agenda CSV). Please agree any additions with FinTax.',
+                        style: const TextStyle(fontSize: 12, color: AppColors.textSecondary, fontWeight: FontWeight.w600),
+                      ),
+                    )
+                  else
+                    Row(
+                      children: [
+                        Expanded(
+                          child: ElevatedButton.icon(
+                            onPressed: () async {
+                              await (widget.onUploadStatement ?? widget.onUploadForMonth)();
+                            },
+                            icon: const Icon(Icons.account_balance_wallet_outlined, size: 16),
+                            label: Text(
+                              de ? 'Kontoauszug' : 'Bank Statement',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800),
+                            ),
+                            style: ElevatedButton.styleFrom(
+                              backgroundColor: AppColors.primary,
+                              foregroundColor: Colors.white,
+                              padding: const EdgeInsets.symmetric(vertical: 11, horizontal: 8),
+                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: OutlinedButton.icon(
+                            onPressed: () async {
+                              await (widget.onUploadReceipt ?? widget.onUploadForMonth)();
+                            },
+                            icon: const Icon(Icons.receipt_long_rounded, size: 16),
+                            label: Text(
+                              de ? 'Beleg hochladen' : 'Add Receipt',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800),
+                            ),
+                            style: OutlinedButton.styleFrom(
+                              foregroundColor: AppColors.primary,
+                              side: const BorderSide(color: AppColors.primary),
+                              padding: const EdgeInsets.symmetric(vertical: 11, horizontal: 8),
+                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  const SizedBox(height: 12),
                   // AI Check Summary
                   if (!hasStmt)
                     Text(
@@ -246,64 +306,6 @@ class _BankMonthAccordionWidgetState extends State<BankMonthAccordionWidget> {
                   ] else
                     for (final r in m.receipts) _buildReceiptRow(r),
 
-                  const SizedBox(height: 12),
-                  if (m.csvGenerated)
-                    Container(
-                      padding: const EdgeInsets.all(10),
-                      decoration: BoxDecoration(color: const Color(0xFFF1F5F9), borderRadius: BorderRadius.circular(10)),
-                      child: Text(
-                        de
-                            ? 'Monat abgeschlossen (Agenda CSV erstellt). Ergänzungen bitte mit FinTax absprechen.'
-                            : 'Closed month (office generated Agenda CSV). Please agree any additions with FinTax.',
-                        style: const TextStyle(fontSize: 12, color: AppColors.textSecondary, fontWeight: FontWeight.w600),
-                      ),
-                    )
-                  else
-                    Row(
-                      children: [
-                        Expanded(
-                          child: ElevatedButton.icon(
-                            onPressed: () async {
-                              await (widget.onUploadStatement ?? widget.onUploadForMonth)();
-                            },
-                            icon: const Icon(Icons.account_balance_wallet_outlined, size: 16),
-                            label: Text(
-                              de ? 'Kontoauszug' : 'Bank Statement',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800),
-                            ),
-                            style: ElevatedButton.styleFrom(
-                              backgroundColor: AppColors.primary,
-                              foregroundColor: Colors.white,
-                              padding: const EdgeInsets.symmetric(vertical: 11, horizontal: 8),
-                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                            ),
-                          ),
-                        ),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          child: OutlinedButton.icon(
-                            onPressed: () async {
-                              await (widget.onUploadReceipt ?? widget.onUploadForMonth)();
-                            },
-                            icon: const Icon(Icons.receipt_long_rounded, size: 16),
-                            label: Text(
-                              de ? 'Beleg hochladen' : 'Add Receipt',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800),
-                            ),
-                            style: OutlinedButton.styleFrom(
-                              foregroundColor: AppColors.primary,
-                              side: const BorderSide(color: AppColors.primary),
-                              padding: const EdgeInsets.symmetric(vertical: 11, horizontal: 8),
-                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
                 ],
               ),
             ),
@@ -457,7 +459,6 @@ class _BankMonthAccordionWidgetState extends State<BankMonthAccordionWidget> {
                             if (txt.isEmpty) return;
                             // close the keyboard first: a focused TextField that disappears during the refresh crashes
                             FocusManager.instance.primaryFocus?.unfocus();
-                            final messenger = ScaffoldMessenger.maybeOf(context);
                             setState(() => _sendingIds.add(e.id));
                             bool ok = false;
                             try {
@@ -470,13 +471,11 @@ class _BankMonthAccordionWidgetState extends State<BankMonthAccordionWidget> {
                               _sendingIds.remove(e.id);
                               if (ok) _sentIds.add(e.id);
                             });
-                            messenger?.showSnackBar(SnackBar(
-                              content: Text(ok
-                                  ? (de ? 'Antwort gesendet' : 'Answer sent')
-                                  : (de ? 'Senden fehlgeschlagen – bitte erneut versuchen' : 'Sending failed – please try again')),
-                              backgroundColor: ok ? const Color(0xFF15803D) : const Color(0xFFB91C1C),
-                              duration: const Duration(seconds: 2),
-                            ));
+                            if (ok) {
+                              AppSnackbar.success(context, de ? 'Antwort gesendet' : 'Answer sent');
+                            } else {
+                              AppSnackbar.error(context, de ? 'Senden fehlgeschlagen – bitte erneut versuchen' : 'Sending failed – please try again');
+                            }
                           },
                     child: isSending
                         ? Row(

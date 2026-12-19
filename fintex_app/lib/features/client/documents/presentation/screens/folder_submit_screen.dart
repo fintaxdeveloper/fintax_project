@@ -408,7 +408,7 @@ class _FolderSubmitScreenState extends State<FolderSubmitScreen> {
         _directPdfProcessing = false;
         _directPdfStage = null;
       });
-      AppSnackbar.error(context, 'Error: $e');
+      AppSnackbar.error(context, AppSnackbar.tr('Error: $e', 'Fehler: $e'));
     }
   }
 

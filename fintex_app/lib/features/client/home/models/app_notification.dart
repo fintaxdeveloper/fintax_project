@@ -47,6 +47,13 @@ class AppNotification {
   final DateTime time;
   bool isRead;
 
+  /// Where a tap leads, e.g. [targetCompanyDetails]. Null = no navigation.
+  final String? target;
+
+  static const String targetCompanyDetails = 'company_details';
+  static const String targetContracts = 'contracts';
+  static const String targetPayroll = 'payroll';
+
   AppNotification({
     required this.id,
     required this.type,
@@ -58,6 +65,7 @@ class AppNotification {
     this.bodyDe,
     required this.time,
     this.isRead = false,
+    this.target,
   });
 
   String get resolvedTitle {

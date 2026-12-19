@@ -10,6 +10,7 @@ import 'new_employee_choice_screen.dart';
 import 'new_employee_screen.dart';
 import 'timesheets_screen.dart';
 import 'employee_detail_screen.dart';
+import '../widgets/payroll_query_card.dart';
 
 class PayrollScreen extends StatefulWidget {
   final UserModel user;
@@ -23,6 +24,7 @@ class _PayrollScreenState extends State<PayrollScreen> {
   int _teamTab = 0; // 0: Active, 1: Left
   List<PayrollEmployee> _employees = [];
   List<Map<String, dynamic>> _actionNeeded = [];
+  List<Map<String, dynamic>> _queries = [];
   bool _sofortmeldungRequired = true;
   String _companyNumber = '';
   bool _actionDropdownOpen = false;
@@ -44,6 +46,7 @@ class _PayrollScreenState extends State<PayrollScreen> {
       _employees = (res['employees'] as List<PayrollEmployee>?) ?? [];
       _actionNeeded =
           (res['actionNeeded'] as List<Map<String, dynamic>>?) ?? [];
+      _queries = (res['queries'] as List<Map<String, dynamic>>?) ?? [];
       _sofortmeldungRequired = res['sofortmeldungRequired'] != false;
       _companyNumber = (res['companyNumber'] ?? '').toString();
       _loading = false;
@@ -177,6 +180,30 @@ class _PayrollScreenState extends State<PayrollScreen> {
                   ),
                   const SizedBox(height: 16),
 
+                  // Questions from FinTax (Ask client) – answer right here
+                  if (_queries.isNotEmpty) ...[
+                    Text(
+                      isDeLang
+                          ? '💬 Rückfrage von FinTax (${_queries.length})'
+                          : '💬 Query from FinTax (${_queries.length})',
+                      style: const TextStyle(
+                        color: Color(0xFFB91C1C),
+                        fontSize: 16,
+                        fontWeight: FontWeight.w900,
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    for (final q in _queries)
+                      PayrollQueryCard(
+                        key: ValueKey('pq_${q['id']}'),
+                        query: q,
+                        isDe: isDeLang,
+                        clientId: widget.user.id,
+                        onAnswered: _loadOverview,
+                      ),
+                    const SizedBox(height: 4),
+                  ],
+
                   // Action Needed Banner (collapsed by default)
                   if (_actionNeeded.isNotEmpty) ...[
                     ActionNeededCardWidget(
@@ -203,6 +230,8 @@ class _PayrollScreenState extends State<PayrollScreen> {
                                   setState(() => _actionDropdownOpen = false);
                                   if (act['type'] == 'TIMESHEET_DUE') {
                                     _openTimesheets();
+                                  } else if (act['type'] == 'QUERY') {
+                                    // the question box is shown at the top of this screen
                                   } else if (act['employee_id'] != null) {
                                     final match = _employees.where(
                                       (e) => e.id == act['employee_id'].toString(),

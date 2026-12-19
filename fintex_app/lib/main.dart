@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
+import 'package:toastification/toastification.dart';
 import 'core/theme/app_theme.dart';
 import 'features/client/splash/presentation/screens/splash_screen.dart';
 import 'localization.dart';
@@ -56,7 +57,9 @@ class _FinTaxAppState extends State<FinTaxApp> {
 
   @override
   Widget build(BuildContext context) {
-    return MaterialApp(
+    // ToastificationWrapper: app-wide toasts (AppSnackbar) without a BuildContext
+    return ToastificationWrapper(
+      child: MaterialApp(
       title: AppTranslations.translate('appTitle', _locale.languageCode),
       debugShowCheckedModeBanner: false,
       theme: AppTheme.light,
@@ -71,6 +74,7 @@ class _FinTaxAppState extends State<FinTaxApp> {
         GlobalCupertinoLocalizations.delegate,
       ],
       home: const SplashScreen(),
+      ),
     );
   }
 }

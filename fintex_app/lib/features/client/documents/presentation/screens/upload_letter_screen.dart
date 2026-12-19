@@ -27,7 +27,9 @@ class UploadLetterScreen extends StatefulWidget {
 class _UploadLetterScreenState extends State<UploadLetterScreen> {
   final ImagePicker _picker = ImagePicker();
   final List<_SelectedLetterFile> _files = [];
-  String _whatToDo = 'Please reply';
+  String _whatToDo = 'Please check';
+  // when the client received the letter (objection deadlines depend on it)
+  DateTime _receivedDate = DateTime.now();
   bool _submitting = false;
 
   Future<void> _showPickSourceModal(bool isDe) async {
@@ -134,6 +136,8 @@ class _UploadLetterScreenState extends State<UploadLetterScreen> {
         bytes: f.bytes,
         clientId: widget.user.id,
         whatToDo: _whatToDo,
+        receivedDate:
+            '${_receivedDate.year}-${_receivedDate.month.toString().padLeft(2, '0')}-${_receivedDate.day.toString().padLeft(2, '0')}',
       );
       if (res['success'] == true) {
         okCount++;
@@ -301,6 +305,51 @@ class _UploadLetterScreenState extends State<UploadLetterScreen> {
                       ],
                       const SizedBox(height: 18),
                       Text(
+                        isDe ? 'Wann haben Sie den Brief erhalten?' : 'When did you receive the letter?',
+                        style: const TextStyle(
+                          color: AppColors.textPrimary,
+                          fontSize: 14,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      GestureDetector(
+                        onTap: () async {
+                          final now = DateTime.now();
+                          final picked = await showDatePicker(
+                            context: context,
+                            initialDate: _receivedDate,
+                            firstDate: DateTime(now.year - 2),
+                            lastDate: now,
+                          );
+                          if (picked != null && mounted) setState(() => _receivedDate = picked);
+                        },
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                          decoration: BoxDecoration(
+                            color: AppColors.surface,
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(color: AppColors.border),
+                          ),
+                          child: Row(
+                            children: [
+                              const Icon(Icons.event_rounded, color: AppColors.primary, size: 18),
+                              const SizedBox(width: 10),
+                              Text(
+                                '${_receivedDate.day.toString().padLeft(2, '0')}.${_receivedDate.month.toString().padLeft(2, '0')}.${_receivedDate.year}',
+                                style: const TextStyle(fontWeight: FontWeight.w700, color: AppColors.textPrimary),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        isDe ? 'Wichtig für Einspruchsfristen.' : 'Important for objection deadlines.',
+                        style: const TextStyle(color: AppColors.textSecondary, fontSize: 11.5),
+                      ),
+                      const SizedBox(height: 18),
+                      Text(
                         isDe ? 'Was sollen wir tun?' : 'What should we do',
                         style: const TextStyle(
                           color: AppColors.textPrimary,
@@ -316,6 +365,7 @@ class _UploadLetterScreenState extends State<UploadLetterScreen> {
                           _actionChoice('Please reply', isDe ? 'Bitte antworten' : 'Please reply'),
                           _actionChoice('Please check', isDe ? 'Bitte prüfen' : 'Please check'),
                           _actionChoice('For information only', isDe ? 'Nur zur Information' : 'For information only'),
+                          _actionChoice('Objection', isDe ? 'Einspruch einlegen' : 'File an objection'),
                         ],
                       ),
                     ],

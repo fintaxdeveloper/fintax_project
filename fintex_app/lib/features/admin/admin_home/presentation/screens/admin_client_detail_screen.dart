@@ -410,7 +410,7 @@ class _AdminClientDetailScreenState extends State<AdminClientDetailScreen> {
             : (isDe ? 'Mandant reaktiviert' : 'Client reactivated'),
       );
     } else {
-      AppSnackbar.error(context, res['error']?.toString() ?? 'Archive failed');
+      AppSnackbar.error(context, res['error']?.toString() ?? AppSnackbar.tr('Archive failed', 'Archivieren fehlgeschlagen'));
     }
   }
 

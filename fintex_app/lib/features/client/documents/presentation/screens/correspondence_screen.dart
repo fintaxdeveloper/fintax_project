@@ -105,7 +105,7 @@ class _CorrespondenceScreenState extends State<CorrespondenceScreen> {
 
   Future<void> _openDetail(Map<String, dynamic> letter, bool isDe) async {
     final statusStr = (letter['status'] ?? 'NEW').toString().toUpperCase();
-    final statusIdx = statusStr == 'DONE' ? 2 : (statusStr == 'IN_PROGRESS' ? 1 : 0);
+    final statusIdx = statusStr == 'DONE' ? 2 : ((statusStr == 'IN_PROGRESS' || statusStr == 'QUERY') ? 1 : 0);
     final amtStr = _formatAmount(letter['amount_to_pay']);
     final isPaid = letter['is_paid'] == true;
     final days = _daysUntil(letter['deadline']?.toString());
@@ -133,6 +133,12 @@ class _CorrespondenceScreenState extends State<CorrespondenceScreen> {
           dueOn: _formatDate((letter['due_date'] ?? letter['deadline'])?.toString()),
           isPaid: isPaid,
           daysLeftBadge: daysBadge,
+          hasOpenQuery: letter['has_open_query'] == true || statusStr == 'QUERY',
+          queryMessage: letter['query_message']?.toString(),
+          queryBy: letter['query_by']?.toString(),
+          queryAt: letter['query_at']?.toString(),
+          clientAnswer: letter['client_answer']?.toString(),
+          clientAnswerAt: letter['client_answer_at']?.toString(),
         ),
       ),
     );
@@ -174,7 +180,24 @@ class _CorrespondenceScreenState extends State<CorrespondenceScreen> {
           return hay.contains(q);
         }).toList();
 
+        // queries from FinTax first, then by deadline
+        openLetters.sort((a, b) {
+          final qa = (a['status'] ?? '').toString().toUpperCase() == 'QUERY' ? 0 : 1;
+          final qb = (b['status'] ?? '').toString().toUpperCase() == 'QUERY' ? 0 : 1;
+          if (qa != qb) return qa - qb;
+          final da = _daysUntil(a['deadline']?.toString()) ?? 99999;
+          final db = _daysUntil(b['deadline']?.toString()) ?? 99999;
+          return da - db;
+        });
         final actionEntries = openLetters.map((l) {
+          if ((l['status'] ?? '').toString().toUpperCase() == 'QUERY') {
+            return ActionNeededEntry(
+              title: (l['letter_type'] ?? 'Letter').toString(),
+              subtitle: isDe ? 'Rückfrage von FinTax – bitte antworten' : 'Query from FinTax – please answer',
+              dotColor: const Color(0xFFDC2626),
+              onTap: () => _openDetail(l, isDe),
+            );
+          }
           final amtStr = _formatAmount(l['amount_to_pay']);
           final isPaid = l['is_paid'] == true;
           final days = _daysUntil(l['deadline']?.toString());
@@ -341,7 +364,8 @@ class _CorrespondenceScreenState extends State<CorrespondenceScreen> {
                                   Builder(
                                     builder: (context) {
                                       final statusStr = (l['status'] ?? 'NEW').toString().toUpperCase();
-                                      final isInProg = statusStr == 'IN_PROGRESS';
+                                      final isInProg = statusStr == 'IN_PROGRESS' || statusStr == 'QUERY';
+                                      final isQuery = statusStr == 'QUERY';
                                       final days = _daysUntil(l['deadline']?.toString());
                                       final daysText = days != null
                                           ? (isDe ? 'Noch ${days < 0 ? 0 : days} Tage' : '${days < 0 ? 0 : days} days left')
@@ -360,10 +384,14 @@ class _CorrespondenceScreenState extends State<CorrespondenceScreen> {
                                         timeBadgeColor: (days != null && days <= 7)
                                             ? const Color(0xFFDC2626)
                                             : const Color(0xFFD97706),
-                                        statusBadge: isInProg
+                                        statusBadge: isQuery
+                                            ? (isDe ? 'Rückfrage' : 'Query')
+                                            : isInProg
                                             ? (isDe ? 'In Bearbeitung' : 'In progress')
                                             : (isDe ? 'Neu' : 'New'),
-                                        statusBadgeColor: isInProg ? const Color(0xFF1E3A8A) : const Color(0xFF334155),
+                                        statusBadgeColor: isQuery
+                                            ? const Color(0xFFB91C1C)
+                                            : (isInProg ? const Color(0xFF1E3A8A) : const Color(0xFF334155)),
                                         onTap: () => _openDetail(l, isDe),
                                         isDe: isDe,
                                       );

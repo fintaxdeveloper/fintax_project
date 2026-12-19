@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import '../../../../../core/theme/app_colors.dart';
+import '../../../../../core/widgets/app_loading_widget.dart';
 
 /// Gradient "Sign in" button with an arrow and a loading spinner.
 class LoginSubmitButton extends StatelessWidget {
@@ -41,11 +42,7 @@ class LoginSubmitButton extends StatelessWidget {
           onTap: isLoading ? null : onPressed,
           child: Center(
             child: isLoading
-                ? const SizedBox(
-                    width: 24,
-                    height: 24,
-                    child: CircularProgressIndicator(strokeWidth: 2.5, color: Colors.white),
-                  )
+                ? AppLoadingWidget.small(color: Colors.white)
                 : Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [

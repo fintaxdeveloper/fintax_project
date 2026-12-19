@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import '../../../../../core/l10n/translations.dart';
 import '../../../../../core/theme/app_colors.dart';
+import '../../../../../core/widgets/app_loading_widget.dart';
 import '../../../../../models/document_item.dart';
 import '../../../../../services/api_service.dart';
 import '../../../authentication/models/user_model.dart';
@@ -12,6 +13,7 @@ import '../../../master_records/presentation/screens/master_records_screen.dart'
 import '../../../correspondence/presentation/screens/correspondence_screen.dart';
 import '../../../invoices_from_fintax/presentation/screens/invoices_from_fintax_screen.dart';
 import '../../../contracts/presentation/screens/contracts_screen.dart';
+import '../../../appointments/presentation/screens/appointments_screen.dart';
 
 import '../../../payroll/presentation/screens/payroll_screen.dart';
 import '../widgets/home_card.dart';
@@ -57,6 +59,14 @@ class _HomeScreenState extends State<HomeScreen> {
     });
   }
 
+  Future<void> _openAppointments() async {
+    await Navigator.push(
+      context,
+      MaterialPageRoute(builder: (_) => AppointmentsScreen(user: widget.user)),
+    );
+    _loadDocuments();
+  }
+
   Future<void> _openFolder(FolderConfig folder) async {
     Widget targetScreen;
     if (folder.categoryKey == FolderConfig.financialAccounting.categoryKey) {
@@ -88,6 +98,7 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   String _categoryLabel(String category) {
+
     switch (category) {
       case '00_Gruendung':
         return Tr.get('masterRecords');
@@ -117,9 +128,13 @@ class _HomeScreenState extends State<HomeScreen> {
         : widget.user.name;
 
     final masterCount = _documents.where((d) => d.category == '00_Gruendung').length;
+
     final recentItems = _documents.take(6).map((d) {
+
       final lower = d.originalFilename.toLowerCase();
+
       final isImg = lower.endsWith('.jpg') || lower.endsWith('.jpeg') || lower.endsWith('.png');
+
       return RecentDocument(
         name: d.originalFilename,
         category: _categoryLabel(d.category),
@@ -139,7 +154,7 @@ class _HomeScreenState extends State<HomeScreen> {
         return Scaffold(
           backgroundColor: AppColors.background,
           body: SafeArea(
-            top: false, // HomeHeader paints behind the status bar itself
+            top: false,
             child: RefreshIndicator(
               color: AppColors.primary,
               onRefresh: _loadDocuments,
@@ -150,6 +165,8 @@ class _HomeScreenState extends State<HomeScreen> {
                     HomeHeader(
                       welcomeText: currentLang == 'en' ? 'Welcome,' : 'Willkommen,',
                       displayName: displayName,
+                      avatarUrl: widget.user.resolvedAvatarUrl,
+                      initials: widget.user.initials,
                       onRefresh: _loadDocuments,
                       onNotificationTap: widget.onOpenNotifications,
                     ),
@@ -239,14 +256,29 @@ class _HomeScreenState extends State<HomeScreen> {
                                   MaterialPageRoute(builder: (_) => ContractsScreen(user: widget.user)),
                                 ),
                               ),
-
                             ],
+                          ),
+                          const SizedBox(height: 12),
+                          SizedBox(
+                            height: 135,
+                            child: HomeFolderCard(
+                              icon: Icons.event_rounded,
+                              iconBoxColor: AppColors.emeraldBox,
+                              iconColor: AppColors.emeraldIcon,
+                              title: currentLang == 'de' ? 'Termine' : 'Appointments',
+                              subtitle: currentLang == 'de'
+                                  ? 'Im Büro, per Video oder Telefon'
+                                  : 'At the office, by video or phone',
+                              badgeText: currentLang == 'de' ? 'Buchen' : 'Book',
+                              actionLabel: currentLang == 'de' ? 'Termine öffnen' : 'Open appointments',
+                              onTap: _openAppointments,
+                            ),
                           ),
                           const SizedBox(height: 28),
                           if (_loading)
-                            const Padding(
-                              padding: EdgeInsets.symmetric(vertical: 28),
-                              child: Center(child: CircularProgressIndicator(color: AppColors.primary)),
+                            Padding(
+                              padding: const EdgeInsets.symmetric(vertical: 28),
+                              child: AppLoadingWidget.center(),
                             )
                           else
                             RecentDocumentsList(

@@ -7,6 +7,7 @@ import 'package:http/http.dart' as http;
 import 'package:image_picker/image_picker.dart';
 import '../../../../../core/l10n/translations.dart';
 import '../../../../../core/theme/app_colors.dart';
+import '../../../../../core/widgets/app_snackbar.dart';
 import '../../../../../models/document_item.dart';
 import '../../../../../services/api_service.dart';
 import '../../../../../services/auth_service.dart';
@@ -373,14 +374,11 @@ class _CashMoneyModalBodyState extends State<_CashMoneyModalBody> {
     final monthEnd = DateTime(widget.year, widget.month + 1, 0);
     final last = monthEnd.isAfter(today) ? today : monthEnd;
     if (first.isAfter(last)) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            Tr.currentLang == 'de'
-                ? 'Dieser Monat liegt in der Zukunft – keine Kassenbuchung möglich.'
-                : 'This month is in the future – no cash entry possible.',
-          ),
-        ),
+      AppSnackbar.warning(
+        context,
+        Tr.currentLang == 'de'
+            ? 'Dieser Monat liegt in der Zukunft – keine Kassenbuchung möglich.'
+            : 'This month is in the future – no cash entry possible.',
       );
       return;
     }

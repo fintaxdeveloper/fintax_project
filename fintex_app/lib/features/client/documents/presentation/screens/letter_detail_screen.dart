@@ -1,4 +1,8 @@
+import 'dart:io';
+import 'dart:typed_data';
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
+import 'package:image_picker/image_picker.dart';
 import '../../../../../core/theme/app_colors.dart';
 import '../../../../../core/widgets/app_snackbar.dart';
 import '../../../../../localization.dart';
@@ -22,6 +26,13 @@ class LetterDetailScreen extends StatefulWidget {
   final String? dueOn;
   final bool isPaid;
   final String? daysLeftBadge;
+  // Query from FinTax (red box) – answer with text and/or a file
+  final bool hasOpenQuery;
+  final String? queryMessage;
+  final String? queryBy;
+  final String? queryAt;
+  final String? clientAnswer;
+  final String? clientAnswerAt;
 
   const LetterDetailScreen({
     super.key,
@@ -41,6 +52,12 @@ class LetterDetailScreen extends StatefulWidget {
     this.dueOn,
     this.isPaid = false,
     this.daysLeftBadge,
+    this.hasOpenQuery = false,
+    this.queryMessage,
+    this.queryBy,
+    this.queryAt,
+    this.clientAnswer,
+    this.clientAnswerAt,
   });
 
   @override
@@ -52,11 +69,178 @@ class _LetterDetailScreenState extends State<LetterDetailScreen> {
   late int _statusIndex;
   bool _markingPaid = false;
   bool _openingDoc = false;
+  late bool _hasOpenQuery;
+  bool _answerSent = false;
+  bool _sendingAnswer = false;
+  final TextEditingController _answerCtrl = TextEditingController();
+  String? _answerFileName;
+  Uint8List? _answerFileBytes;
+  final ImagePicker _picker = ImagePicker();
+
+  @override
+  void dispose() {
+    _answerCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _pickAnswerFile(bool isDe) async {
+    await showModalBottomSheet(
+      context: context,
+      backgroundColor: AppColors.surface,
+      builder: (ctx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: const Icon(Icons.camera_alt_rounded, color: AppColors.primary),
+              title: Text(isDe ? 'Foto aufnehmen' : 'Take photo'),
+              onTap: () async {
+                Navigator.pop(ctx);
+                final photo = await _picker.pickImage(source: ImageSource.camera, imageQuality: 85);
+                if (photo != null) {
+                  final b = await photo.readAsBytes();
+                  if (mounted) setState(() { _answerFileName = photo.name; _answerFileBytes = b; });
+                }
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.attach_file_rounded, color: AppColors.primary),
+              title: Text(isDe ? 'Datei oder PDF wählen' : 'Choose file or PDF'),
+              onTap: () async {
+                Navigator.pop(ctx);
+                final res = await FilePicker.platform.pickFiles(
+                  type: FileType.custom,
+                  allowedExtensions: ['pdf', 'jpg', 'jpeg', 'png'],
+                  withData: true,
+                );
+                if (res != null && res.files.isNotEmpty) {
+                  final pf = res.files.first;
+                  Uint8List? b = pf.bytes;
+                  if (b == null && pf.path != null && pf.path!.isNotEmpty) b = await File(pf.path!).readAsBytes();
+                  if (b != null && mounted) setState(() { _answerFileName = pf.name; _answerFileBytes = b; });
+                }
+              },
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _sendAnswer(bool isDe) async {
+    final txt = _answerCtrl.text.trim();
+    if (_sendingAnswer || (txt.isEmpty && _answerFileBytes == null) || widget.letterId == null) return;
+    FocusManager.instance.primaryFocus?.unfocus();
+    setState(() => _sendingAnswer = true);
+    final res = await ApiService.answerCorrespondenceQuery(
+      widget.letterId!,
+      answer: txt,
+      fileBytes: _answerFileBytes,
+      fileName: _answerFileName,
+    );
+    if (!mounted) return;
+    setState(() => _sendingAnswer = false);
+    if (res['success'] == true) {
+      setState(() {
+        _hasOpenQuery = false;
+        _answerSent = true;
+        _statusIndex = 1;
+      });
+      AppSnackbar.success(context, isDe ? 'Antwort an FinTax gesendet' : 'Answer sent to FinTax');
+    } else {
+      AppSnackbar.error(context, (res['error'] ?? (isDe ? 'Senden fehlgeschlagen' : 'Sending failed')).toString());
+    }
+  }
+
+  Widget _queryBox(bool isDe) {
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: const Color(0xFFFEF2F2),
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: const Color(0xFFFCA5A5)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(
+            isDe ? '💬 Rückfrage von FinTax' : '💬 Query from FinTax',
+            style: const TextStyle(color: Color(0xFFB91C1C), fontSize: 14, fontWeight: FontWeight.w900),
+          ),
+          if ((widget.queryBy ?? '').isNotEmpty || (widget.queryAt ?? '').isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(top: 2),
+              child: Text(
+                '${isDe ? 'von' : 'from'} ${widget.queryBy ?? 'FinTax'}${(widget.queryAt ?? '').isNotEmpty ? ' ${isDe ? 'am' : 'on'} ${_fmtShort(widget.queryAt!)}' : ''}',
+                style: const TextStyle(color: AppColors.textSecondary, fontSize: 11.5),
+              ),
+            ),
+          const SizedBox(height: 8),
+          Text(
+            widget.queryMessage ?? '',
+            style: const TextStyle(color: AppColors.textPrimary, fontSize: 14, fontWeight: FontWeight.w600, height: 1.35),
+          ),
+          const SizedBox(height: 10),
+          TextField(
+            controller: _answerCtrl,
+            minLines: 2,
+            maxLines: 5,
+            decoration: InputDecoration(
+              hintText: isDe ? 'Ihre Antwort' : 'Your answer',
+              filled: true,
+              fillColor: Colors.white,
+              border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+            ),
+          ),
+          const SizedBox(height: 10),
+          Row(
+            children: [
+              Expanded(
+                child: OutlinedButton(
+                  onPressed: _sendingAnswer ? null : () => _pickAnswerFile(isDe),
+                  style: OutlinedButton.styleFrom(padding: const EdgeInsets.symmetric(vertical: 12)),
+                  child: Text(
+                    _answerFileName ?? (isDe ? '📷 Foto oder Datei anhängen' : '📷 Attach photo or file'),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    textAlign: TextAlign.center,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: ElevatedButton(
+                  onPressed: _sendingAnswer ? null : () => _sendAnswer(isDe),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: const Color(0xFFB91C1C),
+                    foregroundColor: Colors.white,
+                    padding: const EdgeInsets.symmetric(vertical: 12),
+                  ),
+                  child: Text(
+                    _sendingAnswer ? (isDe ? 'Sende...' : 'Sending...') : (isDe ? 'Antwort senden' : 'Send answer'),
+                    style: const TextStyle(fontWeight: FontWeight.w800),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  String _fmtShort(String iso) {
+    final dt = DateTime.tryParse(iso);
+    if (dt == null) return iso;
+    final l = dt.toLocal();
+    return '${l.day.toString().padLeft(2, '0')}/${l.month.toString().padLeft(2, '0')}/${l.year}';
+  }
 
   @override
   void initState() {
     super.initState();
     _isPaid = widget.isPaid;
+    _hasOpenQuery = widget.hasOpenQuery;
     _statusIndex = widget.statusIndex;
   }
 
@@ -69,7 +253,6 @@ class _LetterDetailScreenState extends State<LetterDetailScreen> {
       if (res['success'] == true) {
         setState(() {
           _isPaid = true;
-          _statusIndex = 2;
           _markingPaid = false;
         });
         AppSnackbar.success(context, isDe ? 'Als bezahlt markiert' : 'Marked as paid');
@@ -78,11 +261,9 @@ class _LetterDetailScreenState extends State<LetterDetailScreen> {
     }
     if (!mounted) return;
     setState(() {
-      _isPaid = true;
-      _statusIndex = 2;
       _markingPaid = false;
     });
-    AppSnackbar.success(context, isDe ? 'Als bezahlt markiert' : 'Marked as paid');
+    AppSnackbar.error(context, isDe ? 'Speichern fehlgeschlagen' : 'Saving failed');
   }
 
   Future<void> _handleViewDocument(bool isDe) async {
@@ -256,6 +437,26 @@ class _LetterDetailScreenState extends State<LetterDetailScreen> {
                         ),
                       ),
                       const SizedBox(height: 20),
+                      if (_hasOpenQuery && widget.letterId != null) ...[
+                        _queryBox(isDe),
+                        const SizedBox(height: 16),
+                      ] else if (_answerSent || ((widget.clientAnswerAt ?? '').isNotEmpty && _statusIndex < 2)) ...[
+                        Container(
+                          padding: const EdgeInsets.all(14),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFFF0FDF4),
+                            borderRadius: BorderRadius.circular(16),
+                            border: Border.all(color: const Color(0xFFBBF7D0)),
+                          ),
+                          child: Text(
+                            _answerSent
+                                ? (isDe ? 'Ihre Antwort wurde an FinTax gesendet.' : 'Your answer was sent to FinTax.')
+                                : '${isDe ? 'Ihre Antwort' : 'Your answer'}: ${widget.clientAnswer ?? (isDe ? '(Datei)' : '(file)')}',
+                            style: const TextStyle(color: Color(0xFF166534), fontWeight: FontWeight.w700),
+                          ),
+                        ),
+                        const SizedBox(height: 16),
+                      ],
                       // Status stepper
                       Container(
                         padding: const EdgeInsets.symmetric(vertical: 16, horizontal: 20),

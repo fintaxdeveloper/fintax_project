@@ -5,6 +5,9 @@ import '../../../../../core/widgets/app_snackbar.dart';
 import '../../../../../models/todo_task.dart';
 import '../../../../../services/api_service.dart';
 import '../../../authentication/models/user_model.dart';
+import '../widgets/payroll_query_card.dart';
+import '../widgets/payslip_list.dart';
+import 'change_pay_screen.dart';
 
 class EmployeeDetailScreen extends StatefulWidget {
   final UserModel user;
@@ -33,6 +36,7 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
   bool _statusOpen = false;
   bool _educationOpen = false;
   bool _bankOpen = false;
+  List<Map<String, dynamic>> _queries = [];
 
   @override
   void initState() {
@@ -45,9 +49,11 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
     if (_emp.id.isEmpty) return;
     setState(() => _loading = true);
     final fresh = await ApiService.fetchPayrollEmployeeById(_emp.id);
+    final queries = await ApiService.fetchPayrollQueries(clientId: widget.user.id);
     if (!mounted) return;
     setState(() {
       if (fresh != null) _emp = fresh;
+      _queries = queries.where((q) => (q['emp_id'] ?? '').toString() == _emp.id).toList();
       _loading = false;
     });
   }
@@ -175,7 +181,7 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
                     } else {
                       AppSnackbar.error(
                         context,
-                        res['error']?.toString() ?? 'Update failed',
+                        res['error']?.toString() ?? AppSnackbar.tr('Update failed', 'Aktualisierung fehlgeschlagen'),
                       );
                     }
                   },
@@ -260,7 +266,7 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
               } else {
                 AppSnackbar.error(
                   context,
-                  res['error']?.toString() ?? 'Failed',
+                  res['error']?.toString() ?? AppSnackbar.tr('Failed', 'Fehlgeschlagen'),
                 );
               }
             },
@@ -273,77 +279,17 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
     toCtrl.dispose();
   }
 
-  Future<void> _changePayHoursDialog(bool isDe) async {
-    final wageCtrl = TextEditingController(text: _emp.wageAmount ?? '');
-    final hoursCtrl = TextEditingController(text: _emp.hoursPerWeek ?? '');
-
-    await showDialog<void>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-        title: Text(
-          isDe ? 'Gehalt / Stunden ändern' : 'Change pay / hours',
-          style: const TextStyle(fontWeight: FontWeight.w800),
-        ),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            TextField(
-              controller: wageCtrl,
-              decoration: InputDecoration(
-                labelText: isDe ? 'Lohn / Gehalt (€)' : 'Wage / Salary (€)',
-              ),
-            ),
-            const SizedBox(height: 10),
-            TextField(
-              controller: hoursCtrl,
-              decoration: InputDecoration(
-                labelText: isDe ? 'Stunden pro Woche' : 'Hours per week',
-              ),
-            ),
-          ],
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: Text(Tr.get('cancel')),
-          ),
-          ElevatedButton(
-            onPressed: () async {
-              Navigator.pop(ctx);
-              setState(() => _saving = true);
-              final res = await ApiService.addPayrollEmployeeEvent(
-                _emp.id,
-                type: 'PAY_CHANGE',
-                wageAmount: wageCtrl.text.trim(),
-                hoursPerWeek: hoursCtrl.text.trim(),
-              );
-              if (!mounted) return;
-              setState(() {
-                _saving = false;
-                if (res['employee'] is PayrollEmployee) {
-                  _emp = res['employee'] as PayrollEmployee;
-                }
-              });
-              if (res['success'] == true) {
-                AppSnackbar.success(
-                  context,
-                  isDe ? 'Gehalt / Stunden geändert' : 'Pay / hours updated',
-                );
-              } else {
-                AppSnackbar.error(
-                  context,
-                  res['error']?.toString() ?? 'Failed',
-                );
-              }
-            },
-            child: Text(Tr.get('save')),
-          ),
-        ],
-      ),
+  Future<void> _openChangePay() async {
+    final res = await Navigator.push<Object?>(
+      context,
+      MaterialPageRoute(builder: (_) => ChangePayScreen(employee: _emp)),
     );
-    wageCtrl.dispose();
-    hoursCtrl.dispose();
+    if (!mounted || res == null) return;
+    if (res is PayrollEmployee) {
+      setState(() => _emp = res);
+    } else {
+      await _refreshFromDb();
+    }
   }
 
   Future<void> _reportLeavingDialog(bool isDe) async {
@@ -396,7 +342,7 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
               } else {
                 AppSnackbar.error(
                   context,
-                  res['error']?.toString() ?? 'Failed',
+                  res['error']?.toString() ?? AppSnackbar.tr('Failed', 'Fehlgeschlagen'),
                 );
               }
             },
@@ -479,6 +425,16 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
                       ),
                       padding: const EdgeInsets.fromLTRB(16, 0, 16, 32),
                       children: [
+                        // Questions from FinTax about this employee
+                        for (final q in _queries)
+                          PayrollQueryCard(
+                            key: ValueKey('epq_${q['id']}'),
+                            query: q,
+                            isDe: isDe,
+                            clientId: widget.user.id,
+                            showEmployee: false,
+                            onAnswered: _refreshFromDb,
+                          ),
                         // Profile info card with gradient accent
                         Container(
                           padding: const EdgeInsets.all(20),
@@ -621,7 +577,7 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
                                 label: isDe
                                     ? 'Gehalt / Stunden'
                                     : 'Change pay / hours',
-                                onTap: () => _changePayHoursDialog(isDe),
+                                onTap: _openChangePay,
                               ),
                             ),
                             const SizedBox(width: 10),
@@ -725,6 +681,14 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
                           ],
                         ),
                         const SizedBox(height: 14),
+                        // Payslips (uploaded by FinTax, read-only)
+                        EmployeePayslipList(
+                          key: ValueKey('payslips_${_emp.id}'),
+                          employeeId: _emp.id,
+                          clientId: widget.user.id,
+                          isDe: isDe,
+                        ),
+                        const SizedBox(height: 22),
                         // Section 1: Personal details
                         _sectionCard(
                           title: isDe

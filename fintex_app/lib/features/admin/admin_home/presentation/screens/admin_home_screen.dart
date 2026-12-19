@@ -94,7 +94,7 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
     } else {
       AppSnackbar.error(
         context,
-        res['error']?.toString() ?? 'Error',
+        res['error']?.toString() ?? AppSnackbar.tr('Error', 'Fehler'),
       );
     }
   }
@@ -225,7 +225,7 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
                             if (mounted) {
                               AppSnackbar.error(
                                 context,
-                                res['error']?.toString() ?? 'Create failed',
+                                res['error']?.toString() ?? AppSnackbar.tr('Create failed', 'Anlegen fehlgeschlagen'),
                               );
                             }
                           }

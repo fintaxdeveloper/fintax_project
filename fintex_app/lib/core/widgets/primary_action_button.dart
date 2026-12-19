@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+import 'app_loading_widget.dart';
+
 /// Full-width 50px submit button using the app's ElevatedButton theme.
 /// Shows a spinner and disables itself while [isLoading] is true.
 class PrimaryActionButton extends StatelessWidget {
@@ -26,7 +28,7 @@ class PrimaryActionButton extends StatelessWidget {
             ? ElevatedButton.styleFrom(backgroundColor: backgroundColor)
             : null,
         child: isLoading
-            ? const CircularProgressIndicator(color: Colors.white)
+            ? AppLoadingWidget.small(color: Colors.white)
             : Text(label, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
       ),
     );

@@ -97,10 +97,27 @@ class _InvoiceDetailScreenState extends State<InvoiceDetailScreen> {
     }
   }
 
+  /// 2026-11-14 → 14/11/2026
+  String _dmy(String iso) {
+    final m = RegExp(r'^(\d{4})-(\d{2})-(\d{2})').firstMatch(iso);
+    return m == null ? iso : '${m.group(3)}/${m.group(2)}/${m.group(1)}';
+  }
+
   void _showPayNowSheet(bool isDe) {
-    const iban = 'DE89 3704 0044 0532 0130 00';
-    const bic = 'DABA DE FF XXX';
-    const bank = 'Deutsche Bank Frankfurt';
+    // FinTax bank account comes from the server settings (never hard-coded in the app)
+    final recipient = _invoice.paymentRecipient ?? 'FinTax';
+    final iban = _invoice.paymentIban ?? '';
+    final bic = _invoice.paymentBic ?? '';
+    final bank = _invoice.paymentBank ?? '';
+    if (iban.isEmpty) {
+      AppSnackbar.error(
+        context,
+        isDe
+            ? 'Bitte verwenden Sie die Bankverbindung auf der Rechnung (PDF).'
+            : 'Please use the bank details shown on the invoice (PDF).',
+      );
+      return;
+    }
     final reference = _invoice.invoiceNumber;
     final amountFormatted = '${_invoice.amount.toStringAsFixed(2)} €';
 
@@ -164,7 +181,7 @@ class _InvoiceDetailScreenState extends State<InvoiceDetailScreen> {
                   ),
                   child: Column(
                     children: [
-                      _bankCopyRow(isDe ? 'Empfänger' : 'Recipient', 'FinTax Consulting GmbH', isDe),
+                      _bankCopyRow(isDe ? 'Empfänger' : 'Recipient', recipient, isDe),
                       const Divider(height: 18, color: AppColors.border),
                       _bankCopyRow('IBAN', iban, isDe),
                       const Divider(height: 18, color: AppColors.border),
@@ -186,7 +203,7 @@ class _InvoiceDetailScreenState extends State<InvoiceDetailScreen> {
                   child: ElevatedButton(
                     onPressed: () {
                       final allText = '''
-FinTax Consulting GmbH
+$recipient
 IBAN: $iban
 BIC: $bic
 Bank: $bank
@@ -471,9 +488,9 @@ Betrag / Amount: $amountFormatted
                           children: [
                             _detailRow(isDe ? 'Rechnungsnummer' : 'Invoice number', _invoice.invoiceNumber),
                             const Divider(height: 24, color: AppColors.border),
-                            _detailRow(isDe ? 'Rechnungsdatum' : 'Invoice date', _invoice.invoiceDate),
+                            _detailRow(isDe ? 'Rechnungsdatum' : 'Invoice date', _dmy(_invoice.invoiceDate)),
                             const Divider(height: 24, color: AppColors.border),
-                            _detailRow(isDe ? 'Fällig am' : 'Due on', _invoice.dueDate),
+                            _detailRow(isDe ? 'Fällig am' : 'Due on', _dmy(_invoice.dueDate)),
                             const Divider(height: 24, color: AppColors.border),
                             _detailRow(
                               isDe ? 'Leistung' : 'Service',
@@ -539,7 +556,7 @@ Betrag / Amount: $amountFormatted
                               ),
                             ),
                           ),
-                          if (!_invoice.isPaid) ...[
+                          if (!_invoice.isPaid && !_invoice.isClosed) ...[
                             const SizedBox(width: 12),
                             Expanded(
                               child: ElevatedButton(

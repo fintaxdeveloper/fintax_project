@@ -154,7 +154,7 @@ class _NewEmployeeUploadScreenState extends State<NewEmployeeUploadScreen> {
       );
     } catch (e) {
       if (!mounted) return;
-      AppSnackbar.error(context, 'Error: $e');
+      AppSnackbar.error(context, AppSnackbar.tr('Error: $e', 'Fehler: $e'));
     }
   }
 
@@ -181,7 +181,7 @@ class _NewEmployeeUploadScreenState extends State<NewEmployeeUploadScreen> {
       );
     } catch (e) {
       if (!mounted) return;
-      AppSnackbar.error(context, 'Error: $e');
+      AppSnackbar.error(context, AppSnackbar.tr('Error: $e', 'Fehler: $e'));
     }
   }
 

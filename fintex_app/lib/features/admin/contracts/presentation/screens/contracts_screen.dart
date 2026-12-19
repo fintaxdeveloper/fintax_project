@@ -85,7 +85,7 @@ class _ContractsScreenState extends State<ContractsScreen> {
       );
       _loadQueue();
     } else {
-      AppSnackbar.error(context, res['error']?.toString() ?? 'Action failed');
+      AppSnackbar.error(context, res['error']?.toString() ?? AppSnackbar.tr('Action failed', 'Aktion fehlgeschlagen'));
     }
   }
 

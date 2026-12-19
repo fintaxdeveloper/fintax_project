@@ -8,15 +8,21 @@ import '../../../../../core/theme/app_colors.dart';
 class HomeHeader extends StatelessWidget {
   final String welcomeText;
   final String displayName;
+  final String? avatarUrl;
+  final String? initials;
   final VoidCallback onRefresh;
   final VoidCallback? onNotificationTap;
+  final VoidCallback? onProfileTap;
 
   const HomeHeader({
     super.key,
     required this.welcomeText,
     required this.displayName,
+    this.avatarUrl,
+    this.initials,
     required this.onRefresh,
     this.onNotificationTap,
+    this.onProfileTap,
   });
 
   @override
@@ -87,53 +93,63 @@ class HomeHeader extends StatelessWidget {
   Widget _content() {
     return Row(
       children: [
-        _UserAvatar(displayName: displayName),
+        GestureDetector(
+          onTap: onProfileTap,
+          child: _UserAvatar(
+            displayName: displayName,
+            avatarUrl: avatarUrl,
+            initials: initials,
+          ),
+        ),
         const SizedBox(width: 14),
         Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                '$welcomeText 👋',
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
-                  color: AppColors.textSecondary,
-                  fontSize: 13.5,
-                  fontWeight: FontWeight.w500,
-                ),
-              ),
-              const SizedBox(height: 2),
-              Text(
-                displayName,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
-                  color: AppColors.textPrimary,
-                  fontSize: 20,
-                  fontWeight: FontWeight.w800,
-                  letterSpacing: -0.3,
-                ),
-              ),
-              const SizedBox(height: 4),
-              Row(
-                children: [
-                  const Icon(
-                    Icons.calendar_today_rounded,
-                    size: 12,
-                    color: AppColors.primary,
+          child: GestureDetector(
+            onTap: onProfileTap,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  '$welcomeText 👋',
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    color: AppColors.textSecondary,
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w500,
                   ),
-                  const SizedBox(width: 5),
-                  Text(
-                    _formattedDate(),
-                    style: const TextStyle(
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  displayName,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    color: AppColors.textPrimary,
+                    fontSize: 20,
+                    fontWeight: FontWeight.w800,
+                    letterSpacing: -0.3,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Row(
+                  children: [
+                    const Icon(
+                      Icons.calendar_today_rounded,
+                      size: 12,
                       color: AppColors.primary,
-                      fontSize: 12,
-                      fontWeight: FontWeight.w700,
                     ),
-                  ),
-                ],
-              ),
-            ],
+                    const SizedBox(width: 5),
+                    Text(
+                      _formattedDate(),
+                      style: const TextStyle(
+                        color: AppColors.primary,
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
           ),
         ),
         const SizedBox(width: 8),
@@ -159,12 +175,18 @@ class HomeHeader extends StatelessWidget {
 /// Round profile picture with a thin teal–gold gradient ring.
 class _UserAvatar extends StatelessWidget {
   final String displayName;
+  final String? avatarUrl;
+  final String? initials;
 
-  const _UserAvatar({required this.displayName});
+  const _UserAvatar({
+    required this.displayName,
+    this.avatarUrl,
+    this.initials,
+  });
 
   @override
   Widget build(BuildContext context) {
-    final fallback = _AvatarFallback(displayName: displayName);
+    final fallback = _AvatarFallback(displayName: displayName, initials: initials);
 
     return Stack(
       clipBehavior: Clip.none,
@@ -189,13 +211,15 @@ class _UserAvatar extends StatelessWidget {
               child: SizedBox(
                 width: 50,
                 height: 50,
-                child: Image.network(
-                  'https://i.pravatar.cc/300?img=12',
-                  fit: BoxFit.cover,
-                  loadingBuilder: (context, child, progress) =>
-                      progress == null ? child : fallback,
-                  errorBuilder: (context, error, stackTrace) => fallback,
-                ),
+                child: avatarUrl != null && avatarUrl!.isNotEmpty
+                    ? Image.network(
+                        avatarUrl!,
+                        fit: BoxFit.cover,
+                        loadingBuilder: (context, child, progress) =>
+                            progress == null ? child : fallback,
+                        errorBuilder: (context, error, stackTrace) => fallback,
+                      )
+                    : fallback,
               ),
             ),
           ),
@@ -222,19 +246,24 @@ class _UserAvatar extends StatelessWidget {
 /// or if it fails.
 class _AvatarFallback extends StatelessWidget {
   final String displayName;
+  final String? initials;
 
-  const _AvatarFallback({required this.displayName});
+  const _AvatarFallback({required this.displayName, this.initials});
 
   @override
   Widget build(BuildContext context) {
+    final text = (initials != null && initials!.isNotEmpty)
+        ? initials!
+        : (displayName.isNotEmpty ? displayName[0].toUpperCase() : 'M');
+
     return Container(
       color: AppColors.primaryLight,
       alignment: Alignment.center,
       child: Text(
-        displayName.isNotEmpty ? displayName[0].toUpperCase() : 'M',
+        text,
         style: const TextStyle(
           color: AppColors.primary,
-          fontSize: 20,
+          fontSize: 18,
           fontWeight: FontWeight.w800,
         ),
       ),

@@ -59,7 +59,9 @@ class _BankScreenState extends State<BankScreen> {
                 physics: const AlwaysScrollableScrollPhysics(parent: BouncingScrollPhysics()),
                 padding: const EdgeInsets.fromLTRB(16, 12, 16, 32),
                 children: [
+
                   // Header
+
                   Row(
                     children: [
                       GestureDetector(
@@ -91,6 +93,7 @@ class _BankScreenState extends State<BankScreen> {
                           ],
                         ),
                       ),
+
                       Container(
                         width: 42,
                         height: 42,
@@ -99,6 +102,7 @@ class _BankScreenState extends State<BankScreen> {
                       ),
                     ],
                   ),
+
                   const SizedBox(height: 18),
 
                   // Main Card: Statements and receipts
@@ -150,6 +154,7 @@ class _BankScreenState extends State<BankScreen> {
                             shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
                           ),
                         ),
+
                         const SizedBox(height: 14),
 
                         // Uniform Bank Account Rows

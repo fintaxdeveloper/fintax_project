@@ -98,12 +98,12 @@ class _DocumentViewerScreenState extends State<DocumentViewerScreen> {
       if (res.type != ResultType.done) {
         AppSnackbar.warning(
           context,
-          res.message.isNotEmpty ? res.message : 'PDF-Viewer konnte nicht geöffnet werden.',
+          res.message.isNotEmpty ? res.message : AppSnackbar.tr('Could not open the PDF viewer.', 'PDF-Viewer konnte nicht geöffnet werden.'),
         );
       }
     } catch (e) {
       if (mounted) {
-        AppSnackbar.error(context, 'Fehler beim Öffnen: $e');
+        AppSnackbar.error(context, AppSnackbar.tr('Error opening: $e', 'Fehler beim Öffnen: $e'));
       }
     } finally {
       if (mounted) setState(() => _openingExternal = false);

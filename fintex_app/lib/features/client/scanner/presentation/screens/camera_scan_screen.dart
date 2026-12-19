@@ -158,7 +158,7 @@ class _CameraScanScreenState extends State<CameraScanScreen> with WidgetsBinding
       setState(() => _capturedImageBytes = bytes);
       await _upload(bytes, image.name);
     } catch (e) {
-      if (mounted) AppSnackbar.error(context, 'Error selecting image: $e');
+      if (mounted) AppSnackbar.error(context, AppSnackbar.tr('Error selecting image: $e', 'Fehler bei der Bildauswahl: $e'));
     } finally {
       if (mounted) setState(() => _isProcessing = false);
     }

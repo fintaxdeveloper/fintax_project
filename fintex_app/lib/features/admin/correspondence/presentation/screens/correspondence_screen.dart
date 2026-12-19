@@ -88,7 +88,7 @@ class _CorrespondenceScreenState extends State<CorrespondenceScreen> {
       );
       _loadQueue();
     } else {
-      AppSnackbar.error(context, res['error']?.toString() ?? 'Action failed');
+      AppSnackbar.error(context, res['error']?.toString() ?? AppSnackbar.tr('Action failed', 'Aktion fehlgeschlagen'));
     }
   }
 

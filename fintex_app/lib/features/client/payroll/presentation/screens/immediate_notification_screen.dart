@@ -30,6 +30,15 @@ class _ImmediateNotificationScreenState
   final _startTimeCtrl = TextEditingController(text: '09:00');
   bool _hasSvNumber = true;
   final _svNumberCtrl = TextEditingController();
+  // without SV number (§ 28a (4) SGB IV): birth name, date and place, gender, nationality, address
+  final _birthNameCtrl = TextEditingController();
+  final _birthDateCtrl = TextEditingController();
+  final _birthPlaceCtrl = TextEditingController();
+  final _nationalityCtrl = TextEditingController();
+  final _streetCtrl = TextEditingController();
+  final _zipCtrl = TextEditingController();
+  final _cityCtrl = TextEditingController();
+  String _gender = 'männlich';
   late final TextEditingController _companyNoCtrl;
 
   DateTime _selectedDate = DateTime.now().add(const Duration(days: 2));
@@ -138,6 +147,13 @@ class _ImmediateNotificationScreenState
     _startTimeCtrl.dispose();
     _svNumberCtrl.dispose();
     _companyNoCtrl.dispose();
+    _birthNameCtrl.dispose();
+    _birthDateCtrl.dispose();
+    _birthPlaceCtrl.dispose();
+    _nationalityCtrl.dispose();
+    _streetCtrl.dispose();
+    _zipCtrl.dispose();
+    _cityCtrl.dispose();
     super.dispose();
   }
 
@@ -150,6 +166,17 @@ class _ImmediateNotificationScreenState
         isDe
             ? 'Bitte Vor- und Nachname eingeben.'
             : 'Please enter first and last name.',
+      );
+      return;
+    }
+    if (!_hasSvNumber &&
+        [_birthNameCtrl, _birthDateCtrl, _birthPlaceCtrl, _nationalityCtrl, _streetCtrl, _zipCtrl, _cityCtrl]
+            .any((c) => c.text.trim().isEmpty)) {
+      AppSnackbar.warning(
+        context,
+        isDe
+            ? 'Ohne SV-Nummer: bitte Geburtsname, -datum, -ort, Geschlecht, Staatsangehörigkeit und Adresse eingeben.'
+            : 'Without SV number: please enter birth name, date and place of birth, gender, nationality and address.',
       );
       return;
     }
@@ -172,6 +199,16 @@ class _ImmediateNotificationScreenState
       'start_time': _startTimeCtrl.text.trim(),
       'has_sv_number': _hasSvNumber,
       'sv_number': _hasSvNumber ? _svNumberCtrl.text.trim() : '',
+      if (!_hasSvNumber) ...{
+        'birth_name': _birthNameCtrl.text.trim(),
+        'birth_date': _birthDateCtrl.text.trim(),
+        'birth_place': _birthPlaceCtrl.text.trim(),
+        'gender': _gender,
+        'nationality': _nationalityCtrl.text.trim(),
+        'street': _streetCtrl.text.trim(),
+        'postal_code': _zipCtrl.text.trim(),
+        'city': _cityCtrl.text.trim(),
+      },
       'company_number': _companyNoCtrl.text.trim(),
     });
     if (!mounted) return;
@@ -373,6 +410,33 @@ class _ImmediateNotificationScreenState
                           _svNumberCtrl,
                           hint: '12 010199 R 015',
                         ),
+                      ] else ...[
+                        const SizedBox(height: 16),
+                        _buildTextField(isDe ? 'Geburtsname *' : 'Birth name *', _birthNameCtrl),
+                        const SizedBox(height: 12),
+                        _buildTextField(isDe ? 'Geburtsdatum (TT.MM.JJJJ) *' : 'Date of birth (DD.MM.YYYY) *', _birthDateCtrl, hint: '01.01.1990'),
+                        const SizedBox(height: 12),
+                        _buildTextField(isDe ? 'Geburtsort *' : 'Place of birth *', _birthPlaceCtrl),
+                        const SizedBox(height: 12),
+                        Wrap(
+                          spacing: 8,
+                          children: [
+                            for (final g in const ['männlich', 'weiblich', 'divers'])
+                              ChoiceChip(
+                                label: Text(isDe ? g : (g == 'männlich' ? 'male' : g == 'weiblich' ? 'female' : 'diverse')),
+                                selected: _gender == g,
+                                onSelected: (_) => setState(() => _gender = g),
+                              ),
+                          ],
+                        ),
+                        const SizedBox(height: 12),
+                        _buildTextField(isDe ? 'Staatsangehörigkeit *' : 'Nationality *', _nationalityCtrl),
+                        const SizedBox(height: 12),
+                        _buildTextField(isDe ? 'Straße und Nr. *' : 'Street and no. *', _streetCtrl),
+                        const SizedBox(height: 12),
+                        _buildTextField(isDe ? 'PLZ *' : 'ZIP *', _zipCtrl),
+                        const SizedBox(height: 12),
+                        _buildTextField(isDe ? 'Ort *' : 'City *', _cityCtrl),
                       ],
                       const SizedBox(height: 16),
                       _buildTextField(

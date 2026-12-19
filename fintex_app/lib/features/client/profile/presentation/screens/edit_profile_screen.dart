@@ -84,7 +84,7 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
         _pickedFilename = img.name;
       });
     } catch (e) {
-      if (mounted) AppSnackbar.error(context, 'Fehler: $e');
+      if (mounted) AppSnackbar.error(context, AppSnackbar.tr('Error: $e', 'Fehler: $e'));
     }
   }
 
@@ -108,7 +108,7 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
       if (!mounted) return;
       if (avRes['success'] != true) {
         setState(() => _saving = false);
-        AppSnackbar.error(context, avRes['error']?.toString() ?? 'Avatar upload failed');
+        AppSnackbar.error(context, avRes['error']?.toString() ?? AppSnackbar.tr('Avatar upload failed', 'Profilbild-Upload fehlgeschlagen'));
         return;
       }
       if (avRes['user'] is UserModel) {
@@ -139,7 +139,7 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
       AppSnackbar.success(context, isDe ? 'Profil erfolgreich gespeichert!' : 'Profile updated successfully!');
       Navigator.pop(context, latest);
     } else {
-      AppSnackbar.error(context, res['error']?.toString() ?? 'Update failed');
+      AppSnackbar.error(context, res['error']?.toString() ?? AppSnackbar.tr('Update failed', 'Aktualisierung fehlgeschlagen'));
     }
   }
 

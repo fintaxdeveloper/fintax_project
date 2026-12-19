@@ -282,12 +282,12 @@ class _AddCashEntryScreenState extends State<AddCashEntryScreen> {
       }
     } on PlatformException catch (e) {
       if (mounted) {
-        AppSnackbar.error(context, e.message ?? 'Permission denied');
+        AppSnackbar.error(context, e.message ?? AppSnackbar.tr('Permission denied', 'Zugriff verweigert'));
       }
       return null;
     } catch (e) {
       if (mounted) {
-        AppSnackbar.error(context, 'Error: $e');
+        AppSnackbar.error(context, AppSnackbar.tr('Error: $e', 'Fehler: $e'));
       }
       return null;
     }
@@ -490,7 +490,7 @@ class _AddCashEntryScreenState extends State<AddCashEntryScreen> {
     } catch (e) {
       if (!mounted) return;
       setState(() => _saving = false);
-      AppSnackbar.error(context, 'Error: $e');
+      AppSnackbar.error(context, AppSnackbar.tr('Error: $e', 'Fehler: $e'));
     }
   }
 
@@ -939,14 +939,11 @@ class _AddCashEntryScreenState extends State<AddCashEntryScreen> {
                                                           : today;
                                                       final last = monthEnd.isAfter(today) ? today : monthEnd;
                                                       if (first.isAfter(last)) {
-                                                        ScaffoldMessenger.of(context).showSnackBar(
-                                                          SnackBar(
-                                                            content: Text(
-                                                              isDe
-                                                                  ? 'Dieser Monat liegt in der Zukunft – keine Kassenbuchung möglich.'
-                                                                  : 'This month is in the future – no cash entry possible.',
-                                                            ),
-                                                          ),
+                                                        AppSnackbar.warning(
+                                                          context,
+                                                          isDe
+                                                              ? 'Dieser Monat liegt in der Zukunft – keine Kassenbuchung möglich.'
+                                                              : 'This month is in the future – no cash entry possible.',
                                                         );
                                                         return;
                                                       }

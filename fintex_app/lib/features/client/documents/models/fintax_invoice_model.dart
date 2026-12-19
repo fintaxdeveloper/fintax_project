@@ -19,7 +19,14 @@ class FinTaxInvoice {
   final String badgeTextColor;
   final String? alertBannerDe;
   final String? alertBannerEn;
-  final String? alertBannerType; // 'amber' | 'red' | 'green'
+  final String? alertBannerType; // 'amber' | 'red' | 'green' | 'grey'
+  final String? paymentRecipient;
+  final String? paymentIban;
+  final String? paymentBic;
+  final String? paymentBank;
+
+  /// Credited / cancelled / offset – nothing to pay.
+  bool get isClosed => computedStatus == 'OTHER';
 
   FinTaxInvoice({
     required this.id,
@@ -43,12 +50,21 @@ class FinTaxInvoice {
     this.alertBannerDe,
     this.alertBannerEn,
     this.alertBannerType,
+    this.paymentRecipient,
+    this.paymentIban,
+    this.paymentBic,
+    this.paymentBank,
   });
 
   String getBadgeLabel(bool isDe) => isDe ? badgeLabelDe : badgeLabelEn;
   String? getAlertBanner(bool isDe) => isDe ? alertBannerDe : alertBannerEn;
 
   factory FinTaxInvoice.fromJson(Map<String, dynamic> json) {
+    final pay = json['payment'] is Map ? Map<String, dynamic>.from(json['payment'] as Map) : const <String, dynamic>{};
+    String? opt(dynamic v) {
+      final s = (v ?? '').toString().trim();
+      return s.isEmpty ? null : s;
+    }
     return FinTaxInvoice(
       id: json['id']?.toString() ?? '',
       clientId: json['client_id']?.toString() ?? '',
@@ -71,6 +87,10 @@ class FinTaxInvoice {
       alertBannerDe: json['alert_banner_de']?.toString(),
       alertBannerEn: json['alert_banner_en']?.toString(),
       alertBannerType: json['alert_banner_type']?.toString(),
+      paymentRecipient: opt(pay['recipient']),
+      paymentIban: opt(pay['iban']),
+      paymentBic: opt(pay['bic']),
+      paymentBank: opt(pay['bank']),
     );
   }
 }
@@ -82,6 +102,7 @@ class FinTaxInvoicesSummary {
   final int countOverdue;
   final int countReminder;
   final int countPaid;
+  final int countOther;
   final List<FinTaxInvoice> invoices;
   final List<FinTaxInvoice> actionNeeded;
   final Map<String, dynamic>? topNotification;
@@ -93,6 +114,7 @@ class FinTaxInvoicesSummary {
     required this.countOverdue,
     required this.countReminder,
     required this.countPaid,
+    this.countOther = 0,
     required this.invoices,
     required this.actionNeeded,
     this.topNotification,
@@ -115,6 +137,7 @@ class FinTaxInvoicesSummary {
       countOverdue: (counts['overdue'] as num?)?.toInt() ?? 0,
       countReminder: (counts['reminder'] as num?)?.toInt() ?? 0,
       countPaid: (counts['paid'] as num?)?.toInt() ?? 0,
+      countOther: (counts['other'] as num?)?.toInt() ?? 0,
       invoices: invList,
       actionNeeded: actionList,
       topNotification: json['top_notification'] as Map<String, dynamic>?,
