@@ -19,7 +19,6 @@ import {
   Plus,
   ArrowRight,
   Info,
-  LayoutDashboard,
   Users,
   FolderTree,
   Landmark,
@@ -2251,51 +2250,6 @@ function MainAppContent() {
       {/* ── NATIVE-STYLE MOBILE BOTTOM NAVIGATION BAR (≤ 768px) ── */}
       {user && !clientAppMode && (
         <nav className="fintax-mobile-bottom-nav" aria-label="Mobile Navigation">
-          {activePortal === 'CLIENT' && (
-            <>
-              <button
-                type="button"
-                className={`fintax-bottom-nav-item ${clientNavTab === 'OVERVIEW' ? 'active' : ''}`}
-                onClick={() => setClientNavTab('OVERVIEW')}
-              >
-                <LayoutDashboard size={20} />
-                <span>{lang === 'de' ? 'Start' : 'Home'}</span>
-              </button>
-              <button
-                type="button"
-                className={`fintax-bottom-nav-item ${clientNavTab === 'ACCOUNTING' ? 'active' : ''}`}
-                onClick={() => setClientNavTab('ACCOUNTING')}
-              >
-                <Receipt size={20} />
-                <span>{lang === 'de' ? 'FiBu' : 'FiBu'}</span>
-              </button>
-              <button
-                type="button"
-                className={`fintax-bottom-nav-item ${clientNavTab === 'PAYROLL' ? 'active' : ''}`}
-                onClick={() => setClientNavTab('PAYROLL')}
-              >
-                <Users size={20} />
-                <span>{lang === 'de' ? 'Lohn' : 'Payroll'}</span>
-              </button>
-              <button
-                type="button"
-                className={`fintax-bottom-nav-item ${clientNavTab === 'CORRESPONDENCE' ? 'active' : ''}`}
-                onClick={() => setClientNavTab('CORRESPONDENCE')}
-              >
-                <Mail size={20} />
-                <span>{lang === 'de' ? 'Briefe' : 'Letters'}</span>
-              </button>
-              <button
-                type="button"
-                className={`fintax-bottom-nav-item ${clientNavTab === 'VAULT' ? 'active' : ''}`}
-                onClick={() => setClientNavTab('VAULT')}
-              >
-                <FolderTree size={20} />
-                <span>{lang === 'de' ? 'Archiv' : 'Vault'}</span>
-              </button>
-            </>
-          )}
-
           {activePortal === 'ADMIN' && (
             <>
               <button
