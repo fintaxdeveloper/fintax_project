@@ -108,23 +108,15 @@ function MainAppContent() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [adminNavTab, setAdminNavTab] = useState<AdminTabType>('CLIENT_OVERVIEW');
   const [clientNavTab, setClientNavTab] = useState<ClientTabType>('OVERVIEW');
-  // Client portal: new app-style flow by default; the previous web view stays available ("fintax_client_classic" = '1').
-  const [clientClassic, setClientClassic] = useState<boolean>(() => {
+  // Client portal: only the new app-style portal (the previous web view was removed).
+  useEffect(() => {
     try {
-      return localStorage.getItem('fintax_client_classic') === '1';
-    } catch {
-      return false;
-    }
-  });
-  const setClientClassicMode = (on: boolean) => {
-    setClientClassic(on);
-    try {
-      localStorage.setItem('fintax_client_classic', on ? '1' : '0');
+      localStorage.removeItem('fintax_client_classic');
     } catch {
       // storage not available
     }
-  };
-  const clientAppMode = activePortal === 'CLIENT' && !clientClassic;
+  }, []);
+  const clientAppMode = activePortal === 'CLIENT';
   const [lang, setLang] = useState<Language>(() => {
     const userSelected = localStorage.getItem('fintax_lang_user_selected');
     if (userSelected === 'de') return 'de';
@@ -237,10 +229,10 @@ function MainAppContent() {
       skipNextUrlSync.current = false;
       return;
     }
+    // Client portal: ClientAppPortal sets its own /mandant/<screen> paths.
+    if (clientAppMode) return;
     const path = buildPath(activePortal, { clientTab: clientNavTab, staffTab, adminTab: adminNavTab });
     const current = window.location.pathname;
-    // New client portal: ClientAppPortal sets its own /mandant/<screen> paths.
-    if (clientAppMode && current.startsWith('/mandant/')) return;
     // Keep deeper paths of the same screen (e.g. /admin/clients/100).
     if (current === path || current.startsWith(`${path}/`)) return;
     const route = parseRoute(current);
@@ -656,7 +648,6 @@ function MainAppContent() {
         {user && activePortal === 'CLIENT' && clientAppMode && (
           <ClientAppPortal
             lang={lang}
-            onSwitchToClassic={() => setClientClassicMode(true)}
             renderLegacy={(tab) => (
               <ClientPortal
                 lang={lang}
@@ -669,28 +660,6 @@ function MainAppContent() {
               />
             )}
           />
-        )}
-        {user && activePortal === 'CLIENT' && !clientAppMode && (
-          <>
-            <div style={{ display: 'flex', justifyContent: 'flex-end', padding: '8px 20px 0' }}>
-              <button
-                type="button"
-                onClick={() => setClientClassicMode(false)}
-                style={{ background: '#0f5257', color: '#ffffff', border: 'none', borderRadius: 999, padding: '6px 14px', fontWeight: 700, fontSize: 13, cursor: 'pointer' }}
-              >
-                {lang === 'de' ? 'Neue App-Ansicht' : 'New app view'}
-              </button>
-            </div>
-            <ClientPortal
-              lang={lang}
-              documents={documents}
-              onUpload={async (file) => uploadFileToServer(file)}
-              uploading={uploading}
-              externalTab={clientNavTab}
-              onTabChange={setClientNavTab}
-              onLanguageChange={handleLangChange}
-            />
-          </>
         )}
 
         {/* PORTAL VIEW 2: ADMIN PORTAL */}

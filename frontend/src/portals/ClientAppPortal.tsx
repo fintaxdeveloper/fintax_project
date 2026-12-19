@@ -32,7 +32,6 @@ type Screen =
 interface ClientAppPortalProps {
   lang: Language;
   renderLegacy: (tab: ClientTabType) => ReactNode;
-  onSwitchToClassic: () => void;
 }
 
 const card: CSSProperties = { ...UI.card, padding: 16 };
@@ -423,6 +422,7 @@ function screenFromPath(pathname: string, isDe: boolean): Screen {
     case 'appointments':
       return { id: 'appointments' };
     case 'documents':
+    case 'vault':
       return { id: 'documents' };
     default:
       return { id: 'home' };
@@ -454,7 +454,6 @@ function SideNav(props: {
   initials: string;
   clientNumber?: string;
   badges: Partial<Record<NavKey, number>>;
-  onSwitchToClassic: () => void;
   onLogout: () => void;
 }) {
   const { isDe, active, onNavigate, badges } = props;
@@ -538,9 +537,6 @@ function SideNav(props: {
         ))}
       </div>
       <div style={{ borderTop: `1px solid ${C.border}`, paddingTop: 10, display: 'flex', flexDirection: 'column', gap: 2 }}>
-        <button type="button" onClick={props.onSwitchToClassic} style={{ background: 'none', border: 'none', textAlign: 'left', padding: '8px 12px', color: C.text2, fontSize: 13, cursor: 'pointer', borderRadius: 8 }}>
-          ↺ {isDe ? 'Bisherige Ansicht' : 'Previous view'}
-        </button>
         <button type="button" onClick={props.onLogout} style={{ background: 'none', border: 'none', textAlign: 'left', padding: '8px 12px', color: C.red, fontSize: 13, fontWeight: 700, cursor: 'pointer', borderRadius: 8 }}>
           ⎋ {isDe ? 'Abmelden' : 'Sign out'}
         </button>
@@ -571,7 +567,7 @@ function StatCard(props: { icon: string; tint: string; label: string; value: str
 /* ------------------------------------------------------------------ */
 /* Portal shell                                                        */
 /* ------------------------------------------------------------------ */
-export function ClientAppPortal({ lang, renderLegacy, onSwitchToClassic }: ClientAppPortalProps) {
+export function ClientAppPortal({ lang, renderLegacy }: ClientAppPortalProps) {
   const { user } = useAuth();
   const isDe = lang === 'de';
   const clientId = user?.id || '';
@@ -718,10 +714,23 @@ export function ClientAppPortal({ lang, renderLegacy, onSwitchToClassic }: Clien
   const today = new Date().toLocaleDateString(isDe ? 'de-DE' : 'en-GB', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
 
   const catOf = (d: any) => String(d.category || '');
-  const fibuDocs = docs.filter((d) => !/stammdaten|gruendung|lobu|lohn|schrift/i.test(catOf(d)));
-  const statementDocs = fibuDocs.filter((d) => /kontoauszug|statement|1200-bank/i.test(String(d.original_filename || ''))).length;
+  const inReview = (d: any) => /NEEDS_ATTENTION|READY_FOR_REVIEW/i.test(String(d.status || ''));
+  const fibuDocs = docs.filter((d) => /fibu/i.test(catOf(d)));
+  const isStatementDoc = (d: any) =>
+    (Array.isArray(d.sub_types) && d.sub_types.some((t: any) => /kontoauszug/i.test(String(t)))) ||
+    /kontoauszug|1200-bank/i.test(String(d.original_filename || ''));
+  const statementDocs = fibuDocs.filter(isStatementDoc).length;
+  const fibuReview = fibuDocs.filter(inReview).length;
   const payrollDocs = docs.filter((d) => /lobu|lohn/i.test(catOf(d))).length;
-  const letterDocs = docs.filter((d) => /schrift/i.test(catOf(d))).length;
+  const letterList = docs.filter((d) => /schrift/i.test(catOf(d)));
+  const letterDocs = letterList.length;
+  const letterReview = letterList.filter(inReview).length;
+  // payroll documents are due on the 25th: this month, or next month after the 25th
+  const payrollDue = (() => {
+    const now = new Date();
+    const due = now.getDate() > 25 ? new Date(now.getFullYear(), now.getMonth() + 1, 25) : new Date(now.getFullYear(), now.getMonth(), 25);
+    return `${String(due.getDate()).padStart(2, '0')}.${String(due.getMonth() + 1).padStart(2, '0')}.`;
+  })();
 
   /* ---------------- Dashboard ---------------- */
   const renderDashboard = () => {
@@ -814,7 +823,8 @@ export function ClientAppPortal({ lang, renderLegacy, onSwitchToClassic }: Clien
                 { label: isDe ? 'Auszüge' : 'Statements', value: String(statementDocs) },
                 { label: isDe ? 'Belege' : 'Receipts', value: String(Math.max(0, fibuDocs.length - statementDocs)) },
               ]}
-              badge={isDe ? 'Aktiv' : 'Active'}
+              badge={fibuReview > 0 ? `${fibuReview} ${isDe ? 'in Prüfung' : 'in review'}` : undefined}
+              badgeColors={{ bg: C.amberBg, fg: C.amber }}
               cta={isDe ? 'Einreichen' : 'Submit'}
               onClick={() => navigate('fibu')}
             />
@@ -824,7 +834,7 @@ export function ClientAppPortal({ lang, renderLegacy, onSwitchToClassic }: Clien
               description={isDe ? 'Mitarbeiter anmelden, Stundenzettel einreichen, Lohnabrechnungen ansehen.' : 'Register employees, submit timesheets, view payslips.'}
               meta={[
                 { label: isDe ? 'Dokumente' : 'Documents', value: String(payrollDocs) },
-                { label: isDe ? 'Fällig' : 'Due', value: isDe ? '25.' : '25th' },
+                { label: isDe ? 'Fällig' : 'Due', value: payrollDue },
               ]}
               cta={isDe ? 'Einreichen' : 'Submit'}
               onClick={() => navigate('payroll')}
@@ -834,7 +844,8 @@ export function ClientAppPortal({ lang, renderLegacy, onSwitchToClassic }: Clien
               title={isDe ? 'Schriftverkehr' : 'Correspondence'}
               description={isDe ? 'Briefe vom Finanzamt und von Behörden – mit Fristen und Antworten.' : 'Letters from the tax office and authorities – with deadlines and answers.'}
               meta={[{ label: isDe ? 'Briefe' : 'Letters', value: String(letterDocs) }]}
-              badge={isDe ? 'Steuerbescheide' : 'Tax notices'}
+              badge={letterReview > 0 ? `${letterReview} ${isDe ? 'in Prüfung' : 'in review'}` : undefined}
+              badgeColors={{ bg: C.amberBg, fg: C.amber }}
               cta={isDe ? 'Hochladen' : 'Upload'}
               onClick={() => navigate('correspondence')}
             />
@@ -1028,7 +1039,6 @@ export function ClientAppPortal({ lang, renderLegacy, onSwitchToClassic }: Clien
       initials={initials}
       clientNumber={user?.clientNumber}
       badges={navBadges}
-      onSwitchToClassic={onSwitchToClassic}
       onLogout={logout}
     />
   );
