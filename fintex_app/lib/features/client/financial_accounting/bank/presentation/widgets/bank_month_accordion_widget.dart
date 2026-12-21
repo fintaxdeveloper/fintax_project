@@ -302,7 +302,7 @@ class _BankMonthAccordionWidgetState extends State<BankMonthAccordionWidget> {
                           ],
                         ),
                       ),
-                    for (final e in m.entries) _buildStatementRow(e),
+                    // the client only views the statement file here; the booking lines are not listed in the app
                   ] else
                     for (final r in m.receipts) _buildReceiptRow(r),
 
@@ -503,52 +503,6 @@ class _BankMonthAccordionWidgetState extends State<BankMonthAccordionWidget> {
               ],
             ),
           ],
-        ],
-      ),
-    );
-  }
-
-  Widget _buildStatementRow(BankEntryModel e) {
-    final isGrey = e.status == 'no_receipt_needed';
-    final isOk = e.status == 'matched';
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 4),
-      child: Row(
-        children: [
-          Icon(
-            isOk ? Icons.check_circle_rounded : (isGrey ? Icons.remove_circle_outline : Icons.cancel_rounded),
-            size: 16,
-            color: isOk ? const Color(0xFF15803D) : (isGrey ? AppColors.textTertiary : const Color(0xFFB91C1C)),
-          ),
-          const SizedBox(width: 8),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  '${e.date} · ${e.text}',
-                  style: TextStyle(
-                    fontSize: 12,
-                    color: isGrey ? AppColors.textTertiary : AppColors.textPrimary,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-                if (isGrey)
-                  Text(
-                    widget.isDe ? 'Von FinTax bestätigt (kein Beleg nötig)' : 'confirmed by FinTax',
-                    style: const TextStyle(fontSize: 10.5, color: AppColors.textTertiary),
-                  ),
-              ],
-            ),
-          ),
-          Text(
-            '${e.amount.toStringAsFixed(2)} €',
-            style: TextStyle(
-              fontSize: 12,
-              fontWeight: FontWeight.w700,
-              color: isGrey ? AppColors.textTertiary : AppColors.textPrimary,
-            ),
-          ),
         ],
       ),
     );
