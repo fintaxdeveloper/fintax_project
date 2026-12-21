@@ -27,10 +27,150 @@ class _InvoiceDetailScreenState extends State<InvoiceDetailScreen> {
   late FinTaxInvoice _invoice;
   bool _isDownloading = false;
 
+  // Fields read from the invoice file (OCR / PDF text) by the server
+  Map<String, dynamic>? _ocr;
+  bool _ocrLoading = true;
+
   @override
   void initState() {
     super.initState();
     _invoice = widget.invoice;
+    _readInvoice();
+  }
+
+  Future<void> _readInvoice() async {
+    setState(() => _ocrLoading = true);
+    final fields = await ApiService.readFinTaxInvoice(_invoice.id);
+    if (!mounted) return;
+    setState(() {
+      _ocr = fields;
+      _ocrLoading = false;
+    });
+  }
+
+  String? _ocrStr(String key) {
+    final v = _ocr?[key];
+    if (v == null) return null;
+    final s = v.toString().trim();
+    return s.isEmpty ? null : s;
+  }
+
+  Widget _ocrCard(bool isDe) {
+    final amount = _ocr?['amount'];
+    final currency = _ocrStr('currency') ?? 'EUR';
+    final rows = <List<String?>>[
+      [isDe ? 'Name' : 'Name', _ocrStr('name')],
+      [isDe ? 'Absender' : 'Issuer', _ocrStr('issuer')],
+      ['IBAN', _ocrStr('iban')],
+      ['BIC', _ocrStr('bic')],
+      [isDe ? 'Telefon' : 'Phone', _ocrStr('phone')],
+      ['E-Mail', _ocrStr('email')],
+      [
+        isDe ? 'Betrag' : 'Amount',
+        amount is num ? '${amount.toStringAsFixed(2)} ${currency == 'EUR' ? '€' : currency}' : null,
+      ],
+      [isDe ? 'Rechnungsdatum' : 'Invoice date', _ocrStr('invoice_date') != null ? _dmy(_ocrStr('invoice_date')!) : null],
+      [isDe ? 'Fällig am' : 'Due on', _ocrStr('due_date') != null ? _dmy(_ocrStr('due_date')!) : null],
+    ].where((r) => r[1] != null).toList();
+
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: const Color(0xFF1E1B4B).withValues(alpha: 0.55),
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: const Color(0xFF4338CA)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              if (_ocrLoading)
+                const SizedBox(
+                  width: 16,
+                  height: 16,
+                  child: CircularProgressIndicator(strokeWidth: 2, color: Color(0xFFA5B4FC)),
+                )
+              else
+                const Icon(Icons.document_scanner_outlined, size: 18, color: Color(0xFFA5B4FC)),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  _ocrLoading
+                      ? (isDe ? 'Rechnung wird gelesen …' : 'Reading invoice …')
+                      : (isDe ? 'Aus der Rechnung gelesen' : 'Read from the invoice'),
+                  style: const TextStyle(color: Color(0xFFC7D2FE), fontSize: 14, fontWeight: FontWeight.w800),
+                ),
+              ),
+              if (!_ocrLoading && _ocr != null)
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF312E81),
+                    borderRadius: BorderRadius.circular(99),
+                  ),
+                  child: Text(
+                    _ocr?['_source'] == 'pdf_text' ? 'Text' : 'OCR',
+                    style: const TextStyle(color: Color(0xFFA5B4FC), fontSize: 11, fontWeight: FontWeight.w800),
+                  ),
+                ),
+            ],
+          ),
+          if (!_ocrLoading) ...[
+            const SizedBox(height: 10),
+            if (rows.isEmpty)
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      isDe ? 'Keine Angaben gefunden.' : 'No details found.',
+                      style: const TextStyle(color: AppColors.textSecondary, fontSize: 13),
+                    ),
+                  ),
+                  TextButton(
+                    onPressed: _readInvoice,
+                    child: Text(isDe ? 'Erneut' : 'Retry'),
+                  ),
+                ],
+              )
+            else
+              ...rows.map((r) => Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 5),
+                    child: InkWell(
+                      onTap: () {
+                        Clipboard.setData(ClipboardData(text: r[1]!));
+                        AppSnackbar.success(context, isDe ? '${r[0]} kopiert' : '${r[0]} copied');
+                      },
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          SizedBox(
+                            width: 110,
+                            child: Text(
+                              r[0]!,
+                              style: const TextStyle(color: AppColors.textSecondary, fontSize: 12.5, fontWeight: FontWeight.w600),
+                            ),
+                          ),
+                          Expanded(
+                            child: Text(
+                              r[1]!,
+                              style: const TextStyle(color: AppColors.textPrimary, fontSize: 13, fontWeight: FontWeight.w800),
+                            ),
+                          ),
+                          const Icon(Icons.copy_rounded, size: 14, color: AppColors.textSecondary),
+                        ],
+                      ),
+                    ),
+                  )),
+            const SizedBox(height: 6),
+            Text(
+              isDe ? 'Automatisch gelesen – bitte mit der Rechnung vergleichen. Tippen zum Kopieren.' : 'Read automatically – please compare with the invoice. Tap to copy.',
+              style: const TextStyle(color: AppColors.textSecondary, fontSize: 11, height: 1.3),
+            ),
+          ],
+        ],
+      ),
+    );
   }
 
   Color _parseHex(String hex, {Color fallback = const Color(0xFF374151)}) {
@@ -499,6 +639,10 @@ Betrag / Amount: $amountFormatted
                           ],
                         ),
                       ),
+                      const SizedBox(height: 16),
+
+                      // Fields read from the invoice file (OCR)
+                      _ocrCard(isDe),
                       const SizedBox(height: 20),
 
                       // View invoice primary button (Green outline)

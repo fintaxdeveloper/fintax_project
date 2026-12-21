@@ -39,6 +39,8 @@ interface AdminInvoice {
 
 const MAX_PDF_BYTES = 25 * 1024 * 1024;
 const isPdfFile = (f: File) => f.type === 'application/pdf' || /\.pdf$/i.test(f.name);
+const isImageFile = (f: File) => /^image\/(jpeg|png)$/.test(f.type) || /\.(jpe?g|png)$/i.test(f.name);
+const isInvoiceFile = (f: File) => isPdfFile(f) || isImageFile(f);
 const fileSize = (n: number) => (n >= 1024 * 1024 ? `${(n / (1024 * 1024)).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`);
 
 /** Fields read from a dropped invoice PDF (POST /admin/invoices/read-pdf) */
@@ -266,8 +268,8 @@ export const AdminInvoicesPanel: React.FC<{
 
   const pickFile = (f: File | null | undefined) => {
     if (!f) return;
-    if (!isPdfFile(f)) {
-      error(isDe ? 'Nur PDF-Dateien können angehängt werden.' : 'Only PDF files can be attached.');
+    if (!isInvoiceFile(f)) {
+      error(isDe ? 'Nur PDF, JPG oder PNG können angehängt werden.' : 'Only PDF, JPG or PNG files can be attached.');
       return;
     }
     if (f.size > MAX_PDF_BYTES) {
@@ -332,10 +334,10 @@ export const AdminInvoicesPanel: React.FC<{
         filled++;
       }
       const nothing = !fields.amount && !fields.iban && !fields.name && !fields.invoice_date;
-      if (nothing) error(isDe ? 'Im PDF wurde kein lesbarer Text gefunden.' : 'No readable text was found in the PDF.');
-      else success(isDe ? `PDF gelesen · ${filled} Feld(er) ausgefüllt` : `PDF read · ${filled} field(s) filled`);
+      if (nothing) error(isDe ? 'In der Datei wurde kein lesbarer Text gefunden.' : 'No readable text was found in the file.');
+      else success(isDe ? `Datei gelesen · ${filled} Feld(er) ausgefüllt` : `File read · ${filled} field(s) filled`);
     } catch (e: any) {
-      if (seq === readSeq.current) error(e.message || (isDe ? 'PDF konnte nicht gelesen werden.' : 'PDF could not be read.'));
+      if (seq === readSeq.current) error(e.message || (isDe ? 'Datei konnte nicht gelesen werden.' : 'File could not be read.'));
     } finally {
       if (seq === readSeq.current) setPdfReading(false);
     }
@@ -786,11 +788,11 @@ export const AdminInvoicesPanel: React.FC<{
           <input type="date" value={formDue} onChange={(e) => setFormDue(e.target.value)} style={{ ...inputStyle, marginTop: 4 }} />
         </label>
         <div style={{ fontSize: '0.75rem', fontWeight: 700, color: '#475569' }}>
-          {isDe ? 'Rechnung als PDF (optional)' : 'Invoice PDF (optional)'}
+          {isDe ? 'Rechnung als PDF oder Bild (optional)' : 'Invoice PDF or image (optional)'}
           <input
             ref={fileInput}
             type="file"
-            accept="application/pdf,.pdf"
+            accept="application/pdf,.pdf,image/jpeg,image/png,.jpg,.jpeg,.png"
             style={{ display: 'none' }}
             onChange={(e) => {
               pickFile(e.target.files?.[0]);
@@ -845,9 +847,9 @@ export const AdminInvoicesPanel: React.FC<{
             >
               <UploadCloud size={22} color={dragOver ? '#2563eb' : '#94a3b8'} />
               <div style={{ fontSize: '0.8rem', fontWeight: 700, color: '#0f172a', marginTop: 4 }}>
-                {isDe ? 'PDF hierher ziehen' : 'Drag & drop PDF here'}
+                {isDe ? 'PDF oder Bild hierher ziehen' : 'Drag & drop PDF or image here'}
               </div>
-              <div style={{ fontSize: '0.7rem', fontWeight: 600, color: '#64748b' }}>{isDe ? 'oder klicken zum Auswählen · max. 25 MB' : 'or click to choose · max 25 MB'}</div>
+              <div style={{ fontSize: '0.7rem', fontWeight: 600, color: '#64748b' }}>{isDe ? 'PDF, JPG, PNG · klicken zum Auswählen · max. 25 MB' : 'PDF, JPG, PNG · click to choose · max 25 MB'}</div>
             </div>
           )}
         </div>
@@ -855,7 +857,7 @@ export const AdminInvoicesPanel: React.FC<{
           <div style={{ border: '1px solid #c7d2fe', background: '#eef2ff', borderRadius: 10, padding: '0.7rem 0.8rem', fontSize: '0.75rem', color: '#1e293b' }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 800, color: '#3730a3', marginBottom: 6 }}>
               {pdfReading ? <Loader2 size={15} className="spin" style={{ animation: 'spin 1s linear infinite' }} /> : <ScanText size={15} />}
-              {pdfReading ? (isDe ? 'PDF wird gelesen (OCR) …' : 'Reading PDF (OCR) …') : isDe ? 'Aus dem PDF gelesen' : 'Read from the PDF'}
+              {pdfReading ? (isDe ? 'Datei wird gelesen (OCR) …' : 'Reading file (OCR) …') : isDe ? 'Aus der Datei gelesen' : 'Read from the file'}
               {!pdfReading && pdfRead?.source && (
                 <span style={{ marginLeft: 'auto', fontSize: '0.65rem', fontWeight: 700, color: '#6366f1', background: '#e0e7ff', borderRadius: 999, padding: '1px 7px' }}>
                   {pdfRead.source === 'pdf_text' ? (isDe ? 'Text' : 'Text') : 'OCR'}
@@ -928,8 +930,8 @@ export const AdminInvoicesPanel: React.FC<{
         </button>
         <div style={{ fontSize: '0.72rem', color: '#94a3b8', lineHeight: 1.4 }}>
           {isDe
-            ? `Mit PDF sieht der Mandant genau diese Datei als Rechnung. Entwürfe sind für den Mandanten nicht sichtbar. Mahnstufen werden ab Tag ${stageDays.join(' / ')} nach Fälligkeit vorgeschlagen (Button wird gelb).`
-            : `With a PDF, the client gets exactly this file as the invoice. Drafts are not visible to the client. Dunning stages are suggested from day ${stageDays.join(' / ')} after the due date (button turns amber).`}
+            ? `Mit PDF sieht der Mandant genau diese Datei als Rechnung (ein Bild wird als PDF-Seite gespeichert). Entwürfe sind für den Mandanten nicht sichtbar. Mahnstufen werden ab Tag ${stageDays.join(' / ')} nach Fälligkeit vorgeschlagen (Button wird gelb).`
+            : `With a PDF, the client gets exactly this file as the invoice (an image is saved as a PDF page). Drafts are not visible to the client. Dunning stages are suggested from day ${stageDays.join(' / ')} after the due date (button turns amber).`}
         </div>
       </div>
     </div>

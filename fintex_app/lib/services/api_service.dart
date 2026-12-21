@@ -2199,6 +2199,28 @@ class ApiService {
     }
   }
 
+  /// Reads the invoice file on the server (PDF text or OCR) → name, IBAN, phone, amount, dates.
+  /// Returns the `fields` map, or null if nothing could be read.
+  static Future<Map<String, dynamic>?> readFinTaxInvoice(String invoiceId) async {
+    try {
+      final uri = Uri.parse('$baseUrl/fintax-invoices/${Uri.encodeComponent(invoiceId)}/read');
+      final res = await _get(uri, headers: _authHeaders(), timeout: const Duration(seconds: 90));
+      if (res.statusCode == 200) {
+        final data = jsonDecode(res.body);
+        if (data['success'] == true && data['fields'] is Map) {
+          return {
+            ...Map<String, dynamic>.from(data['fields'] as Map),
+            '_source': data['source'],
+          };
+        }
+      }
+      return null;
+    } catch (e) {
+      debugPrint('[ApiService] readFinTaxInvoice error: $e');
+      return null;
+    }
+  }
+
   static Future<bool> markFinTaxInvoicePaid(String invoiceId, bool isPaid) async {
     try {
       final uri = Uri.parse('$baseUrl/fintax-invoices/${Uri.encodeComponent(invoiceId)}/mark-paid');

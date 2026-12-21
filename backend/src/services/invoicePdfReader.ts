@@ -56,7 +56,8 @@ function formatIban(iban: string): string {
 /** Finds the first valid IBAN (mod-97 checked). Tolerates spaces and OCR O/0 mix-ups in the digit part. */
 export function findIban(text: string): string | null {
   const up = text.toUpperCase();
-  const re = /\b([A-Z]{2}\s?\d{2}(?:\s?[A-Z0-9]{2,4}){3,8})/g;
+  // check digits may come out of OCR as O (DEO2 …); fixed below and checked with mod-97
+  const re = /\b([A-Z]{2}\s?[\dO]{2}(?:\s?[A-Z0-9]{2,4}){3,8})/g;
   let m: RegExpExecArray | null;
   while ((m = re.exec(up))) {
     const compact = m[1].replace(/\s+/g, '');
@@ -70,9 +71,11 @@ export function findIban(text: string): string | null {
     }
     for (const t of tries) {
       if (ibanIsValid(t)) return formatIban(t);
-      // OCR: letter O in a numeric-only IBAN (DE, AT, ...)
-      const fixed = t.slice(0, 2) + t.slice(2).replace(/O/g, '0');
+      // OCR: letter O / I / L instead of 0 / 1 (numeric-only IBANs like DE, AT); mod-97 decides
+      const fixed = t.slice(0, 2) + t.slice(2, 4).replace(/O/g, '0') + t.slice(4).replace(/O/g, '0');
       if (fixed !== t && ibanIsValid(fixed)) return formatIban(fixed);
+      const fixed2 = t.slice(0, 2) + t.slice(2).replace(/O/g, '0').replace(/[IL]/g, '1');
+      if (fixed2 !== t && fixed2 !== fixed && ibanIsValid(fixed2)) return formatIban(fixed2);
     }
   }
   return null;
@@ -98,7 +101,7 @@ function cleanPhone(raw: string): string | null {
 
 export function findPhone(text: string): string | null {
   const lines = text.split(/\n/);
-  const label = /(?:^|[\s|·•,])(?:Tel(?:efon)?|Phone|Fon|Mobil(?:e)?|Handy|Mob|Telephone|T)\s*[.:]?\s*(\+?\(?\d[\d\s/().\-]{5,})/i;
+  const label = /(?:^|[\s|·•,])(?:Tel(?:efon)?|Phone|Fon|Mobil(?:e)?|Handy|Mob|Telephone|T)\s*[.:]{0,2}\s*(\+?\(?\d[\d\s/().\-]{5,})/i;
   for (const line of lines) {
     if (/\bfax\b/i.test(line) && !/\b(tel|phone|fon|mobil)/i.test(line)) continue;
     const m = line.match(label);

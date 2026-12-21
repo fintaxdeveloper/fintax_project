@@ -7801,6 +7801,50 @@ function isInsideDir(file: string, dir: string): boolean {
   return !!rel && !rel.startsWith('..') && !path.isAbsolute(rel);
 }
 
+type InvoiceUploadKind = 'pdf' | 'jpg' | 'png';
+
+/** Real file type from the first bytes (not from the name): PDF, JPG or PNG. Anything else -> null. */
+function detectInvoiceUploadKind(filePath: string): InvoiceUploadKind | null {
+  const head = Buffer.alloc(8);
+  const fd = fs.openSync(filePath, 'r');
+  try {
+    fs.readSync(fd, head, 0, 8, 0);
+  } finally {
+    fs.closeSync(fd);
+  }
+  if (head.subarray(0, 5).toString('latin1') === '%PDF-') return 'pdf';
+  if (head[0] === 0xff && head[1] === 0xd8 && head[2] === 0xff) return 'jpg';
+  if (head[0] === 0x89 && head[1] === 0x50 && head[2] === 0x4e && head[3] === 0x47) return 'png';
+  return null;
+}
+
+const INVOICE_UPLOAD_MIME: Record<InvoiceUploadKind, string> = {
+  pdf: 'application/pdf',
+  jpg: 'image/jpeg',
+  png: 'image/png',
+};
+
+/** Puts a JPG/PNG on one A4 page (image kept as is, only scaled to fit) so the client app can open it as a PDF. */
+async function invoiceImageToPdf(imagePath: string, kind: 'jpg' | 'png'): Promise<Buffer> {
+  const modName = 'pdf-lib';
+  const lib: any = await import(modName);
+  const doc = await lib.PDFDocument.create();
+  const bytes = fs.readFileSync(imagePath);
+  const img = kind === 'png' ? await doc.embedPng(bytes) : await doc.embedJpg(bytes);
+  const A4W = 595.28;
+  const A4H = 841.89;
+  const landscape = img.width > img.height;
+  const pageW = landscape ? A4H : A4W;
+  const pageH = landscape ? A4W : A4H;
+  const margin = 20;
+  const scale = Math.min((pageW - 2 * margin) / img.width, (pageH - 2 * margin) / img.height);
+  const w = img.width * scale;
+  const h = img.height * scale;
+  const page = doc.addPage([pageW, pageH]);
+  page.drawImage(img, { x: (pageW - w) / 2, y: (pageH - h) / 2, width: w, height: h });
+  return Buffer.from(await doc.save());
+}
+
 function removeTempUpload(file?: Express.Multer.File): void {
   if (file?.path && fs.existsSync(file.path)) {
     try {
@@ -7867,6 +7911,52 @@ app.get('/api/fintax-invoices/:id/pdf', async (req: AuthenticatedRequest, res) =
   }
 });
 
+// Client app → invoice detail: read the invoice file (OCR / PDF text) and show name, IBAN, phone, amount, dates.
+// Same access rules as /pdf. Nothing is saved; the original file is not changed.
+app.get('/api/fintax-invoices/:id/read', async (req: AuthenticatedRequest, res) => {
+  let tmpFile = '';
+  try {
+    const inv = await fintaxInvoiceService.getInvoiceById(String(req.params.id));
+    const isDraft = String(inv?.record_status || '').toUpperCase() === 'DRAFT';
+    if (!inv || !canAccessClient(req, String(inv.client_id)) || (isDraft && req.user?.role === 'CLIENT')) {
+      return res.status(404).json({ success: false, error: 'Invoice not found' });
+    }
+    let readPath = '';
+    let mime = 'application/pdf';
+    const uploaded = inv.pdf_path ? path.resolve(String(inv.pdf_path)) : '';
+    if (uploaded && isInsideDir(uploaded, INVOICE_FILES_DIR) && fs.existsSync(uploaded)) {
+      readPath = uploaded;
+      // uploaded photo: read the original image (better OCR than the PDF page around it)
+      for (const ext of ['jpg', 'png'] as const) {
+        const orig = uploaded.replace(/\.pdf$/i, `_original.${ext}`);
+        if (orig !== uploaded && fs.existsSync(orig)) {
+          readPath = orig;
+          mime = INVOICE_UPLOAD_MIME[ext];
+          break;
+        }
+      }
+    } else {
+      tmpFile = path.join(getTempDir(), `inv_read_${Date.now()}_${uuidv4().slice(0, 8)}.pdf`);
+      fs.writeFileSync(tmpFile, fintaxInvoiceService.buildInvoicePdfBuffer(inv));
+      readPath = tmpFile;
+    }
+    const result = await readInvoicePdf(readPath, mime);
+    // the client app only needs the fields, not the full text
+    res.json({ success: true, fields: result.fields, source: result.source, text_chars: result.text_chars });
+  } catch (err: any) {
+    console.error('[fintax-invoices-read] error:', err);
+    res.status(500).json({ success: false, error: err.message || 'Invoice could not be read.' });
+  } finally {
+    if (tmpFile && fs.existsSync(tmpFile)) {
+      try {
+        fs.unlinkSync(tmpFile);
+      } catch {
+        // ignore cleanup error
+      }
+    }
+  }
+});
+
 app.post('/api/fintax-invoices/:id/mark-paid', async (req: AuthenticatedRequest, res) => {
   try {
     // Only FinTax marks invoices as paid (the client cannot)
@@ -7900,27 +7990,21 @@ app.get('/api/admin/invoices', async (_req, res) => {
   }
 });
 
-// Admin → Invoices: read a dropped PDF (digital text or OCR scan) and return name, IBAN, phone, amount, dates.
+// Admin → Invoices: read a dropped PDF or image (JPG/PNG; digital text or OCR) and return name, IBAN, phone, amount, dates.
 // Nothing is saved here; the admin checks the values before sending the invoice.
 app.post('/api/admin/invoices/read-pdf', invoiceUpload.single('document'), async (req: AuthenticatedRequest, res) => {
   const file = req.file;
   try {
-    if (!file) return res.status(400).json({ success: false, error: 'No PDF received.' });
-    const head = Buffer.alloc(5);
-    const fd = fs.openSync(file.path, 'r');
-    try {
-      fs.readSync(fd, head, 0, 5, 0);
-    } finally {
-      fs.closeSync(fd);
+    if (!file) return res.status(400).json({ success: false, error: 'No file received.' });
+    const kind = detectInvoiceUploadKind(file.path);
+    if (!kind) {
+      return res.status(400).json({ success: false, error: 'Only PDF, JPG or PNG files can be read.' });
     }
-    if (head.toString('latin1') !== '%PDF-') {
-      return res.status(400).json({ success: false, error: 'Only PDF files can be read.' });
-    }
-    const result = await readInvoicePdf(file.path, 'application/pdf');
-    res.json({ success: true, ...result });
+    const result = await readInvoicePdf(file.path, INVOICE_UPLOAD_MIME[kind]);
+    res.json({ success: true, file_kind: kind, ...result });
   } catch (err: any) {
     console.error('[admin-invoices] read-pdf error:', err);
-    res.status(500).json({ success: false, error: err.message || 'PDF could not be read.' });
+    res.status(500).json({ success: false, error: err.message || 'File could not be read.' });
   } finally {
     removeTempUpload(file);
   }
@@ -7940,26 +8024,35 @@ app.post('/api/admin/invoices', invoiceUpload.single('document'), async (req: Au
     const client = await pool.query(`SELECT id FROM users WHERE id = $1 AND role = 'CLIENT' LIMIT 1`, [clientId]);
     if (client.rowCount === 0) return res.status(400).json({ success: false, error: 'Client not found.' });
 
-    // optional uploaded PDF: must really be a PDF (the app always opens the invoice as .pdf)
+    // optional uploaded file: PDF, or a JPG/PNG photo of the invoice (checked by its first bytes).
+    // The app always opens the invoice as .pdf, so an image is put on an A4 PDF page; the original image is kept next to it.
     let pdfPath: string | null = null;
     let attachmentName: string | null = null;
     if (file) {
-      const head = Buffer.alloc(5);
-      const fd = fs.openSync(file.path, 'r');
-      try {
-        fs.readSync(fd, head, 0, 5, 0);
-      } finally {
-        fs.closeSync(fd);
-      }
-      if (head.toString('latin1') !== '%PDF-') {
-        return res.status(400).json({ success: false, error: 'Only PDF files can be attached to an invoice.' });
+      const kind = detectInvoiceUploadKind(file.path);
+      if (!kind) {
+        return res.status(400).json({ success: false, error: 'Only PDF, JPG or PNG files can be attached to an invoice.' });
       }
       const safeClient = clientId.replace(/[^a-zA-Z0-9_-]/g, '_');
       const dir = path.join(INVOICE_FILES_DIR, safeClient);
       fs.mkdirSync(dir, { recursive: true });
-      pdfPath = path.join(dir, `inv_${Date.now()}_${uuidv4().slice(0, 8)}.pdf`);
-      fs.copyFileSync(file.path, pdfPath);
-      attachmentName = String(file.originalname || 'invoice.pdf');
+      const base = `inv_${Date.now()}_${uuidv4().slice(0, 8)}`;
+      pdfPath = path.join(dir, `${base}.pdf`);
+      if (kind === 'pdf') {
+        fs.copyFileSync(file.path, pdfPath);
+      } else {
+        let pdfBuf: Buffer;
+        try {
+          pdfBuf = await invoiceImageToPdf(file.path, kind);
+        } catch (convErr: any) {
+          console.error('[admin-invoices] image -> PDF failed:', convErr);
+          return res.status(400).json({ success: false, error: 'The image could not be converted to a PDF. Please upload a PDF.' });
+        }
+        fs.copyFileSync(file.path, path.join(dir, `${base}_original.${kind}`));
+        fs.writeFileSync(pdfPath, pdfBuf);
+      }
+      const origName = String(file.originalname || 'invoice.pdf');
+      attachmentName = kind === 'pdf' ? origName : origName.replace(/\.[a-z0-9]+$/i, '') + '.pdf';
     }
 
     const sendRaw = req.body?.send;
