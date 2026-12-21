@@ -9,6 +9,7 @@
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
+import { spawnSync } from 'child_process';
 import { ocrService } from './ocrService.js';
 
 export interface InvoicePdfFields {
@@ -419,6 +420,241 @@ export function parseInvoiceText(text: string): InvoicePdfFields {
   };
 }
 
+// ---------------------------------------------------------------------------
+// Fallback text readers for PDFs that pdf-parse cannot open
+// ("bad XRef entry", "Command token too long" …). Only used when the normal
+// reader returned no text. The original file is only read, never changed.
+// ---------------------------------------------------------------------------
+
+/** 1) poppler `pdftotext` (if it is installed on the server). */
+function pdftotextCli(filePath: string): string {
+  try {
+    const r = spawnSync('pdftotext', ['-layout', '-enc', 'UTF-8', filePath, '-'], { timeout: 20000, encoding: 'utf8' });
+    if (r.status === 0 && typeof r.stdout === 'string') return r.stdout.trim();
+  } catch {
+    // not installed
+  }
+  return '';
+}
+
+/** WinAnsi bytes 0x80–0x9F that differ from latin1 */
+const WIN_ANSI: Record<number, string> = {
+  0x80: '€', 0x82: '‚', 0x84: '„', 0x85: '…', 0x86: '†', 0x87: '‡', 0x89: '‰', 0x8a: 'Š', 0x8b: '‹', 0x8c: 'Œ',
+  0x8e: 'Ž', 0x91: '‘', 0x92: '’', 0x93: '“', 0x94: '”', 0x95: '•', 0x96: '–', 0x97: '—', 0x99: '™', 0x9a: 'š',
+  0x9b: '›', 0x9c: 'œ', 0x9e: 'ž', 0x9f: 'Ÿ',
+};
+function decodePdfBytes(codes: number[]): string {
+  return codes.map((c) => WIN_ANSI[c] ?? String.fromCharCode(c)).join('');
+}
+
+type TextItem = { x: number; y: number; size: number; text: string };
+
+/** Reads the text-showing operators (Tj, TJ, ', ") of one page content stream with their positions. */
+export function contentStreamToItems(src: string): TextItem[] {
+  const items: TextItem[] = [];
+  const ops: any[] = [];
+  let size = 10;
+  let tlx = 0; // text line matrix origin
+  let tly = 0;
+  let cx = 0; // current position on the line
+  let leading = 0;
+  let i = 0;
+  const n = src.length;
+  const isWs = (c: string) => c === ' ' || c === '\n' || c === '\r' || c === '\t' || c === '\f' || c === '\0';
+  const isDelim = (c: string) => '()<>[]{}/%'.includes(c);
+
+  const show = (str: string) => {
+    if (!str) return;
+    items.push({ x: cx, y: tly, size, text: str });
+    cx += str.length * size * 0.5;
+  };
+  const newLine = (tx: number, ty: number) => {
+    tlx += tx;
+    tly += ty;
+    cx = tlx;
+  };
+
+  while (i < n) {
+    const c = src[i];
+    if (isWs(c)) { i++; continue; }
+    if (c === '%') { while (i < n && src[i] !== '\n' && src[i] !== '\r') i++; continue; }
+    if (c === '(') {
+      // literal string with nesting and escapes
+      let depth = 1;
+      const codes: number[] = [];
+      i++;
+      while (i < n && depth > 0) {
+        const ch = src[i];
+        if (ch === '\\') {
+          const nx = src[i + 1];
+          if (nx === undefined) break;
+          if (/[0-7]/.test(nx)) {
+            let oct = '';
+            let k = i + 1;
+            while (k < n && oct.length < 3 && /[0-7]/.test(src[k])) oct += src[k++];
+            codes.push(parseInt(oct, 8) & 0xff);
+            i = k;
+            continue;
+          }
+          const map: Record<string, number> = { n: 10, r: 13, t: 9, b: 8, f: 12, '(': 40, ')': 41, '\\': 92 };
+          if (nx === '\r' || nx === '\n') {
+            i += nx === '\r' && src[i + 2] === '\n' ? 3 : 2;
+            continue;
+          }
+          codes.push(map[nx] ?? nx.charCodeAt(0));
+          i += 2;
+          continue;
+        }
+        if (ch === '(') depth++;
+        if (ch === ')') {
+          depth--;
+          if (depth === 0) { i++; break; }
+        }
+        codes.push(ch.charCodeAt(0) & 0xff);
+        i++;
+      }
+      ops.push({ str: decodePdfBytes(codes) });
+      continue;
+    }
+    if (c === '<') {
+      if (src[i + 1] === '<') { ops.push('<<'); i += 2; continue; }
+      const end = src.indexOf('>', i);
+      const hex = src.slice(i + 1, end < 0 ? n : end).replace(/\s+/g, '');
+      const codes: number[] = [];
+      for (let k = 0; k < hex.length; k += 2) codes.push(parseInt((hex[k] + (hex[k + 1] || '0')), 16));
+      ops.push({ str: decodePdfBytes(codes) });
+      i = end < 0 ? n : end + 1;
+      continue;
+    }
+    if (c === '>' && src[i + 1] === '>') { ops.push('>>'); i += 2; continue; }
+    if (c === '[') { ops.push('['); i++; continue; }
+    if (c === ']') {
+      // collapse to an array
+      const arr: any[] = [];
+      while (ops.length && ops[ops.length - 1] !== '[') arr.unshift(ops.pop());
+      ops.pop();
+      ops.push({ arr });
+      i++;
+      continue;
+    }
+    if (c === '/') {
+      let k = i + 1;
+      while (k < n && !isWs(src[k]) && !isDelim(src[k])) k++;
+      ops.push({ name: src.slice(i + 1, k) });
+      i = k;
+      continue;
+    }
+    // number or operator
+    let k = i;
+    while (k < n && !isWs(src[k]) && !isDelim(src[k])) k++;
+    if (k === i) { i++; continue; }
+    const tok = src.slice(i, k);
+    i = k;
+    if (/^[+-]?(\d+\.?\d*|\.\d+)$/.test(tok)) { ops.push(Number(tok)); continue; }
+
+    const num = (back: number) => {
+      const v = ops[ops.length - back];
+      return typeof v === 'number' ? v : 0;
+    };
+    switch (tok) {
+      case 'BT': tlx = 0; tly = 0; cx = 0; break;
+      case 'Tf': size = Math.abs(num(1)) || size; break;
+      case 'TL': leading = num(1); break;
+      case 'Td': newLine(num(2), num(1)); break;
+      case 'TD': leading = -num(1); newLine(num(2), num(1)); break;
+      case 'Tm': tlx = num(2); tly = num(1); cx = tlx; break;
+      case 'T*': newLine(0, -leading); break;
+      case 'Tj': { const s = ops[ops.length - 1]; if (s?.str !== undefined) show(s.str); break; }
+      case "'": { newLine(0, -leading); const s = ops[ops.length - 1]; if (s?.str !== undefined) show(s.str); break; }
+      case '"': { newLine(0, -leading); const s = ops[ops.length - 1]; if (s?.str !== undefined) show(s.str); break; }
+      case 'TJ': {
+        const a = ops[ops.length - 1];
+        if (a?.arr) {
+          let buf = '';
+          for (const el of a.arr) {
+            if (el?.str !== undefined) buf += el.str;
+            else if (typeof el === 'number' && el < -200) buf += ' '; // big kerning gap = word space
+          }
+          show(buf);
+        }
+        break;
+      }
+      case 'BI': {
+        // inline image: skip its binary data up to "EI"
+        const ei = src.indexOf('EI', i);
+        i = ei < 0 ? n : ei + 2;
+        break;
+      }
+      default: break;
+    }
+    ops.length = 0;
+  }
+  return items;
+}
+
+/** Puts the text pieces into lines (top → bottom, left → right); a wide gap becomes 3 spaces (= column). */
+export function itemsToText(items: TextItem[]): string {
+  const rows: { y: number; parts: TextItem[] }[] = [];
+  for (const it of items) {
+    const tol = Math.max(2, it.size * 0.4);
+    let row = rows.find((r) => Math.abs(r.y - it.y) <= tol);
+    if (!row) { row = { y: it.y, parts: [] }; rows.push(row); }
+    row.parts.push(it);
+  }
+  rows.sort((a, b) => b.y - a.y);
+  return rows
+    .map((r) => {
+      r.parts.sort((a, b) => a.x - b.x);
+      let line = '';
+      let end = -Infinity;
+      for (const p of r.parts) {
+        const gap = p.x - end;
+        if (line) line += gap > p.size * 2 ? '   ' : gap > p.size * 0.15 ? ' ' : '';
+        line += p.text;
+        end = p.x + p.text.length * p.size * 0.5;
+      }
+      return line.replace(/\s+$/, '');
+    })
+    .join('\n');
+}
+
+/** 2) own reader with pdf-lib (tolerant loader): decodes each page's content streams and reads the text operators. */
+async function pdfLibText(filePath: string): Promise<string> {
+  try {
+    const modName = 'pdf-lib';
+    const lib: any = await import(modName);
+    const doc = await lib.PDFDocument.load(fs.readFileSync(filePath), { ignoreEncryption: true, throwOnInvalidObject: false });
+    const out: string[] = [];
+    for (const page of doc.getPages()) {
+      const contents = page.node.Contents();
+      const streams: any[] = [];
+      if (contents instanceof lib.PDFArray) {
+        for (let k = 0; k < contents.size(); k++) streams.push(contents.lookup(k));
+      } else if (contents) {
+        streams.push(contents);
+      }
+      let src = '';
+      for (const s of streams) {
+        try {
+          const bytes: Uint8Array =
+            s instanceof lib.PDFRawStream ? lib.decodePDFRawStream(s).decode() : typeof s?.getContents === 'function' ? s.getContents() : new Uint8Array();
+          src += Buffer.from(bytes).toString('latin1') + '\n';
+        } catch {
+          // stream with an unsupported filter: skip
+        }
+      }
+      out.push(itemsToText(contentStreamToItems(src)));
+    }
+    const text = out.join('\n\f\n').trim();
+    // fonts with their own glyph codes (Identity-H) give unreadable text → let OCR handle it
+    const letters = (text.match(/[A-Za-zÄÖÜäöüß0-9]/g) || []).length;
+    return letters >= 20 && letters / Math.max(1, text.replace(/\s/g, '').length) > 0.6 ? text : '';
+  } catch (err: any) {
+    console.warn('[Invoice reader] pdf-lib text read failed:', err?.message || err);
+    return '';
+  }
+}
+
 /**
  * Some PDFs have a broken cross-reference table ("bad XRef entry"): pdf-parse then reads nothing.
  * pdf-lib can still load them; it writes a clean COPY to the temp folder (the original file is not touched).
@@ -440,6 +676,15 @@ async function repairPdfCopy(filePath: string): Promise<string | null> {
 export async function readInvoicePdf(filePath: string, mimeType = 'application/pdf'): Promise<InvoicePdfReadResult> {
   let pages = await ocrService.extractPages(filePath, mimeType);
   let text = pages.map((p) => p.text || '').join('\n\f\n');
+  if (mimeType === 'application/pdf' && text.trim().length < 20) {
+    // broken PDF structure: poppler pdftotext → own pdf-lib reader → repaired copy through the normal reader
+    const fallback = pdftotextCli(filePath) || (await pdfLibText(filePath));
+    if (fallback.trim().length >= 20) {
+      console.log(`[Invoice reader] read with fallback reader (${fallback.length} chars)`);
+      pages = [{ page: 1, text: fallback, source: 'pdf_text' } as any];
+      text = fallback;
+    }
+  }
   if (mimeType === 'application/pdf' && text.trim().length < 20) {
     const fixed = await repairPdfCopy(filePath);
     if (fixed) {
