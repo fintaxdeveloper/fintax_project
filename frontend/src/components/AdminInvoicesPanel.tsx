@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Search, ChevronDown, ChevronRight, Send, FileText, RotateCcw, Paperclip, UploadCloud, X } from 'lucide-react';
+import { Search, ChevronDown, ChevronRight, Send, FileText, RotateCcw, Paperclip, UploadCloud, X, ScanText, Loader2 } from 'lucide-react';
 import type { Language } from '../translations';
 import { useAuth } from '../context/AuthContext';
 import { useSnackbar } from '../context/SnackbarContext';
@@ -40,6 +40,41 @@ interface AdminInvoice {
 const MAX_PDF_BYTES = 25 * 1024 * 1024;
 const isPdfFile = (f: File) => f.type === 'application/pdf' || /\.pdf$/i.test(f.name);
 const fileSize = (n: number) => (n >= 1024 * 1024 ? `${(n / (1024 * 1024)).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`);
+
+/** Fields read from a dropped invoice PDF (POST /admin/invoices/read-pdf) */
+interface PdfFields {
+  name: string | null;
+  issuer: string | null;
+  iban: string | null;
+  bic: string | null;
+  phone: string | null;
+  email: string | null;
+  amount: number | null;
+  currency: string;
+  invoice_date: string | null;
+  due_date: string | null;
+  invoice_number: string | null;
+  customer_number: string | null;
+}
+interface PdfRead {
+  fields: PdfFields;
+  source: string;
+  text: string;
+  matchedClient: string | null;
+}
+
+/** lower-case, no umlauts / company forms / punctuation — for matching client names inside the PDF text */
+const normName = (s: string) =>
+  ` ${String(s || '')
+    .toLowerCase()
+    .replace(/ä/g, 'ae')
+    .replace(/ö/g, 'oe')
+    .replace(/ü/g, 'ue')
+    .replace(/ß/g, 'ss')
+    .replace(/\b(gmbh|ug|ag|kg|ohg|gbr|mbh|ltd|llc|inc|fze|fzco|e\.?\s?k|e\.?\s?v|co)\b/g, ' ')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim()} `;
+const fmtIsoDate = (iso: string | null) => (iso && /^\d{4}-\d{2}-\d{2}$/.test(iso) ? `${iso.slice(8, 10)}.${iso.slice(5, 7)}.${iso.slice(0, 4)}` : '—');
 
 interface ClientOption {
   id: string;
@@ -122,6 +157,9 @@ export const AdminInvoicesPanel: React.FC<{
   const [formDue, setFormDue] = useState('');
   const [formFile, setFormFile] = useState<File | null>(null);
   const [dragOver, setDragOver] = useState(false);
+  const [pdfRead, setPdfRead] = useState<PdfRead | null>(null);
+  const [pdfReading, setPdfReading] = useState(false);
+  const readSeq = useRef(0);
   const fileInput = useRef<HTMLInputElement | null>(null);
   const [saving, setSaving] = useState(false);
 
@@ -237,6 +275,77 @@ export const AdminInvoicesPanel: React.FC<{
       return;
     }
     setFormFile(f);
+    readPdf(f);
+  };
+
+  /** Finds the client: customer number first, then the longest client name found in the PDF text. */
+  const matchClient = (fields: PdfFields, text: string): string | null => {
+    const num = String(fields.customer_number || '').replace(/^0+/, '');
+    if (num) {
+      const byNum = clients.find((c) => String(c.client_number || '').replace(/^0+/, '') === num);
+      if (byNum) return byNum.id;
+    }
+    const hay = normName(`${fields.name || ''} ${text}`);
+    let best: ClientOption | null = null;
+    for (const c of clients) {
+      const n = normName(c.name);
+      if (n.trim().length < 3) continue;
+      if (hay.includes(n) && (!best || n.length > normName(best.name).length)) best = c;
+    }
+    return best ? best.id : null;
+  };
+
+  /** OCR: read the dropped PDF and fill the empty form fields (nothing is saved). */
+  const readPdf = async (f: File, overwrite = false) => {
+    const seq = ++readSeq.current;
+    setPdfReading(true);
+    if (!overwrite) setPdfRead(null);
+    try {
+      const fd = new FormData();
+      fd.append('document', f, f.name);
+      const res = await fetch(`${API_BASE}/admin/invoices/read-pdf`, {
+        method: 'POST',
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+        body: fd,
+      });
+      const data = await res.json();
+      if (seq !== readSeq.current) return; // a newer file was dropped meanwhile
+      if (!res.ok || !data.success) throw new Error(data.error || 'Read failed');
+      const fields: PdfFields = data.fields;
+      const matchedClient = matchClient(fields, String(data.text || ''));
+      setPdfRead({ fields, source: String(data.source || ''), text: String(data.text || ''), matchedClient });
+      let filled = 0;
+      if (fields.amount && fields.amount > 0 && (overwrite || !formAmount)) {
+        setFormAmount(fields.amount.toFixed(2).replace('.', ','));
+        filled++;
+      }
+      if (fields.due_date && (overwrite || !formDue)) {
+        setFormDue(fields.due_date);
+        filled++;
+      }
+      if (fields.invoice_number && (overwrite || !formService.trim())) {
+        setFormService(`${isDe ? 'Rechnung' : 'Invoice'} ${fields.invoice_number}`);
+        filled++;
+      }
+      if (matchedClient && (overwrite || !formClient)) {
+        setFormClient(matchedClient);
+        filled++;
+      }
+      const nothing = !fields.amount && !fields.iban && !fields.name && !fields.invoice_date;
+      if (nothing) error(isDe ? 'Im PDF wurde kein lesbarer Text gefunden.' : 'No readable text was found in the PDF.');
+      else success(isDe ? `PDF gelesen · ${filled} Feld(er) ausgefüllt` : `PDF read · ${filled} field(s) filled`);
+    } catch (e: any) {
+      if (seq === readSeq.current) error(e.message || (isDe ? 'PDF konnte nicht gelesen werden.' : 'PDF could not be read.'));
+    } finally {
+      if (seq === readSeq.current) setPdfReading(false);
+    }
+  };
+
+  const clearFile = () => {
+    readSeq.current++;
+    setFormFile(null);
+    setPdfRead(null);
+    setPdfReading(false);
   };
 
   const previewFile = () => {
@@ -285,7 +394,7 @@ export const AdminInvoicesPanel: React.FC<{
       setFormService('');
       setFormAmount('');
       setFormDue('');
-      setFormFile(null);
+      clearFile();
       if (fileInput.current) fileInput.current.value = '';
       await load();
     } catch (e: any) {
@@ -698,7 +807,7 @@ export const AdminInvoicesPanel: React.FC<{
               <button type="button" onClick={previewFile} style={{ ...smallBtn(), padding: '0.2rem 0.5rem' }}>
                 {isDe ? 'Ansehen' : 'View'}
               </button>
-              <button type="button" aria-label={isDe ? 'Entfernen' : 'Remove'} onClick={() => setFormFile(null)} style={{ border: 'none', background: 'none', cursor: 'pointer', color: '#64748b', padding: 2, display: 'flex' }}>
+              <button type="button" aria-label={isDe ? 'Entfernen' : 'Remove'} onClick={clearFile} style={{ border: 'none', background: 'none', cursor: 'pointer', color: '#64748b', padding: 2, display: 'flex' }}>
                 <X size={16} />
               </button>
             </div>
@@ -742,6 +851,75 @@ export const AdminInvoicesPanel: React.FC<{
             </div>
           )}
         </div>
+        {formFile && (pdfReading || pdfRead) && (
+          <div style={{ border: '1px solid #c7d2fe', background: '#eef2ff', borderRadius: 10, padding: '0.7rem 0.8rem', fontSize: '0.75rem', color: '#1e293b' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 800, color: '#3730a3', marginBottom: 6 }}>
+              {pdfReading ? <Loader2 size={15} className="spin" style={{ animation: 'spin 1s linear infinite' }} /> : <ScanText size={15} />}
+              {pdfReading ? (isDe ? 'PDF wird gelesen (OCR) …' : 'Reading PDF (OCR) …') : isDe ? 'Aus dem PDF gelesen' : 'Read from the PDF'}
+              {!pdfReading && pdfRead?.source && (
+                <span style={{ marginLeft: 'auto', fontSize: '0.65rem', fontWeight: 700, color: '#6366f1', background: '#e0e7ff', borderRadius: 999, padding: '1px 7px' }}>
+                  {pdfRead.source === 'pdf_text' ? (isDe ? 'Text' : 'Text') : 'OCR'}
+                </span>
+              )}
+            </div>
+            {!pdfReading && pdfRead && (
+              <>
+                {(
+                  [
+                    [isDe ? 'Name' : 'Name', pdfRead.fields.name],
+                    [isDe ? 'Absender' : 'Issuer', pdfRead.fields.issuer],
+                    ['IBAN', pdfRead.fields.iban],
+                    ['BIC', pdfRead.fields.bic],
+                    [isDe ? 'Telefon' : 'Phone', pdfRead.fields.phone],
+                    ['E-Mail', pdfRead.fields.email],
+                    [
+                      isDe ? 'Betrag' : 'Amount',
+                      pdfRead.fields.amount != null
+                        ? `${pdfRead.fields.amount.toLocaleString(isDe ? 'de-DE' : 'en-GB', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${pdfRead.fields.currency === 'EUR' ? '€' : pdfRead.fields.currency}`
+                        : null,
+                    ],
+                    [isDe ? 'Rechnungsdatum' : 'Invoice date', pdfRead.fields.invoice_date ? fmtIsoDate(pdfRead.fields.invoice_date) : null],
+                    [isDe ? 'Fällig am' : 'Due date', pdfRead.fields.due_date ? fmtIsoDate(pdfRead.fields.due_date) : null],
+                    [isDe ? 'Rechnungs-Nr.' : 'Invoice no.', pdfRead.fields.invoice_number],
+                    [isDe ? 'Kunden-Nr.' : 'Customer no.', pdfRead.fields.customer_number],
+                  ] as [string, string | null][]
+                ).map(([label, value]) => (
+                  <div key={label} style={{ display: 'flex', gap: 8, padding: '2px 0', borderBottom: '1px dashed #c7d2fe' }}>
+                    <span style={{ width: 92, flexShrink: 0, color: '#64748b', fontWeight: 600 }}>{label}</span>
+                    <span
+                      style={{ fontWeight: 700, color: value ? '#0f172a' : '#cbd5e1', wordBreak: 'break-word', cursor: value ? 'copy' : 'default' }}
+                      title={value ? (isDe ? 'Klicken zum Kopieren' : 'Click to copy') : ''}
+                      onClick={() => {
+                        if (!value) return;
+                        navigator.clipboard?.writeText(value).then(
+                          () => success(isDe ? `${label} kopiert` : `${label} copied`),
+                          () => undefined
+                        );
+                      }}
+                    >
+                      {value || (isDe ? 'nicht gefunden' : 'not found')}
+                    </span>
+                  </div>
+                ))}
+                <div style={{ marginTop: 6, color: pdfRead.matchedClient ? '#15803d' : '#b45309', fontWeight: 700 }}>
+                  {pdfRead.matchedClient
+                    ? `${isDe ? 'Mandant erkannt' : 'Client matched'}: ${clients.find((c) => c.id === pdfRead.matchedClient)?.name || ''}`
+                    : isDe
+                      ? 'Mandant nicht erkannt – bitte oben wählen.'
+                      : 'Client not matched – please choose above.'}
+                </div>
+                <div style={{ display: 'flex', gap: 6, marginTop: 6 }}>
+                  <button type="button" onClick={() => formFile && readPdf(formFile, true)} style={{ ...smallBtn(), padding: '0.25rem 0.55rem' }}>
+                    {isDe ? 'Alle Werte übernehmen' : 'Apply all values'}
+                  </button>
+                </div>
+                <div style={{ marginTop: 6, color: '#64748b', fontSize: '0.68rem' }}>
+                  {isDe ? 'Bitte Werte vor dem Senden prüfen.' : 'Please check the values before sending.'}
+                </div>
+              </>
+            )}
+          </div>
+        )}
         <button type="button" disabled={saving} onClick={() => submitNew(true)} style={{ ...smallBtn('dark'), justifyContent: 'center', padding: '0.6rem', fontSize: '0.85rem' }}>
           <Send size={14} /> {isDe ? 'An Mandant senden' : 'Send to client'}
         </button>

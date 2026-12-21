@@ -22,6 +22,7 @@ import { bankStatementService } from './services/bankStatementService.js';
 import { bankAccountService } from './services/bankAccountService.js';
 import { cashEntryService, getCashCategories, checkCashEntryDate } from './services/cashEntryService.js';
 import { ocrService } from './services/ocrService.js';
+import { readInvoicePdf } from './services/invoicePdfReader.js';
 import { ollamaClient } from './services/ollamaClient.js';
 import { companyMasterDataService } from './services/companyMasterDataService.js';
 import { clientOverviewService } from './services/clientOverviewService.js';
@@ -7896,6 +7897,32 @@ app.get('/api/admin/invoices', async (_req, res) => {
   } catch (err: any) {
     console.error('[admin-invoices] error:', err);
     res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// Admin → Invoices: read a dropped PDF (digital text or OCR scan) and return name, IBAN, phone, amount, dates.
+// Nothing is saved here; the admin checks the values before sending the invoice.
+app.post('/api/admin/invoices/read-pdf', invoiceUpload.single('document'), async (req: AuthenticatedRequest, res) => {
+  const file = req.file;
+  try {
+    if (!file) return res.status(400).json({ success: false, error: 'No PDF received.' });
+    const head = Buffer.alloc(5);
+    const fd = fs.openSync(file.path, 'r');
+    try {
+      fs.readSync(fd, head, 0, 5, 0);
+    } finally {
+      fs.closeSync(fd);
+    }
+    if (head.toString('latin1') !== '%PDF-') {
+      return res.status(400).json({ success: false, error: 'Only PDF files can be read.' });
+    }
+    const result = await readInvoicePdf(file.path, 'application/pdf');
+    res.json({ success: true, ...result });
+  } catch (err: any) {
+    console.error('[admin-invoices] read-pdf error:', err);
+    res.status(500).json({ success: false, error: err.message || 'PDF could not be read.' });
+  } finally {
+    removeTempUpload(file);
   }
 });
 

@@ -70,3 +70,8 @@ backend/local_drive_test/
 storage_backup_*/
 testdata/pizza_amore_2026_06/
 *.pdf
+
+# Database dumps (client data) - never commit
+*.sql
+*.dump
+!backend/prisma/*.sql
