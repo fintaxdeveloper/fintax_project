@@ -48,6 +48,8 @@ interface PdfFields {
   name: string | null;
   issuer: string | null;
   iban: string | null;
+  /** false = IBAN found after an "IBAN" label, but its check digits are wrong */
+  iban_valid?: boolean | null;
   bic: string | null;
   phone: string | null;
   email: string | null;
@@ -901,6 +903,11 @@ export const AdminInvoicesPanel: React.FC<{
                     >
                       {value || (isDe ? 'nicht gefunden' : 'not found')}
                     </span>
+                    {label === 'IBAN' && value && pdfRead.fields.iban_valid === false && (
+                      <span style={{ marginLeft: 'auto', flexShrink: 0, color: '#b45309', fontWeight: 700 }} title={isDe ? 'Die Prüfziffer dieser IBAN stimmt nicht.' : 'The check digits of this IBAN are wrong.'}>
+                        ⚠ {isDe ? 'Prüfziffer falsch' : 'invalid check digits'}
+                      </span>
+                    )}
                   </div>
                 ))}
                 <div style={{ marginTop: 6, color: pdfRead.matchedClient ? '#15803d' : '#b45309', fontWeight: 700 }}>

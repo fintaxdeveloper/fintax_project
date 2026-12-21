@@ -6,12 +6,17 @@
  * Text comes from ocrService (digital PDF text first, Tesseract for scans). Parsing is pure
  * rule-based (no AI needed, works on the live server with ENABLE_AI=false).
  */
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
 import { ocrService } from './ocrService.js';
 
 export interface InvoicePdfFields {
   name: string | null;
   issuer: string | null;
   iban: string | null;
+  /** false = IBAN printed after an "IBAN" label but its check digits are wrong (typo / sample invoice) */
+  iban_valid: boolean | null;
   bic: string | null;
   phone: string | null;
   email: string | null;
@@ -54,6 +59,20 @@ function formatIban(iban: string): string {
 }
 
 /** Finds the first valid IBAN (mod-97 checked). Tolerates spaces and OCR O/0 mix-ups in the digit part. */
+/** IBAN written after an "IBAN" label, even if the mod-97 check fails (shown with a warning, never trusted silently). */
+export function findLabeledIban(text: string): string | null {
+  const m = text.toUpperCase().match(/\bIBAN\b\s*[:.]?\s*([A-Z]{2}\s?[\dO]{2}(?:\s?[A-Z0-9]{2,4}){3,8})/);
+  if (!m) return null;
+  let compact = m[1].replace(/\s+/g, '');
+  compact = compact.slice(0, 2) + compact.slice(2).replace(/O/g, '0');
+  const want = IBAN_LENGTHS[compact.slice(0, 2)];
+  if (want) {
+    if (compact.length < want) return null;
+    compact = compact.slice(0, want);
+  }
+  return compact.length >= 15 ? formatIban(compact) : null;
+}
+
 export function findIban(text: string): string | null {
   const up = text.toUpperCase();
   // check digits may come out of OCR as O (DEO2 …); fixed below and checked with mod-97
@@ -291,7 +310,8 @@ const SALUTATION = /^(herr|frau|firma|mr\.?|mrs\.?|ms\.?|z\.?\s*hd\.?|attn\.?)\s
 function looksLikeName(line: string): boolean {
   if (!line || line.length < 3 || line.length > 80) return false;
   if (/@|www\.|https?:/i.test(line)) return false;
-  if (/IBAN|BIC|USt|Steuer|Tel|Fax|Seite|Page|Rechnung|Invoice|Datum|Date|Betrag|Summe|Total|Pos\.?|Menge/i.test(line)) return false;
+  // \b: keywords only at the start of a word ("Muster" must not match "USt")
+  if (/\b(?:IBAN|BIC|USt|Steuer|Tel|Fax|Seite|Page|Rechnung|Invoice|Datum|Date|Betrag|Summe|Total|Pos\.?|Menge)/i.test(line)) return false;
   if (/\b\d{5}\b/.test(line)) return false; // PLZ + Ort
   if (/(str\.|straße|strasse|weg|platz|allee|street|road|\bstr\b)\s*\d/i.test(line)) return false;
   const letters = line.replace(/[^A-Za-zÄÖÜäöüß]/g, '').length;
@@ -379,11 +399,14 @@ export function findNames(text: string): { name: string | null; issuer: string |
 export function parseInvoiceText(text: string): InvoicePdfFields {
   const t = String(text || '').replace(/\r/g, '').replace(/\f/g, '\n');
   const { name, issuer } = findNames(t);
+  const validIban = findIban(t);
+  const looseIban = validIban ? null : findLabeledIban(t);
   const { invoice_date, due_date } = findDates(t);
   return {
     name,
     issuer,
-    iban: findIban(t),
+    iban: validIban ?? looseIban,
+    iban_valid: validIban ? true : looseIban ? false : null,
     bic: findBic(t),
     phone: findPhone(t),
     email: findEmail(t),
@@ -396,9 +419,47 @@ export function parseInvoiceText(text: string): InvoicePdfFields {
   };
 }
 
+/**
+ * Some PDFs have a broken cross-reference table ("bad XRef entry"): pdf-parse then reads nothing.
+ * pdf-lib can still load them; it writes a clean COPY to the temp folder (the original file is not touched).
+ */
+async function repairPdfCopy(filePath: string): Promise<string | null> {
+  try {
+    const modName = 'pdf-lib';
+    const lib: any = await import(modName);
+    const doc = await lib.PDFDocument.load(fs.readFileSync(filePath), { ignoreEncryption: true, throwOnInvalidObject: false });
+    const out = path.join(os.tmpdir(), `fintax_inv_repair_${Date.now()}_${Math.random().toString(36).slice(2, 8)}.pdf`);
+    fs.writeFileSync(out, Buffer.from(await doc.save({ useObjectStreams: false })));
+    return out;
+  } catch (err: any) {
+    console.warn('[Invoice reader] PDF could not be repaired:', err?.message || err);
+    return null;
+  }
+}
+
 export async function readInvoicePdf(filePath: string, mimeType = 'application/pdf'): Promise<InvoicePdfReadResult> {
-  const pages = await ocrService.extractPages(filePath, mimeType);
-  const text = pages.map((p) => p.text || '').join('\n\f\n');
+  let pages = await ocrService.extractPages(filePath, mimeType);
+  let text = pages.map((p) => p.text || '').join('\n\f\n');
+  if (mimeType === 'application/pdf' && text.trim().length < 20) {
+    const fixed = await repairPdfCopy(filePath);
+    if (fixed) {
+      try {
+        const retry = await ocrService.extractPages(fixed, mimeType);
+        const retryText = retry.map((p) => p.text || '').join('\n\f\n');
+        if (retryText.trim().length > text.trim().length) {
+          console.log(`[Invoice reader] read after repairing the PDF structure (${retryText.length} chars)`);
+          pages = retry;
+          text = retryText;
+        }
+      } finally {
+        try {
+          fs.unlinkSync(fixed);
+        } catch {
+          // ignore cleanup error
+        }
+      }
+    }
+  }
   const source = pages.find((p) => p.text)?.source || 'none';
   return {
     fields: parseInvoiceText(text),
