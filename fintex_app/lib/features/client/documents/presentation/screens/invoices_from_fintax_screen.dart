@@ -287,7 +287,9 @@ class _InvoicesFromFinTaxScreenState extends State<InvoicesFromFinTaxScreen> {
                                                       ? (isDe ? 'Mahnung' : 'Reminder')
                                                       : (isDe ? 'Überfällig' : 'Overdue');
                                                   final title = '$prefix: ${inv.invoiceNumber}';
-                                                  final subtitle = '${inv.amount.toStringAsFixed(2)} € • ${inv.getBadgeLabel(isDe)}';
+                                                  final subtitle = inv.isPartiallyPaid
+                                                      ? '${isDe ? 'Offen' : 'Open'} ${inv.remainingAmount.toStringAsFixed(2)} € • ${inv.getBadgeLabel(isDe)}'
+                                                      : '${inv.amount.toStringAsFixed(2)} € • ${inv.getBadgeLabel(isDe)}';
 
                                                   return Padding(
                                                     padding: const EdgeInsets.only(bottom: 8),
@@ -381,7 +383,9 @@ class _InvoicesFromFinTaxScreenState extends State<InvoicesFromFinTaxScreen> {
                                       onTap: () => _openDetail(inv),
                                       child: InvoiceItemCardWidget(
                                         title: inv.title,
-                                        subtitle: '${inv.invoiceNumber} · ${_dmy(inv.invoiceDate)}',
+                                        subtitle: inv.isPartiallyPaid
+                                            ? '${inv.invoiceNumber} · ${isDe ? 'bezahlt' : 'paid'} ${inv.paidAmount.toStringAsFixed(2)} € · ${isDe ? 'offen' : 'open'} ${inv.remainingAmount.toStringAsFixed(2)} €'
+                                            : '${inv.invoiceNumber} · ${_dmy(inv.invoiceDate)}',
                                         amount: '${inv.amount.toStringAsFixed(2)} €',
                                         dueDateBadge: inv.getBadgeLabel(isDe),
                                         badgeColor: _parseHex(inv.badgeBgColor),

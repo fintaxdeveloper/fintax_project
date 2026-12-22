@@ -185,7 +185,8 @@ class _InvoiceDetailScreenState extends State<InvoiceDetailScreen> {
       return;
     }
     final reference = _invoice.invoiceNumber;
-    final amountFormatted = '${_invoice.amount.toStringAsFixed(2)} €';
+    // Pay only what is still open (part payments already received are deducted).
+    final amountFormatted = '${_invoice.remainingAmount.toStringAsFixed(2)} €';
 
     showModalBottomSheet(
       context: context,
@@ -542,6 +543,12 @@ Betrag / Amount: $amountFormatted
                         const SizedBox(height: 20),
                       ],
 
+                      // Payments: paid so far / still open + history (part payments)
+                      if (_invoice.paidAmount > 0 || _invoice.payments.isNotEmpty) ...[
+                        _paymentsCard(isDe),
+                        const SizedBox(height: 20),
+                      ],
+
                       // Detail Card Table
                       Container(
                         padding: const EdgeInsets.all(18),
@@ -667,6 +674,85 @@ Betrag / Amount: $amountFormatted
           ),
         );
       },
+    );
+  }
+
+  Widget _paymentsCard(bool isDe) {
+    final total = _invoice.amount;
+    final paid = _invoice.paidAmount;
+    final rest = _invoice.remainingAmount;
+    final progress = total > 0 ? (paid / total).clamp(0.0, 1.0) : 0.0;
+    const green = Color(0xFF10B981);
+    const red = Color(0xFFEF4444);
+    Widget amountCol(String label, double value, Color color) => Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(label, style: const TextStyle(color: AppColors.textSecondary, fontSize: 11.5, fontWeight: FontWeight.w600)),
+              const SizedBox(height: 3),
+              Text('${value.toStringAsFixed(2)} €', style: TextStyle(color: color, fontSize: 15.5, fontWeight: FontWeight.w900)),
+            ],
+          ),
+        );
+    return Container(
+      padding: const EdgeInsets.all(18),
+      decoration: BoxDecoration(
+        color: AppColors.surface,
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: AppColors.border),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            isDe ? 'Zahlungen' : 'Payments',
+            style: const TextStyle(color: AppColors.textPrimary, fontSize: 15, fontWeight: FontWeight.w900),
+          ),
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              amountCol(isDe ? 'Rechnung' : 'Invoice', total, AppColors.textPrimary),
+              amountCol(isDe ? 'Bezahlt' : 'Paid', paid, green),
+              amountCol(isDe ? 'Noch offen' : 'Still open', rest, rest > 0 ? red : green),
+            ],
+          ),
+          const SizedBox(height: 12),
+          ClipRRect(
+            borderRadius: BorderRadius.circular(6),
+            child: LinearProgressIndicator(
+              value: progress,
+              minHeight: 8,
+              backgroundColor: red.withValues(alpha: 0.18),
+              valueColor: const AlwaysStoppedAnimation<Color>(green),
+            ),
+          ),
+          if (_invoice.payments.isNotEmpty) ...[
+            const SizedBox(height: 14),
+            ..._invoice.payments.map(
+              (p) => Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: Row(
+                  children: [
+                    const Icon(Icons.check_circle_rounded, color: green, size: 18),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(_dmy(p.paidOn), style: const TextStyle(color: AppColors.textPrimary, fontSize: 13, fontWeight: FontWeight.w700)),
+                          if (p.note != null)
+                            Text(p.note!, style: const TextStyle(color: AppColors.textSecondary, fontSize: 11.5)),
+                        ],
+                      ),
+                    ),
+                    Text('${p.amount.toStringAsFixed(2)} €', style: const TextStyle(color: green, fontSize: 13.5, fontWeight: FontWeight.w800)),
+                  ],
+                ),
+              ),
+            ),
+          ],
+        ],
+      ),
     );
   }
 

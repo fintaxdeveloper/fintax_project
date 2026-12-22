@@ -8247,6 +8247,38 @@ app.post('/api/admin/invoices/:id/status', async (req: AuthenticatedRequest, res
   }
 });
 
+// Part payments: FinTax records each payment; the client sees paid / still open in the app.
+app.post('/api/admin/invoices/:id/payments', async (req: AuthenticatedRequest, res) => {
+  try {
+    const raw = String(req.body?.amount ?? '').trim().replace(/\s/g, '');
+    // "1.000,50" / "1000,50" / "1000.50"
+    const normalized = raw.includes(',') ? raw.replace(/\./g, '').replace(',', '.') : raw;
+    const invoice = await fintaxInvoiceService.addPayment(
+      String(req.params.id),
+      { amount: parseFloat(normalized), paid_on: req.body?.paid_on, note: req.body?.note },
+      req.user?.email || req.user?.id || 'admin'
+    );
+    if (!invoice) return res.status(404).json({ success: false, error: 'Invoice not found.' });
+    res.json({ success: true, invoice });
+  } catch (err: any) {
+    res.status(400).json({ success: false, error: err.message });
+  }
+});
+
+app.delete('/api/admin/invoices/:id/payments/:paymentId', async (req: AuthenticatedRequest, res) => {
+  try {
+    const invoice = await fintaxInvoiceService.deletePayment(
+      String(req.params.id),
+      String(req.params.paymentId),
+      req.user?.email || req.user?.id || 'admin'
+    );
+    if (!invoice) return res.status(404).json({ success: false, error: 'Invoice not found.' });
+    res.json({ success: true, invoice });
+  } catch (err: any) {
+    res.status(400).json({ success: false, error: err.message });
+  }
+});
+
 // ==========================================
 // --- CLIENT CONTRACTS (vert, contract, upVert) ---
 // ==========================================

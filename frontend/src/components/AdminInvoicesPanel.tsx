@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Search, ChevronDown, ChevronRight, Send, FileText, RotateCcw, Paperclip, UploadCloud, X, ScanText, Loader2 } from 'lucide-react';
+import { Search, ChevronDown, ChevronRight, Send, FileText, RotateCcw, Paperclip, UploadCloud, X, ScanText, Loader2, Wallet, Trash2 } from 'lucide-react';
 import type { Language } from '../translations';
 import { useAuth } from '../context/AuthContext';
 import { useSnackbar } from '../context/SnackbarContext';
@@ -35,6 +35,17 @@ interface AdminInvoice {
   client_number?: string;
   has_attachment?: boolean;
   attachment_name?: string | null;
+  /** part payments recorded by FinTax */
+  paid_amount?: number;
+  remaining_amount?: number;
+  payments?: InvoicePayment[];
+}
+
+interface InvoicePayment {
+  id: string;
+  amount: number;
+  paid_on: string;
+  note?: string | null;
 }
 
 const MAX_PDF_BYTES = 25 * 1024 * 1024;
@@ -153,6 +164,11 @@ export const AdminInvoicesPanel: React.FC<{
   const [search, setSearch] = useState('');
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [moreOpenId, setMoreOpenId] = useState<string | null>(null);
+  // Part payments: open panel per invoice + its form
+  const [payOpenId, setPayOpenId] = useState<string | null>(null);
+  const [payAmount, setPayAmount] = useState('');
+  const [payDate, setPayDate] = useState('');
+  const [payNote, setPayNote] = useState('');
 
   const [clients, setClients] = useState<ClientOption[]>([]);
   const [formClient, setFormClient] = useState('');
@@ -264,6 +280,57 @@ export const AdminInvoicesPanel: React.FC<{
           ? isDe ? 'Wieder geöffnet' : 'Reopened'
           : STATUS_LABEL[kind as AdminStatus][isDe ? 'de' : 'en'];
       await post(`/admin/invoices/${encodeURIComponent(inv.id)}/status`, { status: kind }, `${inv.invoice_number}: ${label}`);
+    }
+    setBusyId(null);
+  };
+
+  const todayIso = () => {
+    const d = new Date();
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  };
+
+  const openPayments = (inv: AdminInvoice) => {
+    setMoreOpenId(null);
+    if (payOpenId === inv.id) {
+      setPayOpenId(null);
+      return;
+    }
+    setPayOpenId(inv.id);
+    const rest = Number(inv.remaining_amount ?? inv.amount);
+    setPayAmount(rest > 0 ? rest.toFixed(2).replace('.', ',') : '');
+    setPayDate(todayIso());
+    setPayNote('');
+  };
+
+  const addPayment = async (inv: AdminInvoice) => {
+    if (!payAmount.trim()) {
+      error(isDe ? 'Bitte einen Betrag eingeben.' : 'Please enter an amount.');
+      return;
+    }
+    setBusyId(inv.id);
+    const ok = await post(
+      `/admin/invoices/${encodeURIComponent(inv.id)}/payments`,
+      { amount: payAmount, paid_on: payDate, note: payNote.trim() },
+      isDe ? `${inv.invoice_number}: Zahlung erfasst` : `${inv.invoice_number}: payment recorded`
+    );
+    if (ok) {
+      setPayAmount('');
+      setPayNote('');
+    }
+    setBusyId(null);
+  };
+
+  const deletePayment = async (inv: AdminInvoice, p: InvoicePayment) => {
+    if (!window.confirm(isDe ? `Zahlung ${money(p.amount)} vom ${formatDate(p.paid_on)} löschen?` : `Delete payment ${money(p.amount)} of ${formatDate(p.paid_on)}?`)) return;
+    setBusyId(inv.id);
+    try {
+      const res = await fetch(`${API_BASE}/admin/invoices/${encodeURIComponent(inv.id)}/payments/${encodeURIComponent(p.id)}`, { method: 'DELETE', headers });
+      const data = await res.json();
+      if (!res.ok || !data.success) throw new Error(data.error || 'Action failed');
+      success(isDe ? 'Zahlung gelöscht' : 'Payment deleted');
+      await load();
+    } catch (e: any) {
+      error(e.message || 'Action failed');
     }
     setBusyId(null);
   };
@@ -452,7 +519,7 @@ export const AdminInvoicesPanel: React.FC<{
     const arr = Array.from(map.values())
       .filter((g) => g.shown.length > 0)
       .map((g) => {
-        const openAmount = g.all.filter((i) => isOpenStatus(i.admin_status)).reduce((s, i) => s + i.amount, 0);
+        const openAmount = g.all.filter((i) => isOpenStatus(i.admin_status)).reduce((s, i) => s + Number(i.remaining_amount ?? i.amount), 0);
         const worst = g.all.reduce<AdminInvoice | null>((w, i) => (!w || severity(i) > severity(w) ? i : w), null);
         const overdueCount = g.all.filter((i) => i.admin_status === 'OVERDUE' || i.admin_status === 'DUNNING').length;
         const maxDays = Math.max(0, ...g.all.map((i) => i.days_overdue));
@@ -665,8 +732,14 @@ export const AdminInvoicesPanel: React.FC<{
                     const col = STATUS_COLOR[i.admin_status];
                     const busy = busyId === i.id;
                     const closed = ['PAID', 'CREDITED', 'CANCELLED', 'OFFSET'].includes(i.admin_status);
+                    const paid = Number(i.paid_amount || 0);
+                    const rest = Number(i.remaining_amount ?? i.amount);
+                    const pays = i.payments || [];
+                    const canPay = !closed && i.admin_status !== 'DRAFT';
+                    const payOpen = payOpenId === i.id;
                     return (
-                      <div key={i.id} style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', padding: '0.6rem 1rem', borderTop: '1px solid #f8fafc', flexWrap: 'wrap', opacity: busy ? 0.6 : 1 }}>
+                      <React.Fragment key={i.id}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', padding: '0.6rem 1rem', borderTop: '1px solid #f8fafc', flexWrap: 'wrap', opacity: busy ? 0.6 : 1 }}>
                         <FileText size={15} color="#94a3b8" />
                         <div style={{ minWidth: 150, flex: '1 1 180px' }}>
                           <div style={{ fontWeight: 700, color: '#0f172a', fontSize: '0.82rem' }}>
@@ -681,7 +754,24 @@ export const AdminInvoicesPanel: React.FC<{
                             </span>
                           </div>
                         </div>
-                        <div style={{ fontWeight: 800, color: '#0f172a', fontSize: '0.85rem', minWidth: 90, textAlign: 'right' }}>{money(i.amount)}</div>
+                        <div style={{ minWidth: 110, textAlign: 'right' }}>
+                          <div style={{ fontWeight: 800, color: '#0f172a', fontSize: '0.85rem' }}>{money(i.amount)}</div>
+                          {paid > 0 && (
+                            <>
+                              <div style={{ fontSize: '0.68rem', fontWeight: 700, color: '#16a34a' }}>
+                                {isDe ? 'Bezahlt' : 'Paid'} {money(paid)}
+                              </div>
+                              {rest > 0 && (
+                                <div style={{ fontSize: '0.68rem', fontWeight: 700, color: '#dc2626' }}>
+                                  {isDe ? 'Offen' : 'Open'} {money(rest)}
+                                </div>
+                              )}
+                              <div style={{ height: 4, background: '#fee2e2', borderRadius: 4, marginTop: 2, overflow: 'hidden' }}>
+                                <div style={{ height: '100%', width: `${Math.min(100, (paid / Math.max(i.amount, 0.01)) * 100)}%`, background: '#16a34a' }} />
+                              </div>
+                            </>
+                          )}
+                        </div>
                         <span style={{ padding: '2px 8px', borderRadius: 6, background: col.bg, color: col.fg, border: `1px solid ${col.border}`, fontSize: '0.72rem', fontWeight: 800, minWidth: 80, textAlign: 'center' }}>
                           {statusText(i)}
                         </span>
@@ -720,6 +810,18 @@ export const AdminInvoicesPanel: React.FC<{
                               → {STAGE_LABEL[i.next_stage][isDe ? 'de' : 'en']}
                             </button>
                           )}
+                          {(canPay || pays.length > 0) && (
+                            <button
+                              type="button"
+                              disabled={busy}
+                              style={smallBtn(payOpen ? 'dark' : 'default')}
+                              title={isDe ? 'Teilzahlung erfassen / Zahlungen ansehen' : 'Record a part payment / see payments'}
+                              onClick={() => openPayments(i)}
+                            >
+                              <Wallet size={12} /> {isDe ? 'Zahlung' : 'Payment'}
+                              {pays.length > 0 ? ` (${pays.length})` : ''}
+                            </button>
+                          )}
                           {!closed && i.admin_status !== 'DRAFT' && (
                             <button type="button" disabled={busy} style={smallBtn('green')} onClick={() => act(i, 'PAID')}>
                               {isDe ? 'Bezahlt' : 'Paid'}
@@ -753,6 +855,57 @@ export const AdminInvoicesPanel: React.FC<{
                           )}
                         </div>
                       </div>
+                      {payOpen && (
+                        <div style={{ margin: '0 1rem 0.75rem 2.4rem', padding: '0.75rem', background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: '0.6rem', display: 'flex', flexDirection: 'column', gap: '0.6rem' }}>
+                          <div style={{ display: 'flex', gap: '1rem', flexWrap: 'wrap', fontSize: '0.78rem', fontWeight: 700 }}>
+                            <span style={{ color: '#0f172a' }}>{isDe ? 'Rechnungsbetrag' : 'Invoice amount'}: {money(i.amount)}</span>
+                            <span style={{ color: '#16a34a' }}>{isDe ? 'Bezahlt' : 'Paid'}: {money(paid)}</span>
+                            <span style={{ color: rest > 0 ? '#dc2626' : '#16a34a' }}>{isDe ? 'Offen' : 'Still open'}: {money(rest)}</span>
+                          </div>
+                          {pays.length === 0 ? (
+                            <div style={{ fontSize: '0.75rem', color: '#64748b' }}>{isDe ? 'Noch keine Zahlung erfasst.' : 'No payment recorded yet.'}</div>
+                          ) : (
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.25rem' }}>
+                              {pays.map((p) => (
+                                <div key={p.id} style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', fontSize: '0.78rem', background: '#ffffff', border: '1px solid #e2e8f0', borderRadius: '0.45rem', padding: '0.35rem 0.6rem' }}>
+                                  <span style={{ color: '#64748b', minWidth: 80 }}>{formatDate(p.paid_on)}</span>
+                                  <span style={{ fontWeight: 800, color: '#16a34a', minWidth: 90 }}>{money(p.amount)}</span>
+                                  <span style={{ color: '#475569', flex: 1 }}>{p.note || ''}</span>
+                                  <button
+                                    type="button"
+                                    disabled={busy}
+                                    onClick={() => deletePayment(i, p)}
+                                    title={isDe ? 'Zahlung löschen' : 'Delete payment'}
+                                    style={{ border: 'none', background: 'transparent', cursor: 'pointer', color: '#94a3b8', padding: 2 }}
+                                  >
+                                    <Trash2 size={14} />
+                                  </button>
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                          {canPay && (
+                            <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', alignItems: 'flex-end' }}>
+                              <label style={{ fontSize: '0.7rem', fontWeight: 700, color: '#475569' }}>
+                                {isDe ? 'Betrag (EUR)' : 'Amount (EUR)'}
+                                <input value={payAmount} onChange={(e) => setPayAmount(e.target.value)} inputMode="decimal" placeholder="0,00" style={{ ...inputStyle, marginTop: 3, width: 120 }} />
+                              </label>
+                              <label style={{ fontSize: '0.7rem', fontWeight: 700, color: '#475569' }}>
+                                {isDe ? 'Bezahlt am' : 'Paid on'}
+                                <input type="date" value={payDate} onChange={(e) => setPayDate(e.target.value)} style={{ ...inputStyle, marginTop: 3, width: 150 }} />
+                              </label>
+                              <label style={{ fontSize: '0.7rem', fontWeight: 700, color: '#475569', flex: '1 1 160px' }}>
+                                {isDe ? 'Notiz (optional)' : 'Note (optional)'}
+                                <input value={payNote} onChange={(e) => setPayNote(e.target.value)} placeholder={isDe ? 'z. B. Überweisung' : 'e.g. bank transfer'} style={{ ...inputStyle, marginTop: 3 }} />
+                              </label>
+                              <button type="button" disabled={busy} style={{ ...smallBtn('green'), padding: '0.5rem 0.9rem' }} onClick={() => addPayment(i)}>
+                                {isDe ? 'Zahlung speichern' : 'Save payment'}
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      )}
+                      </React.Fragment>
                     );
                   })}
                 </div>

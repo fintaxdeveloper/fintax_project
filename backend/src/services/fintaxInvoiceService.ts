@@ -24,7 +24,25 @@ export interface FinTaxInvoiceRecord {
   dunning_stage?: number | null;
   created_at?: string;
   updated_at?: string;
+  /** Sum of the part payments recorded by FinTax */
+  paid_amount?: number;
+  /** Still to pay (0 when paid or closed) */
+  remaining_amount?: number;
+  payments?: InvoicePayment[];
 }
+
+/** One (part) payment the client made on an invoice, recorded by FinTax staff. */
+export interface InvoicePayment {
+  id: string;
+  invoice_id: string;
+  amount: number;
+  paid_on: string; // YYYY-MM-DD
+  note?: string | null;
+  created_by?: string | null;
+  created_at?: string;
+}
+
+const round2 = (n: number) => Math.round(n * 100) / 100;
 
 export type AdminInvoiceStatus = 'DRAFT' | 'OPEN' | 'OVERDUE' | 'DUNNING' | 'PAID' | 'CREDITED' | 'CANCELLED' | 'OFFSET';
 
@@ -138,6 +156,10 @@ export interface FinTaxInvoicesSummary {
   action_needed_invoices: FinTaxInvoiceView[];
 }
 
+function sumPayments(list?: InvoicePayment[] | null): number {
+  return round2((list || []).reduce((t, p) => t + Number(p.amount || 0), 0));
+}
+
 let tableInitialized = false;
 
 export const fintaxInvoiceService = {
@@ -172,6 +194,16 @@ export const fintaxInvoiceService = {
         ALTER TABLE fintax_invoices ADD COLUMN IF NOT EXISTS dunning_changed_at TIMESTAMP;
         ALTER TABLE fintax_invoices ADD COLUMN IF NOT EXISTS created_by VARCHAR(64);
         ALTER TABLE fintax_invoices ADD COLUMN IF NOT EXISTS attachment_name VARCHAR(255);
+        CREATE TABLE IF NOT EXISTS fintax_invoice_payments (
+          id VARCHAR(64) PRIMARY KEY,
+          invoice_id VARCHAR(64) NOT NULL,
+          amount NUMERIC(12,2) NOT NULL,
+          paid_on DATE NOT NULL,
+          note TEXT,
+          created_by VARCHAR(64),
+          created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        );
+        CREATE INDEX IF NOT EXISTS idx_fintax_inv_pay_invoice ON fintax_invoice_payments(invoice_id);
       `);
       tableInitialized = true;
     } catch (err: any) {
@@ -181,6 +213,9 @@ export const fintaxInvoiceService = {
 
   computeStatus(inv: FinTaxInvoiceRecord, now = new Date()): FinTaxInvoiceView {
     const amt = Number(inv.amount || 0);
+    const paidAmount = round2(Number(inv.paid_amount || 0));
+    const isClosedRec = CLOSED_STATUSES.includes(String(inv.record_status || 'SENT').toUpperCase());
+    const remaining = inv.is_paid || isClosedRec ? 0 : round2(Math.max(amt - paidAmount, 0));
     const dueDate = new Date(inv.due_date);
     const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
     const dueMidnight = new Date(dueDate.getFullYear(), dueDate.getMonth(), dueDate.getDate());
@@ -312,9 +347,21 @@ export const fintaxInvoiceService = {
       bannerEn = undefined;
     }
 
+    // Part payment received, rest still open: say so in the banner (amounts in EUR).
+    if (!isClosed && !inv.is_paid && paidAmount > 0) {
+      const partDe = `Teilzahlung erhalten: ${money(paidAmount)} von ${money(amt)}. Noch offen: ${money(remaining)}.`;
+      const partEn = `Part payment received: ${money(paidAmount)} of ${money(amt)}. Still open: ${money(remaining)}.`;
+      bannerDe = bannerDe ? `${partDe} ${bannerDe}` : partDe;
+      bannerEn = bannerEn ? `${partEn} ${bannerEn}` : partEn;
+      if (!bannerType) bannerType = 'amber';
+    }
+
     return {
       ...inv,
       amount: amt,
+      paid_amount: paidAmount,
+      remaining_amount: remaining,
+      payments: inv.payments || [],
       status,
       days_overdue: daysOverdue,
       due_in_days: dueInDays,
@@ -465,6 +512,7 @@ export const fintaxInvoiceService = {
        ORDER BY due_date ASC`,
       [clientId]
     );
+    const payMap = await this.paymentsFor(res.rows.map((r: any) => r.id));
 
     const now = new Date();
     const invoices: FinTaxInvoiceView[] = res.rows.map((row: any) =>
@@ -487,6 +535,8 @@ export const fintaxInvoiceService = {
           push_notified_reminder: row.push_notified_reminder,
           record_status: row.record_status,
           dunning_stage: row.dunning_stage,
+          payments: payMap.get(row.id) || [],
+          paid_amount: sumPayments(payMap.get(row.id)),
         },
         now
       )
@@ -503,7 +553,7 @@ export const fintaxInvoiceService = {
       if (inv.status === 'PAID') {
         if (!CLOSED_STATUSES.includes(String(inv.record_status || '').toUpperCase())) paidCount++;
       } else {
-        stillToPay += inv.amount;
+        stillToPay += Number(inv.remaining_amount ?? inv.amount);
         if (inv.status === 'OPEN') {
           openCount++;
         } else if (inv.status === 'OVERDUE') {
@@ -525,7 +575,7 @@ export const fintaxInvoiceService = {
     )[0];
     if (urgentInv) {
       const stage = Number(urgentInv.dunning_stage || 0);
-      const amt = money(urgentInv.amount);
+      const amt = money(Number(urgentInv.remaining_amount ?? urgentInv.amount));
       const textDe =
         stage > 0
           ? `${urgentInv.dunning_stage_label_de} zur Rechnung ${urgentInv.invoice_number}: bitte zahlen Sie ${amt} umgehend.`
@@ -587,6 +637,7 @@ export const fintaxInvoiceService = {
     );
     if (res.rows.length === 0) return null;
     const row = res.rows[0];
+    const payments = (await this.paymentsFor([row.id])).get(row.id) || [];
     return this.computeStatus({
       id: row.id,
       client_id: row.client_id,
@@ -603,6 +654,8 @@ export const fintaxInvoiceService = {
       pdf_path: row.pdf_path,
       record_status: row.record_status,
       dunning_stage: row.dunning_stage,
+      payments,
+      paid_amount: sumPayments(payments),
     });
   },
 
@@ -649,6 +702,12 @@ export const fintaxInvoiceService = {
       client_number: row.client_number || undefined,
       has_attachment: Boolean(row.pdf_path),
       attachment_name: row.attachment_name || null,
+      payments: row.payments || [],
+      paid_amount: sumPayments(row.payments),
+      remaining_amount:
+        admin_status === 'PAID' || CLOSED_STATUSES.includes(recordStatus)
+          ? 0
+          : round2(Math.max(Number(row.amount || 0) - sumPayments(row.payments), 0)),
     };
   },
 
@@ -665,7 +724,11 @@ export const fintaxInvoiceService = {
        ORDER BY i.due_date ASC`
     );
     const now = new Date();
-    return { invoices: res.rows.map((r: any) => this.toAdminView(r, now)), settings: invoiceSettings() };
+    const payMap = await this.paymentsFor(res.rows.map((r: any) => r.id));
+    return {
+      invoices: res.rows.map((r: any) => this.toAdminView({ ...r, payments: payMap.get(r.id) || [] }, now)),
+      settings: invoiceSettings(),
+    };
   },
 
   async getAdminRow(id: string): Promise<any | null> {
@@ -677,7 +740,93 @@ export const fintaxInvoiceService = {
        FROM fintax_invoices WHERE id = $1`,
       [id]
     );
-    return res.rows[0] || null;
+    const row = res.rows[0];
+    if (!row) return null;
+    row.payments = (await this.paymentsFor([id])).get(id) || [];
+    return row;
+  },
+
+  /** Payments per invoice id (oldest first). */
+  async paymentsFor(ids: string[]): Promise<Map<string, InvoicePayment[]>> {
+    const map = new Map<string, InvoicePayment[]>();
+    if (!ids.length) return map;
+    try {
+      const r = await pool.query(
+        `SELECT id, invoice_id, amount, to_char(paid_on, 'YYYY-MM-DD') AS paid_on, note, created_by, created_at
+         FROM fintax_invoice_payments WHERE invoice_id = ANY($1::varchar[])
+         ORDER BY paid_on ASC, created_at ASC`,
+        [ids]
+      );
+      for (const p of r.rows) {
+        const list = map.get(p.invoice_id) || [];
+        list.push({ ...p, amount: Number(p.amount || 0) });
+        map.set(p.invoice_id, list);
+      }
+    } catch (e: any) {
+      console.warn('[FinTaxInvoiceService] payments read warning:', e?.message);
+    }
+    return map;
+  },
+
+  /** Sets paid / unpaid from the recorded payments: fully paid -> Paid (paid date = last payment). */
+  async syncPaidFromPayments(id: string, by: string): Promise<void> {
+    const row = await this.getAdminRow(id);
+    if (!row) return;
+    const total = sumPayments(row.payments);
+    const amount = round2(Number(row.amount || 0));
+    if (total >= amount && amount > 0) {
+      const last = row.payments[row.payments.length - 1];
+      await pool.query(
+        `UPDATE fintax_invoices SET is_paid = TRUE, paid_at = $2, paid_by = $3, updated_at = NOW() WHERE id = $1`,
+        [id, last?.paid_on ? `${last.paid_on}T12:00:00` : new Date().toISOString(), by]
+      );
+    } else if (row.is_paid && row.payments.length > 0) {
+      // A payment was removed: the invoice is open again.
+      await pool.query(
+        `UPDATE fintax_invoices SET is_paid = FALSE, paid_at = NULL, paid_by = NULL, updated_at = NOW() WHERE id = $1`,
+        [id]
+      );
+    }
+  },
+
+  /** Record a (part) payment. The amount may not exceed what is still open. */
+  async addPayment(
+    id: string,
+    input: { amount: number; paid_on?: string; note?: string },
+    by = 'admin'
+  ): Promise<AdminInvoiceView | null> {
+    await this.initTables();
+    const row = await this.getAdminRow(id);
+    if (!row) return null;
+    const view = this.toAdminView(row);
+    if (view.admin_status === 'DRAFT') throw new Error('Send the invoice first, then record payments.');
+    if (['PAID', 'CREDITED', 'CANCELLED', 'OFFSET'].includes(view.admin_status)) {
+      throw new Error('This invoice is already closed (paid / credited / cancelled / offset).');
+    }
+    const amount = round2(Number(input.amount));
+    if (!Number.isFinite(amount) || amount <= 0) throw new Error('Enter an amount greater than 0.');
+    const open = Number(view.remaining_amount || 0);
+    if (amount > open + 0.001) throw new Error(`The amount is higher than the open amount (${money(open)}).`);
+    const paidOn = /^\d{4}-\d{2}-\d{2}$/.test(String(input.paid_on || '')) ? String(input.paid_on) : new Date().toISOString().slice(0, 10);
+    const pid = `fpay_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    await pool.query(
+      `INSERT INTO fintax_invoice_payments (id, invoice_id, amount, paid_on, note, created_by) VALUES ($1, $2, $3, $4, $5, $6)`,
+      [pid, id, amount, paidOn, input.note ? String(input.note).slice(0, 500) : null, by]
+    );
+    await this.syncPaidFromPayments(id, by);
+    console.log(`[Invoices] ${row.invoice_number}: payment ${amount.toFixed(2)} EUR on ${paidOn}`);
+    const after = await this.getAdminRow(id);
+    return after ? this.toAdminView(after) : null;
+  },
+
+  /** Remove a wrongly recorded payment. */
+  async deletePayment(id: string, paymentId: string, by = 'admin'): Promise<AdminInvoiceView | null> {
+    await this.initTables();
+    const r = await pool.query(`DELETE FROM fintax_invoice_payments WHERE id = $1 AND invoice_id = $2`, [paymentId, id]);
+    if (r.rowCount === 0) throw new Error('Payment not found.');
+    await this.syncPaidFromPayments(id, by);
+    const after = await this.getAdminRow(id);
+    return after ? this.toAdminView(after) : null;
   },
 
   /** Next free number R-<year>-<nnn> */

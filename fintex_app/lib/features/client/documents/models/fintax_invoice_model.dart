@@ -1,3 +1,23 @@
+/// One (part) payment FinTax recorded on an invoice.
+class FinTaxInvoicePayment {
+  final String id;
+  final double amount;
+  final String paidOn; // YYYY-MM-DD
+  final String? note;
+
+  FinTaxInvoicePayment({required this.id, required this.amount, required this.paidOn, this.note});
+
+  factory FinTaxInvoicePayment.fromJson(Map<String, dynamic> json) {
+    final n = (json['note'] ?? '').toString().trim();
+    return FinTaxInvoicePayment(
+      id: json['id']?.toString() ?? '',
+      amount: (json['amount'] as num?)?.toDouble() ?? double.tryParse('${json['amount']}') ?? 0.0,
+      paidOn: json['paid_on']?.toString() ?? '',
+      note: n.isEmpty ? null : n,
+    );
+  }
+}
+
 class FinTaxInvoice {
   final String id;
   final String clientId;
@@ -24,6 +44,14 @@ class FinTaxInvoice {
   final String? paymentIban;
   final String? paymentBic;
   final String? paymentBank;
+  /// Sum of the part payments so far
+  final double paidAmount;
+  /// Still to pay (0 when paid / closed)
+  final double remainingAmount;
+  final List<FinTaxInvoicePayment> payments;
+
+  /// Some money received, rest still open.
+  bool get isPartiallyPaid => !isPaid && !isClosed && paidAmount > 0 && remainingAmount > 0;
 
   /// Credited / cancelled / offset – nothing to pay.
   bool get isClosed => computedStatus == 'OTHER';
@@ -54,7 +82,10 @@ class FinTaxInvoice {
     this.paymentIban,
     this.paymentBic,
     this.paymentBank,
-  });
+    this.paidAmount = 0.0,
+    double? remainingAmount,
+    this.payments = const [],
+  }) : remainingAmount = remainingAmount ?? (isPaid ? 0.0 : amount);
 
   String getBadgeLabel(bool isDe) => isDe ? badgeLabelDe : badgeLabelEn;
   String? getAlertBanner(bool isDe) => isDe ? alertBannerDe : alertBannerEn;
@@ -91,6 +122,12 @@ class FinTaxInvoice {
       paymentIban: opt(pay['iban']),
       paymentBic: opt(pay['bic']),
       paymentBank: opt(pay['bank']),
+      paidAmount: (json['paid_amount'] as num?)?.toDouble() ?? 0.0,
+      remainingAmount: (json['remaining_amount'] as num?)?.toDouble(),
+      payments: (json['payments'] as List<dynamic>? ?? [])
+          .whereType<Map>()
+          .map((e) => FinTaxInvoicePayment.fromJson(Map<String, dynamic>.from(e)))
+          .toList(),
     );
   }
 }
