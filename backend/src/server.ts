@@ -27,6 +27,7 @@ import { registerMessageRoutes } from './services/messageService.js';
 import { ollamaClient } from './services/ollamaClient.js';
 import { companyMasterDataService } from './services/companyMasterDataService.js';
 import { clientOverviewService } from './services/clientOverviewService.js';
+import { clientImportService } from './services/clientImportService.js';
 import { clientTodoService } from './services/clientTodoService.js';
 import { clientCrmService } from './services/clientCrmService.js';
 import { clientCalendarService } from './services/clientCalendarService.js';
@@ -6459,6 +6460,42 @@ app.post('/api/admin/client-overview/:clientId/archive', async (req, res) => {
 app.patch('/api/admin/client-overview-settings', (req, res) => {
   const next = clientOverviewService.setDunningThreshold(Number(req.body?.dunning_threshold || 2));
   return res.json({ ok: true, dunning_threshold: next });
+});
+
+// ==========================================
+// --- ADMIN CLIENT IMPORT CENTER ---
+// ==========================================
+app.post('/api/admin/client-import/preview', async (req, res) => {
+  try {
+    const result = await clientImportService.preview(req.body?.rows, {
+      defaultPassword: req.body?.defaultPassword,
+      autoGeneratePasswords: Boolean(req.body?.autoGeneratePasswords),
+    });
+    if (!result.ok) return res.status(400).json(result);
+    return res.json(result);
+  } catch (err: any) {
+    console.error('[POST /api/admin/client-import/preview] Error:', err);
+    return res.status(500).json({ ok: false, error: err?.message || 'Failed to validate import rows' });
+  }
+});
+
+app.post('/api/admin/client-import/commit', async (req: AuthenticatedRequest, res) => {
+  try {
+    const ip = req.ip || req.socket.remoteAddress || '127.0.0.1';
+    const result = await clientImportService.commit(
+      req.body?.rows,
+      {
+        defaultPassword: req.body?.defaultPassword,
+        autoGeneratePasswords: Boolean(req.body?.autoGeneratePasswords),
+      },
+      { adminId: req.user?.id, ip }
+    );
+    if (!result.ok) return res.status(400).json(result);
+    return res.json(result);
+  } catch (err: any) {
+    console.error('[POST /api/admin/client-import/commit] Error:', err);
+    return res.status(500).json({ ok: false, error: err?.message || 'Failed to import clients' });
+  }
 });
 
 // ==========================================

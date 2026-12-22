@@ -17,12 +17,13 @@ import {
   CalendarClock,
   CalendarDays,
   MessageSquare,
+  Upload,
   X,
 } from 'lucide-react';
 
 export type ClientTabType = 'OVERVIEW' | 'FORMATION' | 'ACCOUNTING' | 'PAYROLL' | 'CORRESPONDENCE' | 'VAULT';
 
-export type AdminTabType = 'CLIENT_OVERVIEW' | 'TODOS' | 'CRM' | 'CALENDAR' | 'CONTRACTS' | 'CORRESPONDENCE' | 'BOOKKEEPING' | 'PAYROLL' | 'USERS' | 'ASSIGNMENTS' | 'DELETIONS' | 'FOLDERS' | 'AUDIT' | 'COMPANY_DETAILS' | 'INVOICES' | 'MESSAGES';
+export type AdminTabType = 'CLIENT_OVERVIEW' | 'CLIENT_IMPORT' | 'TODOS' | 'CRM' | 'CALENDAR' | 'CONTRACTS' | 'CORRESPONDENCE' | 'BOOKKEEPING' | 'PAYROLL' | 'USERS' | 'ASSIGNMENTS' | 'DELETIONS' | 'FOLDERS' | 'AUDIT' | 'COMPANY_DETAILS' | 'INVOICES' | 'MESSAGES';
 
 interface SidebarProps {
   lang: Language;
@@ -248,6 +249,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
               active={adminTab === 'CLIENT_OVERVIEW'}
               collapsed={collapsed}
               onClick={() => handleAdminTab('CLIENT_OVERVIEW')}
+            />
+            <NavItem
+              icon={<Upload size={18} />}
+              label={lang === 'de' ? 'Mandanten-Import-Center' : 'Client Import Center'}
+              active={adminTab === 'CLIENT_IMPORT'}
+              collapsed={collapsed}
+              onClick={() => handleAdminTab('CLIENT_IMPORT')}
             />
             <NavItem
               icon={<CalendarClock size={18} />}

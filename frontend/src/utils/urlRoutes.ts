@@ -31,6 +31,7 @@ export const STAFF_TAB_SLUG: Record<StaffTabType, string> = {
 
 export const ADMIN_TAB_SLUG: Record<AdminTabType, string> = {
   CLIENT_OVERVIEW: 'clients',
+  CLIENT_IMPORT: 'client-import',
   TODOS: 'todos',
   CRM: 'crm',
   CALENDAR: 'calendar',

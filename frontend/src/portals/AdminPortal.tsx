@@ -6,6 +6,7 @@ import { FileExplorer } from '../components/FileExplorer';
 import { AdminClientWorkspace } from '../components/AdminClientWorkspace';
 import { AdminCompanyDetailsPanel } from '../components/AdminCompanyDetailsPanel';
 import { AdminClientOverviewPanel } from '../components/AdminClientOverviewPanel';
+import { AdminClientImportPanel } from '../components/AdminClientImportPanel';
 import { AdminTodosPanel } from '../components/AdminTodosPanel';
 import { AdminCrmPanel } from '../components/AdminCrmPanel';
 import { AdminCalendarPanel } from '../components/AdminCalendarPanel';
@@ -1676,6 +1677,14 @@ export const AdminPortal: React.FC<{
             if (matched) setSelectedClientForTree(matched);
             setActiveTab('FOLDERS');
           }}
+        />
+      )}
+
+      {/* TAB: CLIENT IMPORT CENTER */}
+      {activeTab === 'CLIENT_IMPORT' && (
+        <AdminClientImportPanel
+          lang={lang}
+          onOpenClientOverview={() => setActiveTab('CLIENT_OVERVIEW')}
         />
       )}
 
