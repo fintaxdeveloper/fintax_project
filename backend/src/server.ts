@@ -194,9 +194,12 @@ const storageConfig = multer.diskStorage({
   },
 });
 
+// Max size of one uploaded document (bank statements are often big scans). Set UPLOAD_MAX_MB in .env to change.
+const UPLOAD_MAX_MB = Math.max(1, Number(process.env.UPLOAD_MAX_MB) || 50);
+
 const upload = multer({
   storage: storageConfig,
-  limits: { fileSize: 25 * 1024 * 1024 }, // 25 MB max
+  limits: { fileSize: UPLOAD_MAX_MB * 1024 * 1024 },
 });
 
 // 1. Health Check
@@ -8303,6 +8306,26 @@ app.post('/api/contracts/seed-demo', async (req: AuthenticatedRequest, res) => {
   } catch (err: any) {
     res.status(500).json({ success: false, error: err.message });
   }
+});
+
+// Last error handler: upload errors (file too big …) come back as JSON instead of Express' HTML "Internal Server Error" page.
+app.use((err: any, req: express.Request, res: express.Response, next: express.NextFunction) => {
+  if (res.headersSent) return next(err);
+  if (err instanceof multer.MulterError) {
+    if (err.code === 'LIMIT_FILE_SIZE') {
+      const isInvoice = req.path.startsWith('/api/admin/invoices');
+      const maxMb = isInvoice ? 25 : req.path.includes('payslip') ? 50 : UPLOAD_MAX_MB;
+      return res.status(413).json({
+        success: false,
+        code: 'FILE_TOO_LARGE',
+        max_mb: maxMb,
+        error: `Datei zu groß (max. ${maxMb} MB). / File too large (max ${maxMb} MB).`,
+      });
+    }
+    return res.status(400).json({ success: false, code: err.code, error: `Upload error: ${err.message}` });
+  }
+  console.error('[server] unhandled error:', req.method, req.path, err);
+  res.status(500).json({ success: false, error: 'Internal server error' });
 });
 
 app.listen(PORT, async () => {

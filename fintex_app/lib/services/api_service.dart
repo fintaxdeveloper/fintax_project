@@ -494,6 +494,9 @@ class ApiService {
     }
   }
 
+  /// Max size of one document upload; same as UPLOAD_MAX_MB on the server (default 50 MB).
+  static const int maxUploadBytes = 50 * 1024 * 1024;
+
   static Future<Map<String, dynamic>> uploadDocument({
     required String filename,
     required String category,
@@ -504,6 +507,14 @@ class ApiService {
     int? year,
     int? month,
   }) async {
+    // check the size first: the server refuses bigger files, no need to send them for minutes
+    if (bytes.length > maxUploadBytes) {
+      final mb = (bytes.length / (1024 * 1024)).toStringAsFixed(1);
+      return {
+        'success': false,
+        'error': 'Datei zu groß ($mb MB, max. ${maxUploadBytes ~/ (1024 * 1024)} MB). / File too large ($mb MB, max ${maxUploadBytes ~/ (1024 * 1024)} MB).',
+      };
+    }
     try {
       final backendCategory = _mapCategoryForBackend(category);
       final request = http.MultipartRequest('POST', Uri.parse('$baseUrl/documents/upload'));
@@ -525,17 +536,33 @@ class ApiService {
       request.files.add(http.MultipartFile.fromBytes('document', bytes, filename: filename));
 
       final response = await _sendMultipart(request);
-      final data = jsonDecode(response.body);
+      // the server may answer with an HTML error page (proxy / crash): do not fail on jsonDecode
+      dynamic data;
+      try {
+        data = jsonDecode(response.body);
+      } catch (_) {
+        data = null;
+      }
       final ok = response.statusCode == 201 || response.statusCode == 200;
       DocumentItem? doc;
       if (ok && data is Map && data['document'] is Map<String, dynamic>) {
         doc = DocumentItem.fromJson(data['document']);
       }
+      String? error;
+      if (!ok) {
+        if (data is Map && data['error'] != null) {
+          error = data['error'].toString();
+        } else if (response.statusCode == 413) {
+          error = 'Datei zu groß (max. ${maxUploadBytes ~/ (1024 * 1024)} MB). / File too large.';
+        } else {
+          error = 'Upload fehlgeschlagen (${response.statusCode}). / Upload failed (${response.statusCode}).';
+        }
+      }
       return {
         'success': ok,
         'data': data,
         'document': doc,
-        'error': ok ? null : (data is Map ? data['error'] : 'Upload fehlgeschlagen (${response.statusCode})'),
+        'error': error,
       };
     } catch (e) {
       return {'success': false, 'error': 'Upload-Fehler: $e'};

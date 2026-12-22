@@ -33,7 +33,8 @@ Future<String?> showBankUploadFlowSheet({
       borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
     ),
     builder: (ctx) => Padding(
-      padding: const EdgeInsets.fromLTRB(20, 18, 20, 24),
+      // + system navigation bar height, so the buttons are not hidden behind the phone's buttons
+      padding: EdgeInsets.fromLTRB(20, 18, 20, 24 + MediaQuery.of(ctx).viewPadding.bottom),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -88,7 +89,7 @@ Future<String?> showBankUploadFlowSheet({
         ),
         builder: (dCtx) => StatefulBuilder(
           builder: (dCtx, setDState) => Padding(
-            padding: const EdgeInsets.fromLTRB(20, 18, 20, 24),
+            padding: EdgeInsets.fromLTRB(20, 18, 20, 24 + MediaQuery.of(dCtx).viewPadding.bottom),
             child: Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -283,7 +284,7 @@ Future<String?> showBankUploadFlowSheet({
     ),
     builder: (cCtx) => StatefulBuilder(
       builder: (cCtx, setCState) => Padding(
-        padding: const EdgeInsets.fromLTRB(20, 20, 20, 24),
+        padding: EdgeInsets.fromLTRB(20, 20, 20, 24 + MediaQuery.of(cCtx).viewPadding.bottom),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
