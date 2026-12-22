@@ -3356,13 +3356,18 @@ app.post('/api/documents/upload', upload.single('document'), async (req, res) =>
             req.body?.year,
             req.body?.month
           );
+          // The client picked month + year in the app / portal -> file the Belege exactly there
+          const chosenYear = parseInt(String(req.body?.year || ''), 10);
+          const chosenMonth = parseInt(String(req.body?.month || ''), 10);
+          const hasChosenPeriod = chosenYear >= 2000 && chosenYear <= 2100 && chosenMonth >= 1 && chosenMonth <= 12;
           const idxRecords = await belegIndexService.indexDocumentFile(storedPath, mimetype, {
             clientId,
-            year: Number(hintYm.year) || new Date().getFullYear(),
-            month: Number(hintYm.monthNum) || new Date().getMonth() + 1,
+            year: hasChosenPeriod ? chosenYear : Number(hintYm.year) || new Date().getFullYear(),
+            month: hasChosenPeriod ? chosenMonth : Number(hintYm.monthNum) || new Date().getMonth() + 1,
             filename: originalname,
             documentId: docId,
             checksum,
+            trustGivenPeriod: hasChosenPeriod,
           });
           if (isExplicitBelegBundle && idxRecords.length > 0) {
             const validBookings: BookingItem[] = idxRecords

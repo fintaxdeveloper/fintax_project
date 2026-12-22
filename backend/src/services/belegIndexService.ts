@@ -1466,7 +1466,16 @@ export const belegIndexService = {
    */
   groupAndClassifyPages(
     pages: OcrPage[],
-    meta: { clientId: string; year: number; month: number; filename: string; documentId?: string; checksum?: string }
+    meta: {
+      clientId: string;
+      year: number;
+      month: number;
+      filename: string;
+      documentId?: string;
+      checksum?: string;
+      /** true = the client chose this month/year when uploading -> file the Belege there (no year guessing from printed dates) */
+      trustGivenPeriod?: boolean;
+    }
   ): BelegRecord[] {
     if (!pages || pages.length === 0) return [];
 
@@ -1487,15 +1496,18 @@ export const belegIndexService = {
     // Detect dominant 4-digit year from actual printed dates inside the document pages
     // so a misnamed file (e.g. "062026_Kassebelege.pdf" containing 2024 receipts) uses the real document year.
     let effectiveYear = meta.year;
+    // (also with trustGivenPeriod: the printed year is still needed to read the receipt dates; only the filing year is fixed)
     if (meta.year > 2025) {
+      // Count EVERY printed year (not a fixed list): a 2026 bundle with a few 2024 dates (first registration,
+      // older invoice no.) must stay 2026. Switch only when another year clearly beats the given year.
       const yearCounts = new Map<number, number>();
       for (const g of groups) {
-        for (const ymMatch of g.rawText.matchAll(/\b(?:0?[1-9]|[12]\d|3[01])[./-](?:0?[1-9]|1[0-2])[./-](202[3-5])\b/g)) {
+        for (const ymMatch of g.rawText.matchAll(/\b(?:0?[1-9]|[12]\d|3[01])[./-](?:0?[1-9]|1[0-2])[./-](20[1-9]\d)\b/g)) {
           const y = parseInt(ymMatch[1], 10);
           yearCounts.set(y, (yearCounts.get(y) || 0) + 1);
         }
       }
-      let bestCount = 0;
+      let bestCount = yearCounts.get(meta.year) || 0;
       for (const [y, cnt] of yearCounts.entries()) {
         if (cnt > bestCount) {
           bestCount = cnt;
@@ -1514,8 +1526,9 @@ export const belegIndexService = {
       const amtInfo = extractAmount(raw);
       const { iso: date, belegdatum, dateUncertain } = extractDateFromText(raw, effectiveYear, meta.month);
       const parsedDocYear = parseInt(date.slice(0, 4), 10);
-      const recordYear =
-        parsedDocYear >= effectiveYear - 1 && parsedDocYear <= effectiveYear + 1
+      const recordYear = meta.trustGivenPeriod
+        ? meta.year
+        : parsedDocYear >= effectiveYear - 1 && parsedDocYear <= effectiveYear + 1
           ? parsedDocYear
           : effectiveYear;
 
@@ -1680,7 +1693,15 @@ export const belegIndexService = {
   async indexDocumentFile(
     filePath: string,
     mimeType: string,
-    meta: { clientId: string; year: number; month: number; filename: string; documentId?: string; checksum?: string },
+    meta: {
+      clientId: string;
+      year: number;
+      month: number;
+      filename: string;
+      documentId?: string;
+      checksum?: string;
+      trustGivenPeriod?: boolean;
+    },
     opts?: { force?: boolean }
   ): Promise<BelegRecord[]> {
     if (!fs.existsSync(filePath)) return [];
@@ -1697,7 +1718,9 @@ export const belegIndexService = {
       data.indexedFiles[fileKey] ||
       Object.keys(data.indexedFiles).some((k) => k.toLowerCase() === fileKey.toLowerCase() || (fileChecksum && k.endsWith(`|${fileChecksum}`)))
     );
-    if (!opts?.force && hasIndexedKey && existing.length > 0) {
+    // Same file indexed before into another year (old year guess) while the client now chose the period -> index again
+    const periodChanged = Boolean(meta.trustGivenPeriod) && existing.some((r) => r.year !== meta.year);
+    if (!opts?.force && !periodChanged && hasIndexedKey && existing.length > 0) {
       return deduplicateBelegRecords(existing);
     }
 
