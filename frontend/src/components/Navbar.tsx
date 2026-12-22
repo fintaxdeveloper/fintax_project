@@ -32,6 +32,8 @@ export const Navbar: React.FC<NavbarProps> = ({
         return { label: lang === 'de' ? 'Kanzlei / Prüfer' : 'Staff / Reviewer', gradient: 'linear-gradient(135deg, #1d4ed8, #2563eb)', icon: '📑', glow: 'rgba(37,99,235,0.3)' };
       case 'CLIENT':
         return { label: lang === 'de' ? 'Mandant' : 'Client', gradient: 'linear-gradient(135deg, #059669, #10b981)', icon: '👔', glow: 'rgba(16,185,129,0.3)' };
+      default:
+        return { label: 'Super Admin', gradient: 'linear-gradient(135deg, #0f172a, #334155)', icon: '🛡️', glow: 'rgba(15,23,42,0.3)' };
     }
   };
 

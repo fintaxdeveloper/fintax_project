@@ -1,4 +1,5 @@
 import fs from 'fs';
+import { tenantService } from './tenantService.js';
 import path from 'path';
 import crypto from 'crypto';
 import { pool } from './pgClient.js';
@@ -731,8 +732,18 @@ export const clientOverviewService = {
     filter?: 'all' | 'complete' | 'in_progress' | 'open';
     sortBy?: 'client_number' | 'name' | 'progress';
     sortDir?: 'asc' | 'desc';
+    /** only the clients of this admin (tenant); undefined = all */
+    tenantId?: string | null;
   } = {}): Promise<ClientOverviewSummaryResponse> {
-    const store = await this.loadAllRecords();
+    const fullStore = await this.loadAllRecords();
+    const store: Record<string, ClientDossierRecord> =
+      filters.tenantId === undefined
+        ? fullStore
+        : Object.fromEntries(
+            Object.entries(fullStore).filter(([, r]: [string, any]) =>
+              tenantService.clientInTenant(filters.tenantId ?? null, String(r?.client_id || ''))
+            )
+          );
     const todoStore = await clientTodoService.loadAllTodoRecords();
     const crmStore = await clientCrmService.loadAllCrmRecords();
     const contractQueue = await adminContractsQueueService.loadAllItems();

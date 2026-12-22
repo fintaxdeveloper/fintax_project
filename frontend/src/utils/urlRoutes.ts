@@ -10,7 +10,7 @@ import type { UserRole } from '../context/AuthContext';
  */
 export type StaffTabType = 'INVOICES' | 'BANK' | 'CORR' | 'PAYROLL' | 'VAULT';
 
-export const PORTAL_SLUG: Record<UserRole, string> = { CLIENT: 'mandant', STAFF: 'kanzlei', ADMIN: 'admin' };
+export const PORTAL_SLUG: Record<UserRole, string> = { CLIENT: 'mandant', STAFF: 'kanzlei', ADMIN: 'admin', SUPERADMIN: 'superadmin' };
 
 export const CLIENT_TAB_SLUG: Record<ClientTabType, string> = {
   OVERVIEW: 'overview',
@@ -80,6 +80,9 @@ export function parseRoute(pathname: string): ParsedRoute | null {
   if (portalSlug === PORTAL_SLUG.STAFF) {
     return { portal: 'STAFF', staffTab: (tabSlug && STAFF_BY_SLUG[tabSlug]) || 'INVOICES' };
   }
+  if (portalSlug === PORTAL_SLUG.SUPERADMIN) {
+    return { portal: 'SUPERADMIN' };
+  }
   if (portalSlug === PORTAL_SLUG.ADMIN) {
     return { portal: 'ADMIN', adminTab: (tabSlug && ADMIN_BY_SLUG[tabSlug]) || 'CLIENT_OVERVIEW', detail };
   }
@@ -95,12 +98,15 @@ export function buildPath(
     return `/${PORTAL_SLUG.CLIENT}/${slug}`;
   }
   if (portal === 'STAFF') return `/${PORTAL_SLUG.STAFF}/${STAFF_TAB_SLUG[tabs.staffTab] || STAFF_TAB_SLUG.INVOICES}`;
+  if (portal === 'SUPERADMIN') return `/${PORTAL_SLUG.SUPERADMIN}`;
   return `/${PORTAL_SLUG.ADMIN}/${ADMIN_TAB_SLUG[tabs.adminTab] || ADMIN_TAB_SLUG.CLIENT_OVERVIEW}`;
 }
 
 /** Which portals a logged-in role may open (same rule as the Sidebar portal switcher). */
 export function canOpenPortal(role: UserRole | undefined, portal: UserRole): boolean {
   if (!role) return false;
+  // super admin: only its own portal (admin list); admins never open the super admin portal
+  if (role === 'SUPERADMIN' || portal === 'SUPERADMIN') return role === 'SUPERADMIN' && portal === 'SUPERADMIN';
   if (role === 'ADMIN') return true;
   if (role === 'STAFF') return portal === 'STAFF' || portal === 'CLIENT';
   return portal === 'CLIENT';

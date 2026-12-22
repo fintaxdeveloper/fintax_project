@@ -35,6 +35,7 @@ import { FileExplorer } from './components/FileExplorer';
 import { ClientPortal } from './portals/ClientPortal';
 import { ClientAppPortal } from './portals/ClientAppPortal';
 import { AdminPortal } from './portals/AdminPortal';
+import { SuperAdminPortal } from './portals/SuperAdminPortal';
 import { parseRoute, buildPath, canOpenPortal } from './utils/urlRoutes';
 import { BankReconciliationModal } from './components/BankReconciliationModal';
 import type { BankStatementItem } from './components/BankReconciliationModal';
@@ -600,7 +601,7 @@ function MainAppContent() {
       )}
 
       {/* ── Left Sidebar Navigation (Admin, Staff & Client) ── */}
-      {user && !clientAppMode && (
+      {user && !clientAppMode && user.role !== 'SUPERADMIN' && (
         <Sidebar
           lang={lang}
           collapsed={sidebarCollapsed}
@@ -660,6 +661,9 @@ function MainAppContent() {
             )}
           />
         )}
+
+        {/* PORTAL VIEW 0: SUPER ADMIN (only the list of admins + create admin) */}
+        {user && user.role === 'SUPERADMIN' && <SuperAdminPortal lang={lang} />}
 
         {/* PORTAL VIEW 2: ADMIN PORTAL */}
         {user && activePortal === 'ADMIN' && (

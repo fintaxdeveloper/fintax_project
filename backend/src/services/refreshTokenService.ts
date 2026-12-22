@@ -167,7 +167,7 @@ async function loadActiveUser(userId: string): Promise<AuthUser | null> {
   );
   const u = r.rows[0];
   if (!u || !u.is_active) return null;
-  const staff = u.role === 'STAFF' || u.role === 'ADMIN';
+  const staff = u.role === 'STAFF' || u.role === 'ADMIN' || u.role === 'SUPERADMIN';
   return {
     id: u.id,
     email: u.email,

@@ -1,4 +1,5 @@
 import { pool } from './pgClient.js';
+import { tenantService, currentTenantId } from './tenantService.js';
 import { authService } from './authService.js';
 import { googleDriveService } from './googleDriveService.js';
 import { clientFolderService } from './clientFolderService.js';
@@ -511,11 +512,13 @@ export const adminService = {
     // Google Drive folder only when explicitly requested ("+ New client"), never from User Management.
     const withDrive = normalizedRole === 'CLIENT' && options.createDriveFolder === true;
     const res = await pool.query(
-      `INSERT INTO users (id, email, password_hash, role, name, client_number, is_active, drive_folder, created_via)
-       VALUES ($1, $2, $3, $4, $5, $6, TRUE, $7, $8)
+      `INSERT INTO users (id, email, password_hash, role, name, client_number, is_active, drive_folder, created_via, tenant_id)
+       VALUES ($1, $2, $3, $4, $5, $6, TRUE, $7, $8, $9)
        RETURNING id, email, name, role, client_number, is_active, created_at`,
-      [userId, email.trim().toLowerCase(), passHash, role, name.trim(), clientNum, withDrive, options.createdVia || null]
+      // tenant: the admin whose request creates the account (staff/clients belong to that admin)
+      [userId, email.trim().toLowerCase(), passHash, role, name.trim(), clientNum, withDrive, options.createdVia || null, currentTenantId()]
     );
+    await tenantService.reload().catch(() => {});
 
     // Record audit log
     await this.recordAudit(adminId, 'USER_CREATED', 'USERS', ip, {

@@ -68,6 +68,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     ADMIN: { label: 'Administrator', bg: '#eff6ff', text: '#1d4ed8', border: '#bfdbfe' },
     STAFF: { label: lang === 'de' ? 'Kanzlei / Prüfer' : 'Staff / Auditor', bg: '#eff6ff', text: '#1d4ed8', border: '#bfdbfe' },
     CLIENT: { label: lang === 'de' ? 'Mandant' : 'Client', bg: '#ecfdf5', text: '#059669', border: '#a7f3d0' },
+    SUPERADMIN: { label: 'Super Admin', bg: '#f1f5f9', text: '#0f172a', border: '#cbd5e1' },
   }[user.role];
 
   const handleAdminTab = (tab: AdminTabType) => {

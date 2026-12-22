@@ -14,7 +14,7 @@ export interface AuthUser {
   id: string;
   email: string;
   name: string;
-  role: 'CLIENT' | 'STAFF' | 'ADMIN';
+  role: 'CLIENT' | 'STAFF' | 'ADMIN' | 'SUPERADMIN';
   clientNumber?: string;
   phone?: string;
   city?: string;
@@ -243,7 +243,7 @@ export const authService = {
       return null;
     }
 
-    const isStaffOrAdmin = dbUser.role === 'STAFF' || dbUser.role === 'ADMIN';
+    const isStaffOrAdmin = dbUser.role === 'STAFF' || dbUser.role === 'ADMIN' || dbUser.role === 'SUPERADMIN';
     const isPreActivatedClient = dbUser.id === 'user_client_1' || dbUser.client_number === 'KD-10042';
     const authUser: AuthUser = {
       id: dbUser.id,
@@ -259,7 +259,7 @@ export const authService = {
     };
 
     // Case A: STAFF & ADMIN require 2FA One-Time Email Code
-    if (authUser.role === 'STAFF' || authUser.role === 'ADMIN') {
+    if (authUser.role === 'STAFF' || authUser.role === 'ADMIN' || authUser.role === 'SUPERADMIN') {
       const otp = Math.floor(100000 + Math.random() * 900000).toString(); // 6-digit numeric OTP
       const tempToken = `otp_sess_${crypto.randomBytes(16).toString('hex')}`;
       const expiresAt = Date.now() + 10 * 60 * 1000; // 10 minutes
@@ -548,7 +548,7 @@ export function requireAuth(req: AuthenticatedRequest, res: Response, next: Next
 }
 
 // Express Middleware for Role-Based Access Control (RBAC)
-export function requireRole(...allowedRoles: Array<'CLIENT' | 'STAFF' | 'ADMIN'>) {
+export function requireRole(...allowedRoles: Array<'CLIENT' | 'STAFF' | 'ADMIN' | 'SUPERADMIN'>) {
   return (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
     if (!req.user) {
       return res.status(401).json({ error: 'Nicht autorisiert (Unauthenticated).' });

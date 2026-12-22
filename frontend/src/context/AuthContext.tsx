@@ -1,7 +1,7 @@
 import React, { createContext, useContext, useState, useEffect } from 'react';
 import { storeSession, clearSession, serverLogout, SESSION_EXPIRED_EVENT, TOKEN_UPDATED_EVENT } from '../authSession';
 
-export type UserRole = 'CLIENT' | 'STAFF' | 'ADMIN';
+export type UserRole = 'CLIENT' | 'STAFF' | 'ADMIN' | 'SUPERADMIN';
 
 export interface User {
   id: string;
@@ -42,7 +42,7 @@ interface AuthContextType {
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
-const DEMO_CREDENTIALS: Record<UserRole, { identifier: string; pass: string }> = {
+const DEMO_CREDENTIALS: Partial<Record<UserRole, { identifier: string; pass: string }>> = {
   CLIENT: { identifier: 'KD-10042', pass: 'client123' },
   STAFF: { identifier: 'accountant@fintax.de', pass: 'staff123' },
   ADMIN: { identifier: 'admin@fintax.de', pass: 'admin123' },
@@ -160,6 +160,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const quickLogin = async (role: UserRole) => {
     const cred = DEMO_CREDENTIALS[role];
+    if (!cred) return { success: false, error: 'No demo login for this role.' } as LoginResult;
     return await login(cred.identifier, cred.pass);
   };
 
