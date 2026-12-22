@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { ChevronDown, ChevronRight, FileText, RefreshCw, Search } from 'lucide-react';
+import { ChevronRight, FileText, RefreshCw, Search } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useSnackbar } from '../context/SnackbarContext';
 import type { Language } from '../translations';
@@ -94,7 +94,6 @@ export const AdminCorrespondenceQueuePanel: React.FC<{
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [staff, setStaff] = useState<string[]>([]);
-  const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
 
   const [replyDraft, setReplyDraft] = useState('');
   const [amountDraft, setAmountDraft] = useState('');
@@ -182,16 +181,32 @@ export const AdminCorrespondenceQueuePanel: React.FC<{
       if (!map.has(key)) map.set(key, []);
       map.get(key)!.push(it);
     }
-    return Array.from(map.entries()).map(([key, list]) => ({
-      key,
-      list: [...list].sort((a, b) => String(b.received_at).localeCompare(String(a.received_at))),
-      mostUrgent: list.reduce((best, it) => {
-        const h = it.diff_hours === null || it.status === 'done' ? Number.MAX_SAFE_INTEGER : it.diff_hours;
-        const bh = best.diff_hours === null || best.status === 'done' ? Number.MAX_SAFE_INTEGER : best.diff_hours;
-        return h < bh ? it : best;
-      }, list[0]),
-    }));
+    const hoursOf = (it: AdminCorrespondenceQueueItem) =>
+      it.diff_hours === null || it.status === 'done' ? Number.MAX_SAFE_INTEGER : it.diff_hours;
+    return Array.from(map.entries())
+      .map(([key, list]) => {
+        const sorted = [...list].sort((a, b) => String(b.received_at).localeCompare(String(a.received_at)));
+        const mostUrgent = list.reduce((best, it) => (hoursOf(it) < hoursOf(best) ? it : best), list[0]);
+        return {
+          key,
+          clientId: sorted[0].client_id,
+          clientName: sorted[0].client_name || sorted[0].client_id,
+          clientNumber: sorted[0].client_number,
+          list: sorted,
+          mostUrgent,
+          newCount: list.filter((it) => it.status === 'new').length,
+          answeredCount: list.filter((it) => it.client_answered && it.status !== 'done').length,
+          lastReceived: sorted[0].received_at,
+        };
+      })
+      .sort((a, b) => hoursOf(a.mostUrgent) - hoursOf(b.mostUrgent) || String(b.lastReceived).localeCompare(String(a.lastReceived)));
   }, [items]);
+
+  const openClient = (clientId: string) => {
+    setClientFilter(clientId);
+    setSelectedId(null);
+    loadQueue(clientId, null);
+  };
 
   const selectItem = (it: AdminCorrespondenceQueueItem) => {
     setSelectedId(it.id);
@@ -312,7 +327,10 @@ export const AdminCorrespondenceQueuePanel: React.FC<{
     <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', flexWrap: 'wrap' }}>
         <div style={{ flex: 1, minWidth: 260 }}>
-          <h2 style={{ margin: 0, fontSize: '1.15rem', fontWeight: 800, color: '#0f172a' }}>{isDe ? 'Schriftverkehr' : 'Correspondence'}</h2>
+          <h2 style={{ margin: 0, fontSize: '1.15rem', fontWeight: 800, color: '#0f172a' }}>
+            {isDe ? 'Schriftverkehr' : 'Correspondence'}
+            {clientFilter && items[0] ? ` · ${items[0].client_name || items[0].client_id}${items[0].client_number ? ` (KdNr ${items[0].client_number})` : ''}` : ''}
+          </h2>
           <div style={{ fontSize: '0.82rem', color: '#64748b' }}>
             {isDe
               ? 'Alles, was Mandanten in der App unter „Schriftverkehr“ einreichen. Nach Dringlichkeit sortiert.'
@@ -329,8 +347,84 @@ export const AdminCorrespondenceQueuePanel: React.FC<{
         </button>
       </div>
 
+      {!clientFilter ? (
+        /* LEVEL 1: clients with correspondence -> click opens that client's letters */
+        <div style={{ ...card, overflow: 'hidden' }}>
+          <div style={{ display: 'flex', gap: '0.5rem', padding: '0.75rem', borderBottom: '1px solid #e2e8f0' }}>
+            <div style={{ flex: 1, position: 'relative' }}>
+              <Search size={14} style={{ position: 'absolute', left: 10, top: 11, color: '#94a3b8' }} />
+              <input
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                onKeyDown={(e) => e.key === 'Enter' && loadQueue()}
+                placeholder={isDe ? 'Mandant: Name oder Nr.' : 'Search client: name or no.'}
+                style={{ width: '100%', boxSizing: 'border-box', padding: '0.5rem 0.6rem 0.5rem 1.9rem', borderRadius: '0.5rem', border: '1px solid #cbd5e1', fontSize: '0.85rem' }}
+              />
+            </div>
+            <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)} style={{ padding: '0.45rem', borderRadius: '0.5rem', border: '1px solid #cbd5e1', fontSize: '0.85rem' }}>
+              <option value="open">{isDe ? 'Offen' : 'Open'}</option>
+              <option value="new">{isDe ? 'Neu' : 'New'}</option>
+              <option value="in_progress">{isDe ? 'In Bearbeitung' : 'In progress'}</option>
+              <option value="query">{isDe ? 'Rückfrage' : 'Query'}</option>
+              <option value="done">{isDe ? 'Erledigt' : 'Done'}</option>
+              <option value="all">{isDe ? 'Alle' : 'All'}</option>
+            </select>
+          </div>
+          {loading ? (
+            <div style={{ padding: '1.5rem', textAlign: 'center', color: '#64748b' }}>{isDe ? 'Lade…' : 'Loading…'}</div>
+          ) : groups.length === 0 ? (
+            <div style={{ padding: '1.5rem', textAlign: 'center', color: '#64748b' }}>{isDe ? 'Keine Mandanten mit Schriftverkehr.' : 'No clients with correspondence.'}</div>
+          ) : (
+            groups.map((g) => {
+              const dl = deadlineBadge(g.mostUrgent, isDe);
+              return (
+                <button
+                  key={g.key}
+                  type="button"
+                  onClick={() => openClient(g.clientId)}
+                  style={{
+                    width: '100%',
+                    textAlign: 'left',
+                    background: '#ffffff',
+                    border: 'none',
+                    borderBottom: '1px solid #f1f5f9',
+                    borderLeft: `4px solid ${URGENCY_COLOR[g.mostUrgent.urgency] || '#cbd5e1'}`,
+                    padding: '0.85rem 1rem',
+                    cursor: 'pointer',
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '0.75rem',
+                  }}
+                >
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    <div style={{ fontWeight: 800, fontSize: '0.95rem', color: '#0f172a' }}>
+                      {g.clientName}
+                      {g.clientNumber ? <span style={{ color: '#64748b', fontWeight: 600 }}> · KdNr {g.clientNumber}</span> : null}
+                    </div>
+                    <div style={{ fontSize: '0.78rem', color: '#64748b' }}>
+                      {g.list.length} {g.list.length === 1 ? (isDe ? 'Brief' : 'letter') : isDe ? 'Briefe' : 'letters'}
+                      {' · '}
+                      {isDe ? 'zuletzt' : 'last'} {fmtDateTime(g.lastReceived)}
+                    </div>
+                    {g.answeredCount > 0 && (
+                      <div style={{ fontSize: '0.72rem', fontWeight: 800, color: '#15803d', marginTop: 2 }}>
+                        ↩ {isDe ? `${g.answeredCount}× Mandant hat geantwortet` : `Client answered (${g.answeredCount})`}
+                      </div>
+                    )}
+                  </div>
+                  <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 4 }}>
+                    {dl && pill(dl)}
+                    {g.newCount > 0 && pill({ text: isDe ? `${g.newCount} neu` : `${g.newCount} new`, color: '#2563eb', bg: '#eff6ff' })}
+                  </div>
+                  <ChevronRight size={18} color="#94a3b8" />
+                </button>
+              );
+            })
+          )}
+        </div>
+      ) : (
       <div style={{ display: 'grid', gridTemplateColumns: 'minmax(300px, 420px) 1fr', gap: '1rem', alignItems: 'start' }}>
-        {/* LIST */}
+        {/* LEVEL 2: letters of the chosen client */}
         <div style={{ ...card, overflow: 'hidden' }}>
           <div style={{ display: 'flex', gap: '0.5rem', padding: '0.75rem', borderBottom: '1px solid #e2e8f0' }}>
             <div style={{ flex: 1, position: 'relative' }}>
@@ -357,29 +451,9 @@ export const AdminCorrespondenceQueuePanel: React.FC<{
           ) : items.length === 0 ? (
             <div style={{ padding: '1.5rem', textAlign: 'center', color: '#64748b' }}>{isDe ? 'Keine Einträge.' : 'No items.'}</div>
           ) : (
-            groups.map((g) => {
-              if (g.list.length === 1) return renderRow(g.list[0], false);
-              const head = g.list[0];
-              const isCollapsed = collapsed[g.key];
-              const dl = deadlineBadge(g.mostUrgent, isDe);
-              return (
-                <div key={g.key}>
-                  <button
-                    type="button"
-                    onClick={() => setCollapsed((c) => ({ ...c, [g.key]: !c[g.key] }))}
-                    style={{ width: '100%', textAlign: 'left', background: '#f8fafc', border: 'none', borderBottom: '1px solid #e2e8f0', borderLeft: `4px solid ${URGENCY_COLOR[g.mostUrgent.urgency]}`, padding: '0.65rem 0.9rem', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: 8 }}
-                  >
-                    {isCollapsed ? <ChevronRight size={15} /> : <ChevronDown size={15} />}
-                    <span style={{ flex: 1, fontWeight: 800, fontSize: '0.86rem' }}>
-                      {head.client_name || head.client_id}
-                      {head.client_number ? ` · KdNr ${head.client_number}` : ''} ({g.list.length})
-                    </span>
-                    {dl && pill(dl)}
-                  </button>
-                  {!isCollapsed && g.list.map((it) => renderRow(it, true))}
-                </div>
-              );
-            })
+            [...items]
+              .sort((x, y) => String(y.received_at).localeCompare(String(x.received_at)))
+              .map((it) => renderRow(it, true))
           )}
         </div>
 
@@ -543,6 +617,7 @@ export const AdminCorrespondenceQueuePanel: React.FC<{
           <div style={{ ...card, padding: '2rem', textAlign: 'center', color: '#64748b' }}>{isDe ? 'Eintrag links wählen.' : 'Choose an item on the left.'}</div>
         )}
       </div>
+      )}
 
       {askOpen && selected && (
         <div style={{ position: 'fixed', inset: 0, background: 'rgba(15,23,42,0.45)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1000, padding: '1rem' }} onClick={() => !submitting && setAskOpen(false)}>
