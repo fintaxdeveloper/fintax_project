@@ -8,10 +8,17 @@ import '../../../../../core/widgets/app_snackbar.dart';
 import '../../../../../services/api_service.dart';
 import '../../../authentication/models/user_model.dart';
 
-/// Chat between the client and FinTax (opened from the middle button of the bottom bar).
+/// Chat between the client and FinTax ("Messages" tab of the bottom bar).
 class MessagesScreen extends StatefulWidget {
   final UserModel user;
-  const MessagesScreen({super.key, required this.user});
+
+  /// true = shown as a tab of MainShell (no back button, room for the floating bottom bar).
+  final bool embedded;
+
+  /// false while another tab is shown: no polling, nothing is marked as read.
+  final bool active;
+
+  const MessagesScreen({super.key, required this.user, this.embedded = false, this.active = true});
 
   @override
   State<MessagesScreen> createState() => _MessagesScreenState();
@@ -33,7 +40,16 @@ class _MessagesScreenState extends State<MessagesScreen> {
     super.initState();
     _load(first: true);
     // new answers from FinTax appear while the chat is open
-    _poll = Timer.periodic(const Duration(seconds: 10), (_) => _load());
+    _poll = Timer.periodic(const Duration(seconds: 10), (_) {
+      if (widget.active) _load();
+    });
+  }
+
+  @override
+  void didUpdateWidget(covariant MessagesScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    // tab opened again -> fetch new answers and mark them as read
+    if (widget.active && !oldWidget.active) _load(first: true);
   }
 
   @override
@@ -54,7 +70,7 @@ class _MessagesScreenState extends State<MessagesScreen> {
       _loading = false;
     });
     if (list != null && (first || grew)) {
-      await ApiService.markMessagesRead(widget.user.id);
+      if (widget.active) await ApiService.markMessagesRead(widget.user.id);
       _scrollToEnd();
     }
   }
@@ -94,6 +110,15 @@ class _MessagesScreenState extends State<MessagesScreen> {
     final now = DateTime.now();
     final sameDay = d.year == now.year && d.month == now.month && d.day == now.day;
     return sameDay ? '${two(d.hour)}:${two(d.minute)}' : '${two(d.day)}.${two(d.month)}. ${two(d.hour)}:${two(d.minute)}';
+  }
+
+  /// Space under the input field: phone buttons, or (as a tab) the floating bottom bar.
+  double _inputBottomPadding(BuildContext context) {
+    final safe = MediaQuery.of(context).viewPadding.bottom;
+    if (!widget.embedded) return 8 + safe;
+    // keyboard open: the bottom bar is hidden behind it, the main Scaffold already lifts the body
+    if (View.of(context).viewInsets.bottom > 0) return 8;
+    return 8 + 70 + (safe > 0 ? safe : 14); // bar height + its bottom gap
   }
 
   Widget _bubble(Map<String, dynamic> m) {
@@ -154,9 +179,11 @@ class _MessagesScreenState extends State<MessagesScreen> {
   Widget build(BuildContext context) {
     return Scaffold(
       backgroundColor: AppColors.background,
+      resizeToAvoidBottomInset: !widget.embedded,
       appBar: AppBar(
         backgroundColor: AppColors.surface,
         elevation: 0,
+        automaticallyImplyLeading: !widget.embedded,
         iconTheme: const IconThemeData(color: AppColors.textPrimary),
         title: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -220,7 +247,7 @@ class _MessagesScreenState extends State<MessagesScreen> {
           // input bar (kept above the keyboard and the phone's navigation buttons)
           Container(
             color: AppColors.surface,
-            padding: EdgeInsets.fromLTRB(12, 8, 8, 8 + MediaQuery.of(context).viewPadding.bottom),
+            padding: EdgeInsets.fromLTRB(12, 8, 8, _inputBottomPadding(context)),
             child: Row(
               crossAxisAlignment: CrossAxisAlignment.end,
               children: [

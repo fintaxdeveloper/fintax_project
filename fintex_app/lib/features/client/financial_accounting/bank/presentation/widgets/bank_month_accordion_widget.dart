@@ -135,6 +135,76 @@ class _BankMonthAccordionWidgetState extends State<BankMonthAccordionWidget> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
+                  // View statement / receipts first, right under the month name
+                  // Tabs: Statement | Receipts
+                  Container(
+                    padding: const EdgeInsets.all(3),
+                    decoration: BoxDecoration(
+                      color: AppColors.background,
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: AppColors.borderLight),
+                    ),
+                    child: Row(
+                      children: [
+                        _tabBtn(de ? 'Kontoauszug' : 'Statement', 0),
+                        _tabBtn('${de ? 'Belege' : 'Receipts'} (${m.receipts.length})', 1),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  if (_tab == 0) ...[
+                    if (hasStmt)
+                      Container(
+                        margin: const EdgeInsets.only(bottom: 8),
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFF0FDF4),
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(color: const Color(0xFFBBF7D0)),
+                        ),
+                        child: Row(
+                          children: [
+                            const Icon(Icons.description_rounded, size: 16, color: Color(0xFF15803D)),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                m.statementPdf!,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: Color(0xFF15803D)),
+                              ),
+                            ),
+                            if (m.statementProcessingStatus != null) ...[
+                              const SizedBox(width: 6),
+                              _processingChip(m.statementProcessingStatus!, m.statementProcessingError, de),
+                            ],
+                            if (m.statementDocumentId != null &&
+                                m.statementDocumentId!.isNotEmpty &&
+                                widget.onViewDocument != null) ...[
+                              const SizedBox(width: 8),
+                              OutlinedButton(
+                                onPressed: () => widget.onViewDocument!(m.statementDocumentId!, m.statementPdf!),
+                                style: OutlinedButton.styleFrom(
+                                  foregroundColor: const Color(0xFF15803D),
+                                  side: const BorderSide(color: Color(0xFF86EFAC)),
+                                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                                  minimumSize: const Size(0, 28),
+                                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                                ),
+                                child: Text(
+                                  de ? 'Ansehen' : 'View',
+                                  style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800),
+                                ),
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                    // the client only views the statement file here; the booking lines are not listed in the app
+                  ] else
+                    for (final r in m.receipts) _buildReceiptRow(r),
+                  const SizedBox(height: 14),
                   // Upload buttons right below the month title
                   if (m.csvGenerated)
                     Container(
@@ -236,75 +306,6 @@ class _BankMonthAccordionWidgetState extends State<BankMonthAccordionWidget> {
                     for (final e in problemEntries) _buildActionRow(e, isProblem: true),
                   ],
 
-                  const SizedBox(height: 12),
-                  // Tabs: Statement | Receipts
-                  Container(
-                    padding: const EdgeInsets.all(3),
-                    decoration: BoxDecoration(
-                      color: AppColors.background,
-                      borderRadius: BorderRadius.circular(10),
-                      border: Border.all(color: AppColors.borderLight),
-                    ),
-                    child: Row(
-                      children: [
-                        _tabBtn(de ? 'Kontoauszug' : 'Statement', 0),
-                        _tabBtn('${de ? 'Belege' : 'Receipts'} (${m.receipts.length})', 1),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(height: 10),
-                  if (_tab == 0) ...[
-                    if (hasStmt)
-                      Container(
-                        margin: const EdgeInsets.only(bottom: 8),
-                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                        decoration: BoxDecoration(
-                          color: const Color(0xFFF0FDF4),
-                          borderRadius: BorderRadius.circular(10),
-                          border: Border.all(color: const Color(0xFFBBF7D0)),
-                        ),
-                        child: Row(
-                          children: [
-                            const Icon(Icons.description_rounded, size: 16, color: Color(0xFF15803D)),
-                            const SizedBox(width: 8),
-                            Expanded(
-                              child: Text(
-                                m.statementPdf!,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: Color(0xFF15803D)),
-                              ),
-                            ),
-                            if (m.statementProcessingStatus != null) ...[
-                              const SizedBox(width: 6),
-                              _processingChip(m.statementProcessingStatus!, m.statementProcessingError, de),
-                            ],
-                            if (m.statementDocumentId != null &&
-                                m.statementDocumentId!.isNotEmpty &&
-                                widget.onViewDocument != null) ...[
-                              const SizedBox(width: 8),
-                              OutlinedButton(
-                                onPressed: () => widget.onViewDocument!(m.statementDocumentId!, m.statementPdf!),
-                                style: OutlinedButton.styleFrom(
-                                  foregroundColor: const Color(0xFF15803D),
-                                  side: const BorderSide(color: Color(0xFF86EFAC)),
-                                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                                  minimumSize: const Size(0, 28),
-                                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-                                ),
-                                child: Text(
-                                  de ? 'Ansehen' : 'View',
-                                  style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800),
-                                ),
-                              ),
-                            ],
-                          ],
-                        ),
-                      ),
-                    // the client only views the statement file here; the booking lines are not listed in the app
-                  ] else
-                    for (final r in m.receipts) _buildReceiptRow(r),
 
                 ],
               ),

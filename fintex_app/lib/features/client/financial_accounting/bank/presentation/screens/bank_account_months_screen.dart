@@ -30,12 +30,25 @@ class BankAccountMonthsScreen extends StatefulWidget {
 }
 
 class _BankAccountMonthsScreenState extends State<BankAccountMonthsScreen> {
+  static const _monthsEn = [
+    'January', 'February', 'March', 'April', 'May', 'June',
+    'July', 'August', 'September', 'October', 'November', 'December',
+  ];
+  static const _monthsDe = [
+    'Januar', 'Februar', 'März', 'April', 'Mai', 'Juni',
+    'Juli', 'August', 'September', 'Oktober', 'November', 'Dezember',
+  ];
+
   Timer? _pollTimer;
   Worker? _monthsWorker;
+  late int _selectedMonth;
+  late int _selectedYear;
 
   @override
   void initState() {
     super.initState();
+    _selectedMonth = widget.controller.month.clamp(1, 12);
+    _selectedYear = widget.controller.year;
     _monthsWorker = ever(widget.controller.accountMonths, (_) => _syncPolling());
     widget.controller.loadAccountMonths(widget.account).then((_) => _syncPolling());
   }
@@ -130,6 +143,175 @@ class _BankAccountMonthsScreenState extends State<BankAccountMonthsScreen> {
     }
   }
 
+  Widget _buildTopUploadCard(bool isDe) {
+    final nowYear = DateTime.now().year;
+    final years = <int>{
+      for (var y = nowYear - 5; y <= nowYear + 1; y++) y,
+      _selectedYear,
+    }.toList()
+      ..sort((a, b) => b.compareTo(a));
+    final monthNames = isDe ? _monthsDe : _monthsEn;
+
+    Widget dropdownBox<T>({
+      required T value,
+      required List<DropdownMenuItem<T>> items,
+      required ValueChanged<T?> onChanged,
+    }) {
+      return Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 2),
+        decoration: BoxDecoration(
+          color: AppColors.background,
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: AppColors.border),
+        ),
+        child: DropdownButtonHideUnderline(
+          child: DropdownButton<T>(
+            value: value,
+            isExpanded: true,
+            dropdownColor: AppColors.surface,
+            icon: const Icon(Icons.keyboard_arrow_down_rounded, color: AppColors.textSecondary, size: 20),
+            style: const TextStyle(color: AppColors.textPrimary, fontSize: 13.5, fontWeight: FontWeight.w700),
+            items: items,
+            onChanged: onChanged,
+          ),
+        ),
+      );
+    }
+
+    Widget dashedUploadTile({
+      required IconData icon,
+      required String label,
+      required VoidCallback onTap,
+    }) {
+      return Expanded(
+        child: Material(
+          color: Colors.transparent,
+          child: InkWell(
+            onTap: onTap,
+            borderRadius: BorderRadius.circular(14),
+            child: CustomPaint(
+              painter: _DashedBorderPainter(
+                color: AppColors.primary.withValues(alpha: 0.6),
+                radius: 14,
+              ),
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 16),
+                decoration: BoxDecoration(
+                  color: AppColors.primary.withValues(alpha: 0.04),
+                  borderRadius: BorderRadius.circular(14),
+                ),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Container(
+                      width: 38,
+                      height: 38,
+                      decoration: BoxDecoration(
+                        color: AppColors.blueBox,
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: Icon(icon, color: AppColors.blueIcon, size: 20),
+                    ),
+                    const SizedBox(height: 8),
+                    Text(
+                      label,
+                      textAlign: TextAlign.center,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        color: AppColors.textPrimary,
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    return Container(
+      margin: const EdgeInsets.only(bottom: 14),
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: AppColors.surface,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: AppColors.border),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                flex: 3,
+                child: dropdownBox<int>(
+                  value: _selectedMonth,
+                  items: [
+                    for (var i = 0; i < 12; i++)
+                      DropdownMenuItem<int>(value: i + 1, child: Text(monthNames[i])),
+                  ],
+                  onChanged: (v) {
+                    if (v != null) setState(() => _selectedMonth = v);
+                  },
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                flex: 2,
+                child: dropdownBox<int>(
+                  value: _selectedYear,
+                  items: [
+                    for (final y in years)
+                      DropdownMenuItem<int>(value: y, child: Text('$y')),
+                  ],
+                  onChanged: (v) {
+                    if (v != null) setState(() => _selectedYear = v);
+                  },
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              dashedUploadTile(
+                icon: Icons.description_outlined,
+                label: isDe ? 'Kontoauszug hochladen' : 'Upload bank statement',
+                onTap: () => showBankUploadFlowSheet(
+                  context: context,
+                  controller: widget.controller,
+                  account: widget.account,
+                  month: _selectedMonth,
+                  year: _selectedYear,
+                  isDe: isDe,
+                  forcedType: 'statement',
+                ),
+              ),
+              const SizedBox(width: 10),
+              dashedUploadTile(
+                icon: Icons.receipt_long_outlined,
+                label: isDe ? 'Beleg hochladen' : 'Upload receipt',
+                onTap: () => showBankUploadFlowSheet(
+                  context: context,
+                  controller: widget.controller,
+                  account: widget.account,
+                  month: _selectedMonth,
+                  year: _selectedYear,
+                  isDe: isDe,
+                  forcedType: 'receipt',
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return ValueListenableBuilder<String>(
@@ -168,6 +350,7 @@ class _BankAccountMonthsScreenState extends State<BankAccountMonthsScreen> {
               child: ListView(
                 padding: const EdgeInsets.all(16),
                 children: [
+                  _buildTopUploadCard(isDe),
                   Text(
                     isDe
                         ? 'Tippen Sie auf einen Monat, um Auszug und Belege zu sehen.'
@@ -286,4 +469,34 @@ class _BankAccountMonthsScreenState extends State<BankAccountMonthsScreen> {
       },
     );
   }
+}
+
+class _DashedBorderPainter extends CustomPainter {
+  final Color color;
+  final double radius;
+
+  _DashedBorderPainter({required this.color, required this.radius});
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint()
+      ..color = color
+      ..strokeWidth = 1.3
+      ..style = PaintingStyle.stroke;
+    final path = Path()
+      ..addRRect(RRect.fromRectAndRadius(Offset.zero & size, Radius.circular(radius)));
+
+    const dash = 6.0;
+    const gap = 4.0;
+    for (final metric in path.computeMetrics()) {
+      var distance = 0.0;
+      while (distance < metric.length) {
+        canvas.drawPath(metric.extractPath(distance, distance + dash), paint);
+        distance += dash + gap;
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(_DashedBorderPainter old) => old.color != color || old.radius != radius;
 }

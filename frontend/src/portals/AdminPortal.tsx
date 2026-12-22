@@ -591,8 +591,15 @@ export const AdminPortal: React.FC<{
     );
   };
 
+  // Every click on a sidebar item (also on the tab that is already open) opens that module fresh,
+  // in its start state: the key below remounts the open panel (lists, open client, filters, chat …).
+  const [navResetKey, setNavResetKey] = useState(0);
   useEffect(() => {
-    const clear = () => setClientContext(null);
+    const clear = () => {
+      setClientContext(null);
+      setSelectedClientForDocs(null);
+      setNavResetKey((k) => k + 1);
+    };
     window.addEventListener('fintax:sidebar-nav', clear);
     return () => window.removeEventListener('fintax:sidebar-nav', clear);
   }, []);
@@ -1546,7 +1553,7 @@ export const AdminPortal: React.FC<{
   // VIEW MODE B: MAIN ADMIN PORTAL DASHBOARD (Users list, Tabs, Deletions, Folders, Audit)
   // =========================================================================
   return (
-    <div className="fintax-portal-container" style={{ maxWidth: '1440px', margin: '0 auto', padding: '1.5rem', display: 'flex', flexDirection: 'column', gap: '1.5rem' }}>
+    <div key={navResetKey} className="fintax-portal-container" style={{ maxWidth: '1440px', margin: '0 auto', padding: '1.5rem', display: 'flex', flexDirection: 'column', gap: '1.5rem' }}>
 
       {/* Client menu: stays on top while moving between modules opened from a client page */}
       {clientContext && activeTab !== 'CLIENT_OVERVIEW' && (() => {

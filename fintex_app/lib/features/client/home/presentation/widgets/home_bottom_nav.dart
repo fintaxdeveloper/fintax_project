@@ -11,21 +11,22 @@ class _NavTab {
   const _NavTab(this.icon, this.selectedIcon, this.labelKey);
 }
 
-/// Floating bottom bar: four tabs with an animated highlight and a raised
-/// "Message" button in the middle (chat with FinTax).
+/// Floating bottom bar: four tabs with an animated highlight
+/// (Home, Documents, Messages = chat with FinTax, Profile).
 class CustomBottomNavBar extends StatelessWidget {
   final int currentIndex;
   final ValueChanged<int> onTap;
-  final VoidCallback onMessageTap;
 
-  /// Unread messages from FinTax (red badge on the middle button).
+  /// Unread messages from FinTax (red badge on the Messages tab).
   final int messageUnread;
+
+  /// Index of the Messages tab in [_tabs].
+  static const messagesIndex = 2;
 
   const CustomBottomNavBar({
     super.key,
     required this.currentIndex,
     required this.onTap,
-    required this.onMessageTap,
     this.messageUnread = 0,
   });
 
@@ -33,7 +34,7 @@ class CustomBottomNavBar extends StatelessWidget {
   static const _tabs = [
     _NavTab(Icons.home_outlined, Icons.home_rounded, 'home'),
     _NavTab(Icons.folder_outlined, Icons.folder_rounded, 'documents'),
-    _NavTab(Icons.notifications_none_rounded, Icons.notifications_rounded, 'navNotifications'),
+    _NavTab(Icons.chat_bubble_outline_rounded, Icons.chat_bubble_rounded, 'navMessages'),
     _NavTab(Icons.person_outline_rounded, Icons.person_rounded, 'profile'),
   ];
 
@@ -49,49 +50,34 @@ class CustomBottomNavBar extends StatelessWidget {
                 tab: _tabs[i],
                 label: Tr.get(_tabs[i].labelKey),
                 isSelected: currentIndex == i,
+                badge: i == messagesIndex ? messageUnread : 0,
                 onTap: () => onTap(i),
               ),
             );
 
         return Padding(
           padding: EdgeInsets.fromLTRB(16, 0, 16, bottomInset > 0 ? bottomInset : 14),
-          child: SizedBox(
-            height: 92,
-            child: Stack(
-              clipBehavior: Clip.none,
-              alignment: Alignment.bottomCenter,
+          child: Container(
+            height: 70,
+            decoration: BoxDecoration(
+              color: AppColors.surface,
+              borderRadius: BorderRadius.circular(26),
+              border: Border.all(color: AppColors.borderLight),
+              boxShadow: [
+                BoxShadow(
+                  color: AppColors.primary.withValues(alpha: 0.12),
+                  blurRadius: 30,
+                  offset: const Offset(0, 10),
+                ),
+              ],
+            ),
+            padding: const EdgeInsets.symmetric(horizontal: 6),
+            child: Row(
               children: [
-                // Bar background
-                Container(
-                  height: 70,
-                  decoration: BoxDecoration(
-                    color: AppColors.surface,
-                    borderRadius: BorderRadius.circular(26),
-                    border: Border.all(color: AppColors.borderLight),
-                    boxShadow: [
-                      BoxShadow(
-                        color: AppColors.primary.withValues(alpha: 0.12),
-                        blurRadius: 30,
-                        offset: const Offset(0, 10),
-                      ),
-                    ],
-                  ),
-                  padding: const EdgeInsets.symmetric(horizontal: 6),
-                  child: Row(
-                    children: [
-                      tab(0),
-                      tab(1),
-                      const SizedBox(width: 76), // space for the message button
-                      tab(2),
-                      tab(3),
-                    ],
-                  ),
-                ),
-                // Raised message button
-                Positioned(
-                  top: 0,
-                  child: _MessageButton(onTap: onMessageTap, unread: messageUnread),
-                ),
+                tab(0),
+                tab(1),
+                tab(2),
+                tab(3),
               ],
             ),
           ),
@@ -108,12 +94,14 @@ class _NavItem extends StatelessWidget {
   final String label;
   final bool isSelected;
   final VoidCallback onTap;
+  final int badge;
 
   const _NavItem({
     required this.tab,
     required this.label,
     required this.isSelected,
     required this.onTap,
+    this.badge = 0,
   });
 
   @override
@@ -136,11 +124,35 @@ class _NavItem extends StatelessWidget {
             child: AnimatedSwitcher(
               duration: const Duration(milliseconds: 200),
               transitionBuilder: (child, anim) => ScaleTransition(scale: anim, child: child),
-              child: Icon(
-                isSelected ? tab.selectedIcon : tab.icon,
+              child: Stack(
                 key: ValueKey(isSelected),
-                color: color,
-                size: 23,
+                clipBehavior: Clip.none,
+                children: [
+                  Icon(
+                    isSelected ? tab.selectedIcon : tab.icon,
+                    color: color,
+                    size: 23,
+                  ),
+                  if (badge > 0)
+                    Positioned(
+                      top: -5,
+                      right: -9,
+                      child: Container(
+                        constraints: const BoxConstraints(minWidth: 17),
+                        padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFDC2626),
+                          borderRadius: BorderRadius.circular(9),
+                          border: Border.all(color: AppColors.surface, width: 1.5),
+                        ),
+                        child: Text(
+                          badge > 99 ? '99+' : '$badge',
+                          textAlign: TextAlign.center,
+                          style: const TextStyle(color: Colors.white, fontSize: 10, fontWeight: FontWeight.w800),
+                        ),
+                      ),
+                    ),
+                ],
               ),
             ),
           ),
@@ -156,81 +168,6 @@ class _NavItem extends StatelessWidget {
           ),
         ],
       ),
-    );
-  }
-}
-
-/// Teal gradient circle with a gold ring that opens the chat with FinTax.
-class _MessageButton extends StatelessWidget {
-  final VoidCallback onTap;
-  final int unread;
-
-  const _MessageButton({required this.onTap, this.unread = 0});
-
-  @override
-  Widget build(BuildContext context) {
-    final button = Container(
-      padding: const EdgeInsets.all(5),
-      decoration: const BoxDecoration(
-        shape: BoxShape.circle,
-        color: AppColors.background, // cut-out ring between button and bar
-      ),
-      child: Material(
-        shape: const CircleBorder(),
-        clipBehavior: Clip.antiAlias,
-        elevation: 0,
-        color: Colors.transparent,
-        child: Ink(
-          width: 62,
-          height: 62,
-          decoration: BoxDecoration(
-            shape: BoxShape.circle,
-            gradient: const LinearGradient(
-              begin: Alignment.topLeft,
-              end: Alignment.bottomRight,
-              colors: [Color(0xFF12777B), AppColors.primary, AppColors.primaryDark],
-            ),
-            border: Border.all(color: AppColors.accentGold, width: 2),
-            boxShadow: [
-              BoxShadow(
-                color: AppColors.primary.withValues(alpha: 0.4),
-                blurRadius: 16,
-                offset: const Offset(0, 8),
-              ),
-            ],
-          ),
-          child: InkWell(
-            onTap: onTap,
-            customBorder: const CircleBorder(),
-            child: const Icon(Icons.chat_bubble_rounded, color: Colors.white, size: 26),
-          ),
-        ),
-      ),
-    );
-    if (unread <= 0) return button;
-    return Stack(
-      clipBehavior: Clip.none,
-      children: [
-        button,
-        Positioned(
-          top: 2,
-          right: 2,
-          child: Container(
-            constraints: const BoxConstraints(minWidth: 20),
-            padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
-            decoration: BoxDecoration(
-              color: const Color(0xFFDC2626),
-              borderRadius: BorderRadius.circular(10),
-              border: Border.all(color: Colors.white, width: 1.5),
-            ),
-            child: Text(
-              unread > 99 ? '99+' : '$unread',
-              textAlign: TextAlign.center,
-              style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.w800),
-            ),
-          ),
-        ),
-      ],
     );
   }
 }

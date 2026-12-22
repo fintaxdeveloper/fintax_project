@@ -11,6 +11,8 @@ import '../../../payroll/presentation/screens/payroll_screen.dart';
 import '../../../authentication/models/user_model.dart';
 import '../../../scanner/presentation/screens/camera_scan_screen.dart';
 import '../../../messages/presentation/screens/messages_screen.dart';
+import '../../../../../core/l10n/translations.dart';
+import '../../../../../core/theme/app_colors.dart';
 import '../widgets/home_bottom_nav.dart';
 import 'home_screen.dart';
 import 'documents_screen.dart';
@@ -176,13 +178,34 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
     if (mounted && n != _messageUnread) setState(() => _messageUnread = n);
   }
 
-  /// Middle button of the bottom bar: chat with FinTax.
-  Future<void> _onMessageTap() async {
-    await Navigator.push(
+  void _onTabTap(int index) {
+    setState(() => _currentIndex = index);
+    if (index == CustomBottomNavBar.messagesIndex) {
+      // the chat marks the messages as read when it opens -> badge goes away
+      Future.delayed(const Duration(seconds: 2), _refreshMessageUnread);
+    }
+  }
+
+  /// Notifications are no longer a tab: opened from the bell on the home screen.
+  void _openNotifications() {
+    Navigator.push(
       context,
-      MaterialPageRoute(builder: (_) => MessagesScreen(user: widget.user)),
+      MaterialPageRoute(
+        builder: (_) => Scaffold(
+          backgroundColor: AppColors.background,
+          appBar: AppBar(
+            backgroundColor: AppColors.surface,
+            elevation: 0,
+            iconTheme: const IconThemeData(color: AppColors.textPrimary),
+            title: Text(
+              Tr.get('navNotifications'),
+              style: const TextStyle(color: AppColors.textPrimary, fontSize: 16, fontWeight: FontWeight.w800),
+            ),
+          ),
+          body: NotificationsScreen(user: widget.user),
+        ),
+      ),
     );
-    _refreshMessageUnread();
   }
 
   void _onScanTap() async {
@@ -203,10 +226,14 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
         user: widget.user,
         onOpenScanner: _onScanTap,
         onViewAllDocuments: () => setState(() => _currentIndex = 1),
-        onOpenNotifications: () => setState(() => _currentIndex = 2),
+        onOpenNotifications: _openNotifications,
       ),
       DocumentsScreen(user: widget.user),
-      NotificationsScreen(user: widget.user),
+      MessagesScreen(
+        user: widget.user,
+        embedded: true,
+        active: _currentIndex == CustomBottomNavBar.messagesIndex,
+      ),
       ProfileScreen(user: widget.user),
     ];
 
@@ -218,8 +245,7 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
       ),
       bottomNavigationBar: CustomBottomNavBar(
         currentIndex: _currentIndex,
-        onTap: (index) => setState(() => _currentIndex = index),
-        onMessageTap: _onMessageTap,
+        onTap: _onTabTap,
         messageUnread: _messageUnread,
       ),
     );
