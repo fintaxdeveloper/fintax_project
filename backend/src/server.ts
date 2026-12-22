@@ -8279,6 +8279,25 @@ app.delete('/api/admin/invoices/:id/payments/:paymentId', async (req: Authentica
   }
 });
 
+// Pay now (app): the client pays an amount (full or part); it is booked on the invoice at once.
+// No payment provider yet – staff can delete a wrong payment in Invoices -> Payment.
+app.post('/api/fintax-invoices/:id/pay', async (req: AuthenticatedRequest, res) => {
+  try {
+    const inv = await fintaxInvoiceService.getInvoiceById(String(req.params.id));
+    if (!inv || String(inv.record_status || '').toUpperCase() === 'DRAFT' || !canAccessClient(req, String(inv.client_id))) {
+      return res.status(404).json({ success: false, error: 'Invoice not found' });
+    }
+    const raw = String(req.body?.amount ?? '').trim().replace(/\s/g, '');
+    const normalized = raw.includes(',') ? raw.replace(/\./g, '').replace(',', '.') : raw;
+    const by = req.user?.email || req.user?.id || 'client';
+    await fintaxInvoiceService.addPayment(String(inv.id), { amount: parseFloat(normalized), note: 'Zahlung über App' }, by);
+    const invoice = await fintaxInvoiceService.getInvoiceById(String(inv.id));
+    res.json({ success: true, invoice });
+  } catch (err: any) {
+    res.status(400).json({ success: false, error: err.message });
+  }
+});
+
 // "I have paid": the client reports a transfer (full or part) for an invoice.
 app.post('/api/fintax-invoices/:id/payment-notice', async (req: AuthenticatedRequest, res) => {
   try {

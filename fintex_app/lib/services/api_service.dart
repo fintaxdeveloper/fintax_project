@@ -2338,14 +2338,14 @@ class ApiService {
     }
   }
 
-  /// Client: "I have paid" (full or part amount). Returns {success, invoice, error}.
-  static Future<Map<String, dynamic>> sendFinTaxPaymentNotice(String invoiceId, {required double amount, String? note}) async {
+  /// Client pays an amount (full or part) on an invoice; it is booked at once. Returns {success, invoice, error}.
+  static Future<Map<String, dynamic>> payFinTaxInvoice(String invoiceId, {required double amount}) async {
     try {
-      final uri = Uri.parse('$baseUrl/fintax-invoices/${Uri.encodeComponent(invoiceId)}/payment-notice');
+      final uri = Uri.parse('$baseUrl/fintax-invoices/${Uri.encodeComponent(invoiceId)}/pay');
       final res = await _post(
         uri,
         headers: _authHeaders(),
-        body: jsonEncode({'amount': amount.toStringAsFixed(2), if (note != null && note.trim().isNotEmpty) 'note': note.trim()}),
+        body: jsonEncode({'amount': amount.toStringAsFixed(2)}),
       );
       dynamic data;
       try {
