@@ -40,7 +40,7 @@ import {
   getApprovedZipForMonth,
   setApprovedZipForMonth,
 } from './services/adminBookkeepingService.js';
-import { bankMonthService, BankAccountLite } from './services/bankMonthService.js';
+import { bankMonthService, BankAccountLite, docYearMonth } from './services/bankMonthService.js';
 import { adminPayrollService } from './services/adminPayrollService.js';
 import { correspondenceService } from './services/correspondenceService.js';
 import { payrollService } from './services/payrollService.js';
@@ -196,6 +196,10 @@ const storageConfig = multer.diskStorage({
 
 // Max size of one uploaded document (bank statements are often big scans). Set UPLOAD_MAX_MB in .env to change.
 const UPLOAD_MAX_MB = Math.max(1, Number(process.env.UPLOAD_MAX_MB) || 50);
+// Belege bundles bigger than this are read in the background (see /api/documents/upload). .env: UPLOAD_BACKGROUND_MB
+const UPLOAD_BACKGROUND_MB = Math.max(1, Number(process.env.UPLOAD_BACKGROUND_MB) || 5);
+// background upload jobs run one after another (OCR is CPU heavy)
+let uploadBackgroundQueue: Promise<void> = Promise.resolve();
 
 const upload = multer({
   storage: storageConfig,
@@ -945,6 +949,48 @@ app.get('/api/bank/account-months', async (req: AuthenticatedRequest, res) => {
         open_queries: openQueries,
       };
     });
+
+    // Belege files still being read in the background are not in the Beleg index yet:
+    // show them as a "Wird gelesen…" receipt in their month (receipts are listed on the first account).
+    const isFirstAccount = !acc || accounts[0]?.id === acc.id;
+    if (isFirstAccount) {
+      const shown = new Set<string>();
+      for (const m of months) for (const r of m.receipts as any[]) if (r.document_id) shown.add(String(r.document_id));
+      const monthNamesEn = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+      const monthNamesDe = ['Januar', 'Februar', 'März', 'April', 'Mai', 'Juni', 'Juli', 'August', 'September', 'Oktober', 'November', 'Dezember'];
+      for (const d of docs) {
+        if (d.processing_status !== 'processing' || shown.has(d.id)) continue;
+        if (d.category !== '01_FiBu' || d.paymentChannel === 'statement' || d.paymentChannel === 'kasse') continue;
+        const ym = docYearMonth(d);
+        if (!ym) continue;
+        const key = `${ym.year}-${String(ym.month).padStart(2, '0')}`;
+        let month: any = months.find((m: any) => m.month_key === key);
+        if (!month) {
+          month = {
+            month_key: key,
+            label_en: `${monthNamesEn[ym.month - 1]} ${ym.year}`,
+            label_de: `${monthNamesDe[ym.month - 1]} ${ym.year}`,
+            csv_generated: false,
+            entries: [],
+            receipts: [],
+            open_queries: 0,
+          };
+          months.push(month);
+        }
+        month.receipts.push({
+          id: `pending_${d.id}`,
+          document_id: d.id,
+          date: '',
+          filename: d.original_filename,
+          counterparty: '',
+          amount: 0,
+          status: 'matched',
+          processing_status: 'processing',
+          processing_error: null,
+        });
+      }
+      months.sort((a: any, b: any) => String(a.month_key).localeCompare(String(b.month_key)));
+    }
     return res.json({ ok: true, months });
   } catch (err: any) {
     console.error('[GET /api/bank/account-months] Error:', err);
@@ -2986,7 +3032,20 @@ app.post('/api/documents/upload', upload.single('document'), async (req, res) =>
       }
     }
 
+    // Big Belege bundles (many scanned pages) take minutes for the page-by-page OCR index.
+    // They are saved first and read in the background (one job at a time); the app shows "Wird gelesen…"
+    // and polls until processing_status is 'read' / 'failed'. Statements and small files stay synchronous.
+    const runInBackground =
+      category === '01_FiBu' &&
+      size > UPLOAD_BACKGROUND_MB * 1024 * 1024 &&
+      paymentChannel !== 'statement' &&
+      !/kontoausz|1200[-_ ]?bank/i.test(originalname) &&
+      String(req.body.require_confirmation || '').toLowerCase() !== 'true' &&
+      !aiCacheService.get(checksum);
+
     // 3. Run 6-Step AI Classification, OCR, Ollama Extraction & SKR03 CSV Routing
+    // (`res` is the real response, or a stand-in that only logs when the job runs in the background)
+    const runPipeline = async (res: any): Promise<any> => {
     try {
       console.log(`\n=============================================================`);
       console.log(`[Step 1/6 - Upload] PDF/Image received: ${originalname} (${mimetype}, ${size} bytes)`);
@@ -3810,6 +3869,52 @@ app.post('/api/documents/upload', upload.single('document'), async (req, res) =>
         document: failed,
       });
     }
+    };
+
+    if (runInBackground) {
+      const queued =
+        dbService.update(docId, { processing_status: 'processing', processing_error: null }) || newDoc;
+      console.log(
+        `[Upload Background] ${docId}: "${originalname}" (${(size / 1024 / 1024).toFixed(1)} MB) saved -> reading in background`
+      );
+      const logRes = {
+        statusCode: 200,
+        status(code: number) {
+          this.statusCode = code;
+          return this;
+        },
+        json(body: any) {
+          console.log(
+            `[Upload Background] ${docId}: finished (${this.statusCode}) ${String(body?.message || body?.error || '').slice(0, 160)}`
+          );
+          return this;
+        },
+        setHeader() {
+          return this;
+        },
+        send() {
+          return this;
+        },
+      };
+      uploadBackgroundQueue = uploadBackgroundQueue
+        .then(() => runPipeline(logRes))
+        .catch((bgErr: any) => {
+          console.error(`[Upload Background] ${docId}: failed`, bgErr);
+          dbService.update(docId, {
+            status: 'NEEDS_ATTENTION',
+            processing_status: 'failed',
+            processing_error: String(bgErr?.message || 'background processing failed').slice(0, 160),
+          });
+        });
+      return res.status(201).json({
+        message: 'Upload gespeichert – die Belege werden im Hintergrund gelesen. / Saved – the receipts are being read in the background.',
+        document: queued,
+        processing: true,
+        relative_folder: relativePath,
+      });
+    }
+
+    return await runPipeline(res);
   } catch (err: any) {
     console.error('Upload error:', err);
     return res.status(500).json({ error: err?.message || 'Serverfehler beim Upload.' });
@@ -4353,6 +4458,27 @@ app.get('/api/review/export-csv', async (req: AuthenticatedRequest, res) => {
     const clientId = req.user?.role === 'CLIENT' ? req.user.id : requestedClientId;
     const year = Number(req.query.year) || new Date().getFullYear();
     const month = Number(req.query.month) || (new Date().getMonth() + 1);
+    // Belege still being read in the background would be missing from the export -> wait for them
+    const stillReading = dbService.getAll().filter((d) => {
+      if ((d.client_id || 'user_client_1') !== clientId || d.processing_status !== 'processing') return false;
+      const ed: any = d.extracted_data || {};
+      const ty = Number(ed.target_year);
+      const tm = Number(ed.target_month);
+      if (ty >= 2000 && tm >= 1 && tm <= 12) return ty === year && tm === month;
+      const r = googleDriveService.resolveYearAndMonth(ed.invoice_date, d.original_filename);
+      return Number(r.year) === year && r.monthNum === month;
+    });
+    if (stillReading.length > 0) {
+      return res.status(409).json({
+        error: `DATEV export blocked: ${stillReading.length} Beleg-Datei(en) werden noch gelesen (${stillReading
+          .map((d) => d.original_filename)
+          .slice(0, 3)
+          .join(', ')}). Bitte in ein paar Minuten erneut versuchen.`,
+        blocked: true,
+        processing: stillReading.map((d) => ({ id: d.id, filename: d.original_filename })),
+      });
+    }
+
     await belegIndexService.ensureClientIndexed(clientId, dbService.getAll());
 
     const allDocs = dbService.getAll();
