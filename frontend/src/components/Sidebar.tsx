@@ -70,6 +70,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
   }[user.role];
 
   const handleAdminTab = (tab: AdminTabType) => {
+    // A client page lives in the URL (/admin/clients/555). Drop it first, otherwise the freshly
+    // opened Client overview reads the URL again and reopens the same client.
+    if (tab === 'CLIENT_OVERVIEW' && /^\/admin\/clients\/./.test(window.location.pathname)) {
+      window.history.replaceState(window.history.state, '', '/admin/clients');
+    }
     window.dispatchEvent(new CustomEvent('fintax:sidebar-nav'));
     // Clicking "Client overview" again while a client page is open goes back to the list.
     if (tab === 'CLIENT_OVERVIEW') window.dispatchEvent(new CustomEvent('fintax:client-overview-home'));
