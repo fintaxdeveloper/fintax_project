@@ -12,17 +12,21 @@ class _NavTab {
 }
 
 /// Floating bottom bar: four tabs with an animated highlight and a raised
-/// scan button in the middle.
+/// "Message" button in the middle (chat with FinTax).
 class CustomBottomNavBar extends StatelessWidget {
   final int currentIndex;
   final ValueChanged<int> onTap;
-  final VoidCallback onScanTap;
+  final VoidCallback onMessageTap;
+
+  /// Unread messages from FinTax (red badge on the middle button).
+  final int messageUnread;
 
   const CustomBottomNavBar({
     super.key,
     required this.currentIndex,
     required this.onTap,
-    required this.onScanTap,
+    required this.onMessageTap,
+    this.messageUnread = 0,
   });
 
   // Order must match the pages in MainShell.
@@ -77,16 +81,16 @@ class CustomBottomNavBar extends StatelessWidget {
                     children: [
                       tab(0),
                       tab(1),
-                      const SizedBox(width: 76), // space for the scan button
+                      const SizedBox(width: 76), // space for the message button
                       tab(2),
                       tab(3),
                     ],
                   ),
                 ),
-                // Raised scan button
+                // Raised message button
                 Positioned(
                   top: 0,
-                  child: _ScanButton(onTap: onScanTap),
+                  child: _MessageButton(onTap: onMessageTap, unread: messageUnread),
                 ),
               ],
             ),
@@ -156,15 +160,16 @@ class _NavItem extends StatelessWidget {
   }
 }
 
-/// Teal gradient circle with a gold ring that opens the camera scanner.
-class _ScanButton extends StatelessWidget {
+/// Teal gradient circle with a gold ring that opens the chat with FinTax.
+class _MessageButton extends StatelessWidget {
   final VoidCallback onTap;
+  final int unread;
 
-  const _ScanButton({required this.onTap});
+  const _MessageButton({required this.onTap, this.unread = 0});
 
   @override
   Widget build(BuildContext context) {
-    return Container(
+    final button = Container(
       padding: const EdgeInsets.all(5),
       decoration: const BoxDecoration(
         shape: BoxShape.circle,
@@ -197,10 +202,35 @@ class _ScanButton extends StatelessWidget {
           child: InkWell(
             onTap: onTap,
             customBorder: const CircleBorder(),
-            child: const Icon(Icons.document_scanner_rounded, color: Colors.white, size: 26),
+            child: const Icon(Icons.chat_bubble_rounded, color: Colors.white, size: 26),
           ),
         ),
       ),
+    );
+    if (unread <= 0) return button;
+    return Stack(
+      clipBehavior: Clip.none,
+      children: [
+        button,
+        Positioned(
+          top: 2,
+          right: 2,
+          child: Container(
+            constraints: const BoxConstraints(minWidth: 20),
+            padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
+            decoration: BoxDecoration(
+              color: const Color(0xFFDC2626),
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: Colors.white, width: 1.5),
+            ),
+            child: Text(
+              unread > 99 ? '99+' : '$unread',
+              textAlign: TextAlign.center,
+              style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.w800),
+            ),
+          ),
+        ),
+      ],
     );
   }
 }

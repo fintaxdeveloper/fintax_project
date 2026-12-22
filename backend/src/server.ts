@@ -23,6 +23,7 @@ import { bankAccountService } from './services/bankAccountService.js';
 import { cashEntryService, getCashCategories, checkCashEntryDate } from './services/cashEntryService.js';
 import { ocrService } from './services/ocrService.js';
 import { readInvoicePdf } from './services/invoicePdfReader.js';
+import { registerMessageRoutes } from './services/messageService.js';
 import { ollamaClient } from './services/ollamaClient.js';
 import { companyMasterDataService } from './services/companyMasterDataService.js';
 import { clientOverviewService } from './services/clientOverviewService.js';
@@ -170,6 +171,9 @@ const canAccessClient = (req: AuthenticatedRequest, targetClientId?: string | nu
   if (!targetClientId) return false;
   return targetClientId === req.user.id;
 };
+
+// Chat between client and FinTax (app "Message" button / admin "Messages")
+registerMessageRoutes(app, canAccessClient);
 
 // Ensure storage directories exist
 const vaultDir = getVaultDir();

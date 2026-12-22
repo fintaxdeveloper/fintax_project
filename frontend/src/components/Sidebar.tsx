@@ -22,7 +22,7 @@ import {
 
 export type ClientTabType = 'OVERVIEW' | 'FORMATION' | 'ACCOUNTING' | 'PAYROLL' | 'CORRESPONDENCE' | 'VAULT';
 
-export type AdminTabType = 'CLIENT_OVERVIEW' | 'TODOS' | 'CRM' | 'CALENDAR' | 'CONTRACTS' | 'CORRESPONDENCE' | 'BOOKKEEPING' | 'PAYROLL' | 'USERS' | 'ASSIGNMENTS' | 'DELETIONS' | 'FOLDERS' | 'AUDIT' | 'COMPANY_DETAILS' | 'INVOICES';
+export type AdminTabType = 'CLIENT_OVERVIEW' | 'TODOS' | 'CRM' | 'CALENDAR' | 'CONTRACTS' | 'CORRESPONDENCE' | 'BOOKKEEPING' | 'PAYROLL' | 'USERS' | 'ASSIGNMENTS' | 'DELETIONS' | 'FOLDERS' | 'AUDIT' | 'COMPANY_DETAILS' | 'INVOICES' | 'MESSAGES';
 
 interface SidebarProps {
   lang: Language;
@@ -285,6 +285,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
               active={adminTab === 'CORRESPONDENCE'}
               collapsed={collapsed}
               onClick={() => handleAdminTab('CORRESPONDENCE')}
+            />
+            <NavItem
+              icon={<MessageSquare size={18} />}
+              label={lang === 'de' ? 'Nachrichten' : 'Messages'}
+              active={adminTab === 'MESSAGES'}
+              collapsed={collapsed}
+              onClick={() => handleAdminTab('MESSAGES')}
             />
             <NavItem
               icon={<Landmark size={18} />}

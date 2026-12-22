@@ -2226,6 +2226,77 @@ class ApiService {
     }
   }
 
+  // ---------------------------------------------------------------------------
+  // CHAT WITH FINTAX (bottom bar "Message" button)
+  // ---------------------------------------------------------------------------
+
+  /// All messages of this client with FinTax, oldest first. Null on error.
+  static Future<List<Map<String, dynamic>>?> fetchMessages(String clientId) async {
+    try {
+      final uri = Uri.parse('$baseUrl/messages?client_id=${Uri.encodeComponent(clientId)}');
+      final res = await _get(uri, headers: _authHeaders());
+      if (res.statusCode == 200) {
+        final data = jsonDecode(res.body);
+        if (data['ok'] == true && data['messages'] is List) {
+          return (data['messages'] as List).whereType<Map>().map((m) => Map<String, dynamic>.from(m)).toList();
+        }
+      }
+      return null;
+    } catch (e) {
+      debugPrint('[ApiService] fetchMessages error: $e');
+      return null;
+    }
+  }
+
+  /// Sends a message to FinTax. Returns the saved message, or null on error.
+  static Future<Map<String, dynamic>?> sendMessage(String clientId, String text) async {
+    try {
+      final res = await _post(
+        Uri.parse('$baseUrl/messages'),
+        headers: _authHeaders(),
+        body: jsonEncode({'client_id': clientId, 'text': text}),
+      );
+      if (res.statusCode == 201 || res.statusCode == 200) {
+        final data = jsonDecode(res.body);
+        if (data['ok'] == true && data['message'] is Map) return Map<String, dynamic>.from(data['message'] as Map);
+      }
+      return null;
+    } catch (e) {
+      debugPrint('[ApiService] sendMessage error: $e');
+      return null;
+    }
+  }
+
+  /// Marks FinTax's messages as read (the client opened the chat).
+  static Future<void> markMessagesRead(String clientId) async {
+    try {
+      await _post(
+        Uri.parse('$baseUrl/messages/read'),
+        headers: _authHeaders(),
+        body: jsonEncode({'client_id': clientId}),
+      );
+    } catch (e) {
+      debugPrint('[ApiService] markMessagesRead error: $e');
+    }
+  }
+
+  /// Number of unread messages from FinTax (0 on error).
+  static Future<int> fetchUnreadMessages(String clientId) async {
+    try {
+      final res = await _get(
+        Uri.parse('$baseUrl/messages/unread?client_id=${Uri.encodeComponent(clientId)}'),
+        headers: _authHeaders(),
+      );
+      if (res.statusCode == 200) {
+        final data = jsonDecode(res.body);
+        return (data['unread'] as num?)?.toInt() ?? 0;
+      }
+    } catch (e) {
+      debugPrint('[ApiService] fetchUnreadMessages error: $e');
+    }
+    return 0;
+  }
+
   /// Reads the invoice file on the server (PDF text or OCR) → name, IBAN, phone, amount, dates.
   /// Returns the `fields` map, or null if nothing could be read.
   static Future<Map<String, dynamic>?> readFinTaxInvoice(String invoiceId) async {

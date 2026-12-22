@@ -45,6 +45,19 @@ interface AdminCorrespondenceQueueItem {
   history: Array<{ timestamp: string; action: string; actor: string }>;
 }
 
+interface AdminCorrespondenceClientSummary {
+  client_id: string;
+  client_number: string;
+  client_name: string;
+  letter_count: number;
+  total_count: number;
+  open_count: number;
+  new_count: number;
+  answered_count: number;
+  last_received: string | null;
+  most_urgent: AdminCorrespondenceQueueItem | null;
+}
+
 const URGENCY_COLOR: Record<string, string> = { red: '#dc2626', amber: '#d97706', grey: '#cbd5e1' };
 
 function fmtDateTime(iso?: string | null): string {
@@ -87,6 +100,7 @@ export const AdminCorrespondenceQueuePanel: React.FC<{
   const { success, error } = useSnackbar();
 
   const [items, setItems] = useState<AdminCorrespondenceQueueItem[]>([]);
+  const [clients, setClients] = useState<AdminCorrespondenceClientSummary[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('open');
@@ -126,6 +140,7 @@ export const AdminCorrespondenceQueuePanel: React.FC<{
       if (res.ok && data.ok) {
         const list: AdminCorrespondenceQueueItem[] = data.items || [];
         setItems(list);
+        if (Array.isArray(data.clients)) setClients(data.clients);
         if (onOpenCountChange) onOpenCountChange(data.open_count || 0);
         const want = keepId ?? selectedId;
         const active = list.find((x) => x.id === want) || list[0] || null;
@@ -173,8 +188,22 @@ export const AdminCorrespondenceQueuePanel: React.FC<{
 
   const selected = items.find((x) => x.id === selectedId) || null;
 
-  // group by client (only when a client has more than one item)
+  // Show all active clients from backend (falls back to grouping items if backend doesn't return clients)
   const groups = useMemo(() => {
+    if (clients.length > 0) {
+      return clients.map((c) => ({
+        key: c.client_id || c.client_number,
+        clientId: c.client_id,
+        clientName: c.client_name || c.client_id,
+        clientNumber: c.client_number,
+        letterCount: c.letter_count,
+        totalCount: c.total_count,
+        mostUrgent: c.most_urgent,
+        newCount: c.new_count,
+        answeredCount: c.answered_count,
+        lastReceived: c.last_received,
+      }));
+    }
     const map = new Map<string, AdminCorrespondenceQueueItem[]>();
     for (const it of items) {
       const key = it.client_id || it.client_number;
@@ -192,7 +221,8 @@ export const AdminCorrespondenceQueuePanel: React.FC<{
           clientId: sorted[0].client_id,
           clientName: sorted[0].client_name || sorted[0].client_id,
           clientNumber: sorted[0].client_number,
-          list: sorted,
+          letterCount: sorted.length,
+          totalCount: sorted.length,
           mostUrgent,
           newCount: list.filter((it) => it.status === 'new').length,
           answeredCount: list.filter((it) => it.client_answered && it.status !== 'done').length,
@@ -200,7 +230,14 @@ export const AdminCorrespondenceQueuePanel: React.FC<{
         };
       })
       .sort((a, b) => hoursOf(a.mostUrgent) - hoursOf(b.mostUrgent) || String(b.lastReceived).localeCompare(String(a.lastReceived)));
-  }, [items]);
+  }, [clients, items]);
+
+  const activeClientMeta = useMemo(() => {
+    if (!clientFilter) return null;
+    if (items[0]) return { name: items[0].client_name || items[0].client_id, number: items[0].client_number };
+    const found = clients.find((c) => c.client_id === clientFilter || c.client_number === clientFilter);
+    return found ? { name: found.client_name || found.client_id, number: found.client_number } : null;
+  }, [clientFilter, items, clients]);
 
   const openClient = (clientId: string) => {
     setClientFilter(clientId);
@@ -329,7 +366,7 @@ export const AdminCorrespondenceQueuePanel: React.FC<{
         <div style={{ flex: 1, minWidth: 260 }}>
           <h2 style={{ margin: 0, fontSize: '1.15rem', fontWeight: 800, color: '#0f172a' }}>
             {isDe ? 'Schriftverkehr' : 'Correspondence'}
-            {clientFilter && items[0] ? ` · ${items[0].client_name || items[0].client_id}${items[0].client_number ? ` (KdNr ${items[0].client_number})` : ''}` : ''}
+            {activeClientMeta ? ` · ${activeClientMeta.name}${activeClientMeta.number ? ` (KdNr ${activeClientMeta.number})` : ''}` : ''}
           </h2>
           <div style={{ fontSize: '0.82rem', color: '#64748b' }}>
             {isDe
@@ -373,10 +410,10 @@ export const AdminCorrespondenceQueuePanel: React.FC<{
           {loading ? (
             <div style={{ padding: '1.5rem', textAlign: 'center', color: '#64748b' }}>{isDe ? 'Lade…' : 'Loading…'}</div>
           ) : groups.length === 0 ? (
-            <div style={{ padding: '1.5rem', textAlign: 'center', color: '#64748b' }}>{isDe ? 'Keine Mandanten mit Schriftverkehr.' : 'No clients with correspondence.'}</div>
+            <div style={{ padding: '1.5rem', textAlign: 'center', color: '#64748b' }}>{isDe ? 'Keine Mandanten gefunden.' : 'No clients found.'}</div>
           ) : (
             groups.map((g) => {
-              const dl = deadlineBadge(g.mostUrgent, isDe);
+              const dl = g.mostUrgent ? deadlineBadge(g.mostUrgent, isDe) : null;
               return (
                 <button
                   key={g.key}
@@ -388,7 +425,7 @@ export const AdminCorrespondenceQueuePanel: React.FC<{
                     background: '#ffffff',
                     border: 'none',
                     borderBottom: '1px solid #f1f5f9',
-                    borderLeft: `4px solid ${URGENCY_COLOR[g.mostUrgent.urgency] || '#cbd5e1'}`,
+                    borderLeft: `4px solid ${g.mostUrgent ? URGENCY_COLOR[g.mostUrgent.urgency] || '#cbd5e1' : '#e2e8f0'}`,
                     padding: '0.85rem 1rem',
                     cursor: 'pointer',
                     display: 'flex',
@@ -402,9 +439,15 @@ export const AdminCorrespondenceQueuePanel: React.FC<{
                       {g.clientNumber ? <span style={{ color: '#64748b', fontWeight: 600 }}> · KdNr {g.clientNumber}</span> : null}
                     </div>
                     <div style={{ fontSize: '0.78rem', color: '#64748b' }}>
-                      {g.list.length} {g.list.length === 1 ? (isDe ? 'Brief' : 'letter') : isDe ? 'Briefe' : 'letters'}
-                      {' · '}
-                      {isDe ? 'zuletzt' : 'last'} {fmtDateTime(g.lastReceived)}
+                      {g.letterCount === 0
+                        ? g.totalCount > 0 && statusFilter !== 'all'
+                          ? isDe
+                            ? `0 ${statusFilter === 'open' ? 'offen' : 'passend'} · ${g.totalCount} gesamt`
+                            : `0 ${statusFilter === 'open' ? 'open' : 'matching'} · ${g.totalCount} total`
+                          : isDe
+                            ? 'Keine Briefe'
+                            : 'No letters'
+                        : `${g.letterCount} ${g.letterCount === 1 ? (isDe ? 'Brief' : 'letter') : isDe ? 'Briefe' : 'letters'}${g.lastReceived ? ` · ${isDe ? 'zuletzt' : 'last'} ${fmtDateTime(g.lastReceived)}` : ''}`}
                     </div>
                     {g.answeredCount > 0 && (
                       <div style={{ fontSize: '0.72rem', fontWeight: 800, color: '#15803d', marginTop: 2 }}>

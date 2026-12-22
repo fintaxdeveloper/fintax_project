@@ -10,6 +10,7 @@ import '../../../master_records/presentation/screens/master_records_screen.dart'
 import '../../../payroll/presentation/screens/payroll_screen.dart';
 import '../../../authentication/models/user_model.dart';
 import '../../../scanner/presentation/screens/camera_scan_screen.dart';
+import '../../../messages/presentation/screens/messages_screen.dart';
 import '../widgets/home_bottom_nav.dart';
 import 'home_screen.dart';
 import 'documents_screen.dart';
@@ -26,6 +27,7 @@ class MainShell extends StatefulWidget {
 
 class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
   int _currentIndex = 0;
+  int _messageUnread = 0;
 
   // ── Alert for new questions from FinTax (company details / contracts) ──
   Timer? _queryTimer;
@@ -36,9 +38,15 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    WidgetsBinding.instance.addPostFrameCallback((_) => _checkNewQueries());
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _checkNewQueries();
+      _refreshMessageUnread();
+    });
     // check again every minute while the app is open
-    _queryTimer = Timer.periodic(const Duration(minutes: 1), (_) => _checkNewQueries());
+    _queryTimer = Timer.periodic(const Duration(minutes: 1), (_) {
+      _checkNewQueries();
+      _refreshMessageUnread();
+    });
   }
 
   @override
@@ -50,7 +58,10 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed) _checkNewQueries();
+    if (state == AppLifecycleState.resumed) {
+      _checkNewQueries();
+      _refreshMessageUnread();
+    }
   }
 
   Future<File> _alertedFile() async {
@@ -160,6 +171,20 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
     }
   }
 
+  Future<void> _refreshMessageUnread() async {
+    final n = await ApiService.fetchUnreadMessages(widget.user.id);
+    if (mounted && n != _messageUnread) setState(() => _messageUnread = n);
+  }
+
+  /// Middle button of the bottom bar: chat with FinTax.
+  Future<void> _onMessageTap() async {
+    await Navigator.push(
+      context,
+      MaterialPageRoute(builder: (_) => MessagesScreen(user: widget.user)),
+    );
+    _refreshMessageUnread();
+  }
+
   void _onScanTap() async {
     // Open Camera Scanner directly or switch to Add Document tab
     final result = await Navigator.push(
@@ -194,7 +219,8 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
       bottomNavigationBar: CustomBottomNavBar(
         currentIndex: _currentIndex,
         onTap: (index) => setState(() => _currentIndex = index),
-        onScanTap: _onScanTap,
+        onMessageTap: _onMessageTap,
+        messageUnread: _messageUnread,
       ),
     );
   }

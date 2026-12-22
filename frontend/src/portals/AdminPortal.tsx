@@ -11,6 +11,7 @@ import { AdminCrmPanel } from '../components/AdminCrmPanel';
 import { AdminCalendarPanel } from '../components/AdminCalendarPanel';
 import { AdminContractsQueuePanel } from '../components/AdminContractsQueuePanel';
 import { AdminCorrespondenceQueuePanel } from '../components/AdminCorrespondenceQueuePanel';
+import { AdminMessagesPanel } from '../components/AdminMessagesPanel';
 import { AdminBookkeepingPanel } from '../components/AdminBookkeepingPanel';
 import { AdminPayrollPanel } from '../components/AdminPayrollPanel';
 import { AdminInvoicesPanel } from '../components/AdminInvoicesPanel';
@@ -1733,6 +1734,9 @@ export const AdminPortal: React.FC<{
           onOpenCountChange={setCorrOpenBadge}
         />
       )}
+
+      {/* TAB: MESSAGES (chat with clients) */}
+      {activeTab === 'MESSAGES' && <AdminMessagesPanel lang={lang} />}
 
       {/* TAB: BOOKKEEPING (BANK + CASH) */}
       {activeTab === 'BOOKKEEPING' && (

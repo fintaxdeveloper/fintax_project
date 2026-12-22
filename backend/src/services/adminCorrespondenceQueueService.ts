@@ -42,6 +42,19 @@ export interface AdminCorrespondenceQueueItem {
   history: Array<{ timestamp: string; action: string; actor: string }>;
 }
 
+export interface AdminCorrespondenceClientSummary {
+  client_id: string;
+  client_number: string;
+  client_name: string;
+  letter_count: number;
+  total_count: number;
+  open_count: number;
+  new_count: number;
+  answered_count: number;
+  last_received: string | null;
+  most_urgent: AdminCorrespondenceQueueItem | null;
+}
+
 interface ClientRef {
   client_id: string;
   client_number: string;
@@ -254,18 +267,26 @@ export const adminCorrespondenceQueueService = {
     search?: string;
     clientId?: string;
     overview?: ClientRef[];
-  }): Promise<{ ok: boolean; open_count: number; items: AdminCorrespondenceQueueItem[] }> {
+  }): Promise<{ ok: boolean; open_count: number; items: AdminCorrespondenceQueueItem[]; clients: AdminCorrespondenceClientSummary[] }> {
     const all = await this.loadAllItems(filters.overview);
     const openCount = all.filter((x) => x.status !== 'done').length;
     const status = (filters.status || 'open').toLowerCase();
     const q = (filters.search || '').trim().toLowerCase();
     const cid = (filters.clientId || '').trim().toLowerCase();
 
+    const matchesStatus = (item: AdminCorrespondenceQueueItem) => {
+      if (status === 'open') return item.status !== 'done';
+      if (status === 'all') return true;
+      return item.status === status;
+    };
+
+    const hoursOf = (it: AdminCorrespondenceQueueItem) =>
+      it.diff_hours === null || it.status === 'done' ? Number.MAX_SAFE_INTEGER : it.diff_hours;
+
     const filtered = all
       .filter((item) => {
         if (cid && item.client_id.toLowerCase() !== cid && item.client_number.toLowerCase() !== cid) return false;
-        if (status === 'open' && item.status === 'done') return false;
-        if (status !== 'open' && status !== 'all' && item.status !== status) return false;
+        if (!matchesStatus(item)) return false;
         if (q) {
           const matchesNo = item.client_number.toLowerCase().startsWith(q);
           const matchesName = item.client_name.toLowerCase().includes(q) || item.title.toLowerCase().includes(q);
@@ -282,7 +303,63 @@ export const adminCorrespondenceQueueService = {
         return String(b.received_at).localeCompare(String(a.received_at));
       });
 
-    return { ok: true, open_count: openCount, items: filtered };
+    // Build full client list from Client overview so clients without letters are also shown
+    const baseClients: ClientRef[] = filters.overview
+      ? filters.overview
+      : Array.from(
+          new Map(
+            all.map((it) => [it.client_id || it.client_number, { client_id: it.client_id, client_number: it.client_number, name: it.client_name }])
+          ).values()
+        );
+
+    const clients: AdminCorrespondenceClientSummary[] = baseClients
+      .map((c) => {
+        const clientAll = all.filter(
+          (x) => x.client_id === c.client_id || (!!c.client_number && x.client_number === c.client_number)
+        );
+        const clientFiltered = clientAll
+          .filter(matchesStatus)
+          .sort((a, b) => String(b.received_at).localeCompare(String(a.received_at)));
+        const mostUrgent = clientFiltered.length
+          ? clientFiltered.reduce((best, it) => (hoursOf(it) < hoursOf(best) ? it : best), clientFiltered[0])
+          : null;
+        return {
+          client_id: c.client_id,
+          client_number: c.client_number,
+          client_name: c.name || c.client_id,
+          letter_count: clientFiltered.length,
+          total_count: clientAll.length,
+          open_count: clientAll.filter((it) => it.status !== 'done').length,
+          new_count: clientFiltered.filter((it) => it.status === 'new').length,
+          answered_count: clientFiltered.filter((it) => it.client_answered && it.status !== 'done').length,
+          last_received: clientFiltered[0]?.received_at || null,
+          most_urgent: mostUrgent,
+        };
+      })
+      .filter((c) => {
+        if (!q) return true;
+        const matchesNo = c.client_number.toLowerCase().startsWith(q);
+        const matchesName = c.client_name.toLowerCase().includes(q);
+        const matchesLetter = filtered.some(
+          (it) => it.client_id === c.client_id || (!!c.client_number && it.client_number === c.client_number)
+        );
+        return matchesNo || matchesName || matchesLetter;
+      })
+      .sort((a, b) => {
+        const ha = a.most_urgent ? hoursOf(a.most_urgent) : Number.MAX_SAFE_INTEGER;
+        const hb = b.most_urgent ? hoursOf(b.most_urgent) : Number.MAX_SAFE_INTEGER;
+        if (ha !== hb) return ha - hb;
+        const hasA = a.letter_count > 0 ? 0 : 1;
+        const hasB = b.letter_count > 0 ? 0 : 1;
+        if (hasA !== hasB) return hasA - hasB;
+        if (a.last_received && b.last_received) {
+          const cmp = String(b.last_received).localeCompare(String(a.last_received));
+          if (cmp !== 0) return cmp;
+        }
+        return a.client_number.localeCompare(b.client_number, undefined, { numeric: true }) || a.client_name.localeCompare(b.client_name);
+      });
+
+    return { ok: true, open_count: openCount, items: filtered, clients };
   },
 
   async updateItem(

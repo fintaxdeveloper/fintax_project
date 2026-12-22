@@ -45,6 +45,7 @@ export const ADMIN_TAB_SLUG: Record<AdminTabType, string> = {
   AUDIT: 'audit',
   INVOICES: 'invoices',
   COMPANY_DETAILS: 'company-details',
+  MESSAGES: 'messages',
 };
 
 function invert<K extends string>(map: Record<K, string>): Record<string, K> {
