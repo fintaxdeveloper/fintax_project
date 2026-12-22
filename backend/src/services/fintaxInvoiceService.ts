@@ -40,6 +40,33 @@ export interface InvoicePayment {
   note?: string | null;
   created_by?: string | null;
   created_at?: string;
+  /** same id for the parts of one client payment spread over several invoices */
+  batch_id?: string | null;
+}
+
+/** One line of a client's account (ledger): invoices add (debit), payments reduce (credit). */
+export interface LedgerEntry {
+  date: string; // YYYY-MM-DD
+  kind: 'INVOICE' | 'PAYMENT' | 'MARKED_PAID' | 'CREDITED' | 'CANCELLED' | 'OFFSET';
+  text_de: string;
+  text_en: string;
+  invoice_numbers: string[];
+  invoice_ids: string[];
+  note?: string | null;
+  debit: number;
+  credit: number;
+  balance: number;
+  payment_ids?: string[];
+}
+
+export interface ClientLedger {
+  client_id: string;
+  currency: string;
+  total_debit: number;
+  total_credit: number;
+  balance: number;
+  open_invoices: number;
+  entries: LedgerEntry[];
 }
 
 const round2 = (n: number) => Math.round(n * 100) / 100;
@@ -204,6 +231,7 @@ export const fintaxInvoiceService = {
           created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         );
         CREATE INDEX IF NOT EXISTS idx_fintax_inv_pay_invoice ON fintax_invoice_payments(invoice_id);
+        ALTER TABLE fintax_invoice_payments ADD COLUMN IF NOT EXISTS batch_id VARCHAR(64);
       `);
       tableInitialized = true;
     } catch (err: any) {
@@ -752,7 +780,7 @@ export const fintaxInvoiceService = {
     if (!ids.length) return map;
     try {
       const r = await pool.query(
-        `SELECT id, invoice_id, amount, to_char(paid_on, 'YYYY-MM-DD') AS paid_on, note, created_by, created_at
+        `SELECT id, invoice_id, amount, to_char(paid_on, 'YYYY-MM-DD') AS paid_on, note, created_by, created_at, batch_id
          FROM fintax_invoice_payments WHERE invoice_id = ANY($1::varchar[])
          ORDER BY paid_on ASC, created_at ASC`,
         [ids]
@@ -817,6 +845,161 @@ export const fintaxInvoiceService = {
     console.log(`[Invoices] ${row.invoice_number}: payment ${amount.toFixed(2)} EUR on ${paidOn}`);
     const after = await this.getAdminRow(id);
     return after ? this.toAdminView(after) : null;
+  },
+
+  /**
+   * One payment from the client that covers several invoices: the money goes to the oldest open
+   * invoice first (by due date), the rest to the next one, and so on.
+   */
+  async addClientPayment(
+    clientId: string,
+    input: { amount: number; paid_on?: string; note?: string },
+    by = 'admin'
+  ): Promise<{ allocations: { invoice_id: string; invoice_number: string; amount: number }[] }> {
+    await this.initTables();
+    const amount = round2(Number(input.amount));
+    if (!Number.isFinite(amount) || amount <= 0) throw new Error('Enter an amount greater than 0.');
+    const res = await pool.query(
+      `SELECT id, client_id, invoice_number, title, amount, currency,
+              to_char(invoice_date, 'YYYY-MM-DD') AS invoice_date, to_char(due_date, 'YYYY-MM-DD') AS due_date,
+              is_paid, paid_at, record_status, dunning_stage, pdf_path, attachment_name
+       FROM fintax_invoices
+       WHERE client_id = $1 AND COALESCE(record_status, 'SENT') = 'SENT' AND is_paid = FALSE
+       ORDER BY due_date ASC, invoice_date ASC, invoice_number ASC`,
+      [clientId]
+    );
+    const payMap = await this.paymentsFor(res.rows.map((r: any) => r.id));
+    const open = res.rows
+      .map((r: any) => ({ row: r, rest: round2(Math.max(Number(r.amount || 0) - sumPayments(payMap.get(r.id)), 0)) }))
+      .filter((x: any) => x.rest > 0);
+    const totalOpen = round2(open.reduce((t: number, x: any) => t + x.rest, 0));
+    if (open.length === 0) throw new Error('This client has no open invoices.');
+    if (amount > totalOpen + 0.001) throw new Error(`The amount is higher than all open invoices together (${money(totalOpen)}).`);
+    const paidOn = /^\d{4}-\d{2}-\d{2}$/.test(String(input.paid_on || '')) ? String(input.paid_on) : new Date().toISOString().slice(0, 10);
+    const batch = `fbat_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    const note = input.note ? String(input.note).slice(0, 500) : null;
+    let left = amount;
+    const allocations: { invoice_id: string; invoice_number: string; amount: number }[] = [];
+    for (const x of open) {
+      if (left <= 0.001) break;
+      const part = round2(Math.min(left, x.rest));
+      const pid = `fpay_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+      await pool.query(
+        `INSERT INTO fintax_invoice_payments (id, invoice_id, amount, paid_on, note, created_by, batch_id) VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+        [pid, x.row.id, part, paidOn, note, by, batch]
+      );
+      await this.syncPaidFromPayments(x.row.id, by);
+      allocations.push({ invoice_id: x.row.id, invoice_number: x.row.invoice_number, amount: part });
+      left = round2(left - part);
+    }
+    console.log(`[Invoices] client ${clientId}: payment ${amount.toFixed(2)} EUR spread over ${allocations.length} invoice(s)`);
+    return { allocations };
+  },
+
+  /** Client account: every sent invoice (debit) and every payment / closing (credit) with a running balance. */
+  async getClientLedger(clientId: string): Promise<ClientLedger> {
+    await this.initTables();
+    const res = await pool.query(
+      `SELECT id, invoice_number, title, amount, is_paid, record_status,
+              to_char(invoice_date, 'YYYY-MM-DD') AS invoice_date,
+              to_char(COALESCE(paid_at, updated_at, invoice_date), 'YYYY-MM-DD') AS paid_day,
+              to_char(COALESCE(updated_at, invoice_date), 'YYYY-MM-DD') AS changed_day
+       FROM fintax_invoices
+       WHERE client_id = $1 AND COALESCE(record_status, 'SENT') <> 'DRAFT'
+       ORDER BY invoice_date ASC`,
+      [clientId]
+    );
+    const payMap = await this.paymentsFor(res.rows.map((r: any) => r.id));
+    type Raw = Omit<LedgerEntry, 'balance'> & { order: number };
+    const raw: Raw[] = [];
+    const batches = new Map<string, Raw>();
+    const closedDe: Record<string, string> = { CREDITED: 'Gutschrift', CANCELLED: 'Storno', OFFSET: 'Verrechnung' };
+    const closedEn: Record<string, string> = { CREDITED: 'Credit note', CANCELLED: 'Cancellation', OFFSET: 'Offset' };
+    let openInvoices = 0;
+
+    for (const r of res.rows) {
+      const amount = round2(Number(r.amount || 0));
+      const pays = payMap.get(r.id) || [];
+      const status = String(r.record_status || 'SENT').toUpperCase();
+      raw.push({
+        date: r.invoice_date, kind: 'INVOICE', order: 0,
+        text_de: `Rechnung ${r.invoice_number} · ${r.title}`, text_en: `Invoice ${r.invoice_number} · ${r.title}`,
+        invoice_numbers: [r.invoice_number], invoice_ids: [r.id], debit: amount, credit: 0,
+      });
+      for (const p of pays) {
+        if (p.batch_id) {
+          const b = batches.get(p.batch_id);
+          if (b) {
+            b.credit = round2(b.credit + p.amount);
+            b.invoice_numbers.push(r.invoice_number);
+            b.invoice_ids.push(r.id);
+            b.payment_ids!.push(p.id);
+            continue;
+          }
+          const nb: Raw = {
+            date: p.paid_on, kind: 'PAYMENT', order: 1, text_de: 'Zahlung', text_en: 'Payment',
+            invoice_numbers: [r.invoice_number], invoice_ids: [r.id], note: p.note || null,
+            debit: 0, credit: p.amount, payment_ids: [p.id],
+          };
+          batches.set(p.batch_id, nb);
+          raw.push(nb);
+        } else {
+          raw.push({
+            date: p.paid_on, kind: 'PAYMENT', order: 1, text_de: 'Zahlung', text_en: 'Payment',
+            invoice_numbers: [r.invoice_number], invoice_ids: [r.id], note: p.note || null,
+            debit: 0, credit: p.amount, payment_ids: [p.id],
+          });
+        }
+      }
+      const rest = round2(amount - sumPayments(pays));
+      if (CLOSED_STATUSES.includes(status)) {
+        if (rest > 0.004) {
+          raw.push({
+            date: r.changed_day, kind: status as LedgerEntry['kind'], order: 2,
+            text_de: `${closedDe[status]} ${r.invoice_number}`, text_en: `${closedEn[status]} ${r.invoice_number}`,
+            invoice_numbers: [r.invoice_number], invoice_ids: [r.id], debit: 0, credit: rest,
+          });
+        }
+      } else if (r.is_paid) {
+        if (rest > 0.004) {
+          // marked as paid without (all) payments recorded
+          raw.push({
+            date: r.paid_day, kind: 'MARKED_PAID', order: 2,
+            text_de: `Zahlung (als bezahlt markiert) ${r.invoice_number}`, text_en: `Payment (marked as paid) ${r.invoice_number}`,
+            invoice_numbers: [r.invoice_number], invoice_ids: [r.id], debit: 0, credit: rest,
+          });
+        }
+      } else if (rest > 0.004) {
+        openInvoices++;
+      }
+    }
+
+    for (const e of raw) {
+      if (e.kind === 'PAYMENT') {
+        const list = e.invoice_numbers.join(', ');
+        e.text_de = `Zahlung · ${list}`;
+        e.text_en = `Payment · ${list}`;
+      }
+    }
+    raw.sort((a, b) => a.date.localeCompare(b.date) || a.order - b.order);
+    let bal = 0;
+    let deb = 0;
+    let cred = 0;
+    const entries: LedgerEntry[] = raw.map(({ order: _o, ...e }) => {
+      deb += e.debit;
+      cred += e.credit;
+      bal = round2(bal + e.debit - e.credit);
+      return { ...e, debit: round2(e.debit), credit: round2(e.credit), balance: bal };
+    });
+    return {
+      client_id: clientId,
+      currency: 'EUR',
+      total_debit: round2(deb),
+      total_credit: round2(cred),
+      balance: round2(deb - cred),
+      open_invoices: openInvoices,
+      entries,
+    };
   },
 
   /** Remove a wrongly recorded payment. */

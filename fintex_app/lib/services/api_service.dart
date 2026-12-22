@@ -2191,6 +2191,25 @@ class ApiService {
     }
   }
 
+  /// Client account (ledger): invoices, payments and running balance. Returns the `ledger` map or null.
+  static Future<Map<String, dynamic>?> fetchLedger({String? clientId}) async {
+    try {
+      final effectiveClientId = clientId ?? AuthService.instance.currentUser?.id ?? '';
+      final uri = Uri.parse('$baseUrl/ledger?client_id=${Uri.encodeComponent(effectiveClientId)}');
+      final res = await _get(uri, headers: _authHeaders());
+      if (res.statusCode == 200) {
+        final data = jsonDecode(res.body);
+        if (data is Map && data['success'] == true && data['ledger'] is Map) {
+          return Map<String, dynamic>.from(data['ledger'] as Map);
+        }
+      }
+      return null;
+    } catch (e) {
+      debugPrint('[ApiService] fetchLedger error: $e');
+      return null;
+    }
+  }
+
   static Future<FinTaxInvoice?> getFinTaxInvoiceDetail(String invoiceId) async {
     try {
       final uri = Uri.parse('$baseUrl/fintax-invoices/${Uri.encodeComponent(invoiceId)}');

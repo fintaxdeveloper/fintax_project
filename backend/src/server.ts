@@ -8279,6 +8279,41 @@ app.delete('/api/admin/invoices/:id/payments/:paymentId', async (req: Authentica
   }
 });
 
+// Ledger (client account): invoices, payments and the running balance.
+// A client only reads its own; staff name the client (canAccessClient).
+app.get('/api/ledger', async (req: AuthenticatedRequest, res) => {
+  try {
+    const clientId = req.user?.role === 'CLIENT' ? String(req.user.id) : String(req.query.client_id || '').trim();
+    if (!clientId || !canAccessClient(req, clientId)) {
+      return res.status(403).json({ success: false, error: 'Zugriff verweigert (Access denied).' });
+    }
+    const ledger = await fintaxInvoiceService.getClientLedger(clientId);
+    res.json({ success: true, ledger });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// One client payment spread over the open invoices (oldest first).
+app.post('/api/admin/clients/:clientId/payments', async (req: AuthenticatedRequest, res) => {
+  try {
+    const clientId = String(req.params.clientId || '').trim();
+    if (!clientId || !canAccessClient(req, clientId)) {
+      return res.status(403).json({ success: false, error: 'Zugriff verweigert (Access denied).' });
+    }
+    const raw = String(req.body?.amount ?? '').trim().replace(/\s/g, '');
+    const normalized = raw.includes(',') ? raw.replace(/\./g, '').replace(',', '.') : raw;
+    const result = await fintaxInvoiceService.addClientPayment(
+      clientId,
+      { amount: parseFloat(normalized), paid_on: req.body?.paid_on, note: req.body?.note },
+      req.user?.email || req.user?.id || 'admin'
+    );
+    res.json({ success: true, ...result });
+  } catch (err: any) {
+    res.status(400).json({ success: false, error: err.message });
+  }
+});
+
 // ==========================================
 // --- CLIENT CONTRACTS (vert, contract, upVert) ---
 // ==========================================

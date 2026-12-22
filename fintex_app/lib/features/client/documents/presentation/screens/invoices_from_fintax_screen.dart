@@ -7,6 +7,7 @@ import '../../models/fintax_invoice_model.dart';
 import '../../../../../services/api_service.dart';
 import '../widgets/invoice_item_card.dart';
 import 'invoice_detail_screen.dart';
+import 'client_ledger_screen.dart';
 
 class InvoicesFromFinTaxScreen extends StatefulWidget {
   final UserModel user;
@@ -75,6 +76,13 @@ class _InvoicesFromFinTaxScreenState extends State<InvoicesFromFinTaxScreen> {
     }
   }
 
+  Future<void> _openLedger() async {
+    await Navigator.push(
+      context,
+      MaterialPageRoute(builder: (_) => ClientLedgerScreen(user: widget.user)),
+    );
+  }
+
   List<FinTaxInvoice> _getFilteredInvoices() {
     if (_summary == null) return [];
     switch (_selectedFilterTab) {
@@ -129,6 +137,30 @@ class _InvoicesFromFinTaxScreenState extends State<InvoicesFromFinTaxScreen> {
                             color: AppColors.textPrimary,
                             fontSize: 19,
                             fontWeight: FontWeight.w900,
+                          ),
+                        ),
+                      ),
+                      // My account (ledger): all invoices and payments with the balance
+                      GestureDetector(
+                        onTap: _openLedger,
+                        child: Container(
+                          height: 42,
+                          padding: const EdgeInsets.symmetric(horizontal: 12),
+                          decoration: BoxDecoration(
+                            color: AppColors.surface,
+                            borderRadius: BorderRadius.circular(13),
+                            border: Border.all(color: AppColors.border),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              const Icon(Icons.account_balance_wallet_rounded, color: Color(0xFF10B981), size: 18),
+                              const SizedBox(width: 6),
+                              Text(
+                                isDe ? 'Konto' : 'Account',
+                                style: const TextStyle(color: AppColors.textPrimary, fontSize: 13, fontWeight: FontWeight.w800),
+                              ),
+                            ],
                           ),
                         ),
                       ),

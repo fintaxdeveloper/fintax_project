@@ -1,9 +1,10 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Search, ChevronDown, ChevronRight, Send, FileText, RotateCcw, Paperclip, UploadCloud, X, ScanText, Loader2, Wallet, Trash2 } from 'lucide-react';
+import { Search, ChevronDown, ChevronRight, Send, FileText, RotateCcw, Paperclip, UploadCloud, X, ScanText, Loader2, Wallet, Trash2, BookOpen } from 'lucide-react';
 import type { Language } from '../translations';
 import { useAuth } from '../context/AuthContext';
 import { useSnackbar } from '../context/SnackbarContext';
 import { openAuthenticatedFileInNewTab } from '../utils/authFile';
+import AdminClientLedgerModal from './AdminClientLedgerModal';
 
 const API_BASE =
   typeof window !== 'undefined' &&
@@ -169,6 +170,8 @@ export const AdminInvoicesPanel: React.FC<{
   const [payAmount, setPayAmount] = useState('');
   const [payDate, setPayDate] = useState('');
   const [payNote, setPayNote] = useState('');
+  // Ledger (client account) dialog
+  const [ledgerFor, setLedgerFor] = useState<{ id: string; name: string; number?: string } | null>(null);
 
   const [clients, setClients] = useState<ClientOption[]>([]);
   const [formClient, setFormClient] = useState('');
@@ -701,10 +704,11 @@ export const AdminInvoicesPanel: React.FC<{
           const worstColor = g.worst ? STATUS_COLOR[g.worst.admin_status] : STATUS_COLOR.OPEN;
           return (
             <div key={g.client_id} style={{ border: `1px solid ${flagged ? '#fca5a5' : '#e2e8f0'}`, borderRadius: '0.85rem', overflow: 'visible', background: flagged ? '#fffafa' : '#ffffff' }}>
+              <div style={{ display: 'flex', alignItems: 'center' }}>
               <button
                 type="button"
                 onClick={() => setCollapsed((p) => ({ ...p, [g.client_id]: !isCollapsed }))}
-                style={{ width: '100%', display: 'flex', alignItems: 'center', gap: '0.75rem', padding: '0.75rem 1rem', background: 'transparent', border: 'none', cursor: 'pointer', textAlign: 'left', flexWrap: 'wrap' }}
+                style={{ flex: 1, minWidth: 0, display: 'flex', alignItems: 'center', gap: '0.75rem', padding: '0.75rem 1rem', background: 'transparent', border: 'none', cursor: 'pointer', textAlign: 'left', flexWrap: 'wrap' }}
               >
                 {isCollapsed ? <ChevronRight size={16} color="#64748b" /> : <ChevronDown size={16} color="#64748b" />}
                 {flagged && <span title={isDe ? 'Mandant markiert' : 'Client flagged'} style={{ width: 9, height: 9, borderRadius: 999, background: '#dc2626', display: 'inline-block' }} />}
@@ -725,6 +729,15 @@ export const AdminInvoicesPanel: React.FC<{
                   )}
                 </span>
               </button>
+              <button
+                type="button"
+                title={isDe ? 'Kontoauszug: alle Rechnungen und Zahlungen' : 'Account ledger: all invoices and payments'}
+                onClick={() => setLedgerFor({ id: g.client_id, name: g.name, number: g.number || undefined })}
+                style={{ ...smallBtn(), marginRight: '1rem', flexShrink: 0 }}
+              >
+                <BookOpen size={12} /> Ledger
+              </button>
+              </div>
 
               {!isCollapsed && (
                 <div style={{ borderTop: '1px solid #f1f5f9' }}>
@@ -1094,6 +1107,16 @@ export const AdminInvoicesPanel: React.FC<{
             : `With a PDF, the client gets exactly this file as the invoice (an image is saved as a PDF page). Drafts are not visible to the client. Dunning stages are suggested from day ${stageDays.join(' / ')} after the due date (button turns amber).`}
         </div>
       </div>
+      {ledgerFor && (
+        <AdminClientLedgerModal
+          clientId={ledgerFor.id}
+          clientName={ledgerFor.name}
+          clientNumber={ledgerFor.number}
+          isDe={isDe}
+          onClose={() => setLedgerFor(null)}
+          onChanged={() => load()}
+        />
+      )}
     </div>
   );
 };
