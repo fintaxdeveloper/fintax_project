@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:open_filex/open_filex.dart';
+import 'package:qr_flutter/qr_flutter.dart';
 import '../../../../../core/l10n/translations.dart';
 import '../../../../../core/theme/app_colors.dart';
 import '../../../../../core/widgets/app_snackbar.dart';
@@ -26,6 +27,8 @@ class InvoiceDetailScreen extends StatefulWidget {
 class _InvoiceDetailScreenState extends State<InvoiceDetailScreen> {
   late FinTaxInvoice _invoice;
   bool _isDownloading = false;
+  /// something changed here (e.g. payment reported) -> the list reloads on return
+  bool _changed = false;
 
   // Fields read from the invoice file (OCR / PDF text) by the server
   Map<String, dynamic>? _ocr;
@@ -169,24 +172,73 @@ class _InvoiceDetailScreenState extends State<InvoiceDetailScreen> {
     return m == null ? iso : '${m.group(3)}/${m.group(2)}/${m.group(1)}';
   }
 
+  /// EPC / GiroCode QR content: German banking apps scan it and fill in recipient, IBAN, amount and reference.
+  String _epcPayload({
+    required String name,
+    required String iban,
+    required String bic,
+    required double amount,
+    required String reference,
+  }) {
+    String cut(String s, int n) => s.length > n ? s.substring(0, n) : s;
+    return [
+      'BCD',
+      '002',
+      '1',
+      'SCT',
+      bic.replaceAll(' ', ''),
+      cut(name, 70),
+      iban.replaceAll(' ', '').toUpperCase(),
+      'EUR${amount.toStringAsFixed(2)}',
+      '',
+      '',
+      cut(reference, 140),
+    ].join('\n');
+  }
+
+  double? _parseAmount(String raw) {
+    var s = raw.trim().replaceAll(' ', '').replaceAll('€', '');
+    if (s.isEmpty) return null;
+    if (s.contains(',')) s = s.replaceAll('.', '').replaceAll(',', '.');
+    return double.tryParse(s);
+  }
+
+  /// "I have paid": tell FinTax about the transfer; staff check the bank and book it.
+  Future<void> _reportPayment(BuildContext sheetCtx, double amount, bool isDe) async {
+    final res = await ApiService.sendFinTaxPaymentNotice(_invoice.id, amount: amount);
+    if (!mounted) return;
+    if (res['success'] == true) {
+      if (sheetCtx.mounted) Navigator.pop(sheetCtx);
+      final inv = res['invoice'];
+      if (inv is Map) {
+        setState(() {
+          _invoice = FinTaxInvoice.fromJson(Map<String, dynamic>.from(inv));
+          _changed = true;
+        });
+      }
+      AppSnackbar.success(
+        context,
+        isDe
+            ? 'Danke! Ihre Zahlung über ${amount.toStringAsFixed(2)} € wurde an FinTax gemeldet.'
+            : 'Thank you! Your payment of ${amount.toStringAsFixed(2)} € was reported to FinTax.',
+      );
+    } else {
+      AppSnackbar.error(context, (res['error'] ?? (isDe ? 'Meldung fehlgeschlagen' : 'Could not send')).toString());
+    }
+  }
+
   void _showPayNowSheet(bool isDe) {
     // FinTax bank account comes from the server settings (never hard-coded in the app)
     final recipient = _invoice.paymentRecipient ?? 'FinTax';
     final iban = _invoice.paymentIban ?? '';
     final bic = _invoice.paymentBic ?? '';
     final bank = _invoice.paymentBank ?? '';
-    if (iban.isEmpty) {
-      AppSnackbar.error(
-        context,
-        isDe
-            ? 'Bitte verwenden Sie die Bankverbindung auf der Rechnung (PDF).'
-            : 'Please use the bank details shown on the invoice (PDF).',
-      );
-      return;
-    }
     final reference = _invoice.invoiceNumber;
-    // Pay only what is still open (part payments already received are deducted).
-    final amountFormatted = '${_invoice.remainingAmount.toStringAsFixed(2)} €';
+    // Only what is still open (part payments already received are deducted).
+    final open = _invoice.remainingAmount;
+    bool full = true;
+    bool sending = false;
+    final amountCtrl = TextEditingController();
 
     showModalBottomSheet(
       context: context,
@@ -196,116 +248,282 @@ class _InvoiceDetailScreenState extends State<InvoiceDetailScreen> {
         borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
       ),
       builder: (ctx) {
-        return SafeArea(
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(20, 20, 20, 24),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        return StatefulBuilder(
+          builder: (ctx, setSheet) {
+            final custom = _parseAmount(amountCtrl.text);
+            final customOk = custom != null && custom > 0 && custom <= open + 0.001;
+            final amount = full ? open : (customOk ? custom! : 0.0);
+            final amountFormatted = '${amount.toStringAsFixed(2)} €';
+            final canPay = amount > 0;
+            final mq = MediaQuery.of(ctx);
+
+            Widget choice(String label, bool selected, VoidCallback onTap) => Expanded(
+                  child: GestureDetector(
+                    onTap: onTap,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(vertical: 11),
+                      alignment: Alignment.center,
+                      decoration: BoxDecoration(
+                        color: selected ? const Color(0xFF10B981) : const Color(0xFF0F172A),
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: selected ? const Color(0xFF10B981) : AppColors.border),
+                      ),
+                      child: Text(
+                        label,
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          color: selected ? Colors.white : Colors.white70,
+                          fontSize: 13,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                    ),
+                  ),
+                );
+
+            return Padding(
+              padding: EdgeInsets.only(bottom: mq.viewInsets.bottom),
+              child: SingleChildScrollView(
+                padding: EdgeInsets.fromLTRB(20, 20, 20, 24 + mq.viewPadding.bottom),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
-                        Container(
-                          padding: const EdgeInsets.all(8),
-                          decoration: BoxDecoration(
-                            color: const Color(0xFF064E3B),
-                            borderRadius: BorderRadius.circular(10),
+                        Expanded(
+                          child: Row(
+                            children: [
+                              Container(
+                                padding: const EdgeInsets.all(8),
+                                decoration: BoxDecoration(
+                                  color: const Color(0xFF064E3B),
+                                  borderRadius: BorderRadius.circular(10),
+                                ),
+                                child: const Icon(Icons.account_balance_rounded, color: Color(0xFF34D399), size: 20),
+                              ),
+                              const SizedBox(width: 12),
+                              Expanded(
+                                child: Text(
+                                  isDe ? 'Banküberweisung an FinTax' : 'Bank transfer to FinTax',
+                                  style: const TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.w900),
+                                ),
+                              ),
+                            ],
                           ),
-                          child: const Icon(Icons.account_balance_rounded, color: Color(0xFF34D399), size: 20),
                         ),
-                        const SizedBox(width: 12),
-                        Text(
-                          isDe ? 'Banküberweisung an FinTax' : 'Bank Transfer to FinTax',
-                          style: const TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.w900),
+                        IconButton(
+                          icon: const Icon(Icons.close_rounded, color: Colors.white60),
+                          onPressed: () => Navigator.pop(ctx),
                         ),
                       ],
                     ),
-                    IconButton(
-                      icon: const Icon(Icons.close_rounded, color: Colors.white60),
-                      onPressed: () => Navigator.pop(ctx),
+                    const SizedBox(height: 10),
+
+                    // 1. How much?
+                    Text(
+                      isDe ? 'Wie viel möchten Sie zahlen?' : 'How much do you want to pay?',
+                      style: const TextStyle(color: Colors.white, fontSize: 13.5, fontWeight: FontWeight.w800),
+                    ),
+                    const SizedBox(height: 8),
+                    Row(
+                      children: [
+                        choice(
+                          '${isDe ? 'Gesamt' : 'Full'}\n${open.toStringAsFixed(2)} €',
+                          full,
+                          () => setSheet(() => full = true),
+                        ),
+                        const SizedBox(width: 8),
+                        choice(isDe ? 'Teilbetrag' : 'Part amount', !full, () => setSheet(() => full = false)),
+                      ],
+                    ),
+                    if (!full) ...[
+                      const SizedBox(height: 10),
+                      TextField(
+                        controller: amountCtrl,
+                        autofocus: true,
+                        keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                        style: const TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.w800),
+                        onChanged: (_) => setSheet(() {}),
+                        decoration: InputDecoration(
+                          hintText: '0,00',
+                          hintStyle: const TextStyle(color: Colors.white38),
+                          suffixText: '€',
+                          suffixStyle: const TextStyle(color: Colors.white70),
+                          filled: true,
+                          fillColor: const Color(0xFF0F172A),
+                          errorText: amountCtrl.text.trim().isNotEmpty && !customOk
+                              ? (isDe
+                                  ? 'Betrag zwischen 0,01 und ${open.toStringAsFixed(2)} €'
+                                  : 'Amount between 0.01 and ${open.toStringAsFixed(2)} €')
+                              : null,
+                          border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+                          enabledBorder: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(12),
+                            borderSide: const BorderSide(color: AppColors.border),
+                          ),
+                        ),
+                      ),
+                    ],
+                    const SizedBox(height: 18),
+
+                    // 2. Pay: QR code for the banking app + bank details to copy
+                    if (iban.isEmpty)
+                      Container(
+                        padding: const EdgeInsets.all(14),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFF0F172A),
+                          borderRadius: BorderRadius.circular(14),
+                          border: Border.all(color: AppColors.border),
+                        ),
+                        child: Text(
+                          isDe
+                              ? 'Bitte verwenden Sie die Bankverbindung auf der Rechnung (PDF). Verwendungszweck: $reference'
+                              : 'Please use the bank details shown on the invoice (PDF). Reference: $reference',
+                          style: const TextStyle(color: Colors.white70, fontSize: 12.5, height: 1.35),
+                        ),
+                      )
+                    else ...[
+                      if (canPay)
+                        Center(
+                          child: Column(
+                            children: [
+                              Container(
+                                padding: const EdgeInsets.all(10),
+                                decoration: BoxDecoration(
+                                  color: Colors.white,
+                                  borderRadius: BorderRadius.circular(14),
+                                ),
+                                child: QrImageView(
+                                  data: _epcPayload(
+                                    name: recipient,
+                                    iban: iban,
+                                    bic: bic,
+                                    amount: amount,
+                                    reference: reference,
+                                  ),
+                                  version: QrVersions.auto,
+                                  size: 190,
+                                  backgroundColor: Colors.white,
+                                ),
+                              ),
+                              const SizedBox(height: 8),
+                              Text(
+                                isDe
+                                    ? 'Mit Ihrer Banking-App scannen (Foto-/QR-Überweisung, GiroCode)'
+                                    : 'Scan with your banking app (photo / QR transfer, GiroCode)',
+                                textAlign: TextAlign.center,
+                                style: const TextStyle(color: Colors.white60, fontSize: 11.5),
+                              ),
+                            ],
+                          ),
+                        ),
+                      const SizedBox(height: 14),
+                      Container(
+                        padding: const EdgeInsets.all(16),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFF0F172A),
+                          borderRadius: BorderRadius.circular(16),
+                          border: Border.all(color: AppColors.border),
+                        ),
+                        child: Column(
+                          children: [
+                            _bankCopyRow(isDe ? 'Empfänger' : 'Recipient', recipient, isDe),
+                            const Divider(height: 18, color: AppColors.border),
+                            _bankCopyRow('IBAN', iban, isDe),
+                            if (bic.isNotEmpty) ...[
+                              const Divider(height: 18, color: AppColors.border),
+                              _bankCopyRow('BIC', bic, isDe),
+                            ],
+                            if (bank.isNotEmpty) ...[
+                              const Divider(height: 18, color: AppColors.border),
+                              _bankCopyRow('Bank', bank, isDe),
+                            ],
+                            const Divider(height: 18, color: AppColors.border),
+                            _bankCopyRow(isDe ? 'Verwendungszweck' : 'Reference', reference, isDe, highlight: true),
+                            const Divider(height: 18, color: AppColors.border),
+                            _bankCopyRow(isDe ? 'Betrag' : 'Amount', amountFormatted, isDe, highlight: true),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+                      SizedBox(
+                        width: double.infinity,
+                        child: OutlinedButton.icon(
+                          onPressed: () {
+                            final allText = [
+                              recipient,
+                              'IBAN: $iban',
+                              if (bic.isNotEmpty) 'BIC: $bic',
+                              if (bank.isNotEmpty) 'Bank: $bank',
+                              'Verwendungszweck / Reference: $reference',
+                              'Betrag / Amount: $amountFormatted',
+                            ].join('\n');
+                            Clipboard.setData(ClipboardData(text: allText));
+                            AppSnackbar.success(
+                              context,
+                              isDe ? 'Bankverbindung komplett kopiert' : 'Bank details copied to clipboard',
+                            );
+                          },
+                          icon: const Icon(Icons.copy_rounded, size: 18),
+                          label: Text(isDe ? 'Alle Bankdaten kopieren' : 'Copy all transfer details'),
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: Colors.white,
+                            side: const BorderSide(color: AppColors.border),
+                            padding: const EdgeInsets.symmetric(vertical: 13),
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                          ),
+                        ),
+                      ),
+                    ],
+                    const SizedBox(height: 18),
+
+                    // 3. After the transfer: tell FinTax
+                    SizedBox(
+                      width: double.infinity,
+                      child: ElevatedButton.icon(
+                        onPressed: !canPay || sending
+                            ? null
+                            : () async {
+                                setSheet(() => sending = true);
+                                await _reportPayment(ctx, amount, isDe);
+                                if (ctx.mounted) setSheet(() => sending = false);
+                              },
+                        icon: sending
+                            ? const SizedBox(
+                                width: 18,
+                                height: 18,
+                                child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                              )
+                            : const Icon(Icons.check_circle_rounded, size: 20),
+                        label: Text(
+                          isDe
+                              ? 'Ich habe ${canPay ? amountFormatted : ''} überwiesen'
+                              : 'I have paid ${canPay ? amountFormatted : ''}',
+                          style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 14.5),
+                        ),
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: const Color(0xFF10B981),
+                          foregroundColor: Colors.white,
+                          disabledBackgroundColor: const Color(0xFF10B981).withValues(alpha: 0.35),
+                          padding: const EdgeInsets.symmetric(vertical: 15),
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    Text(
+                      isDe
+                          ? 'Erst nach der Überweisung tippen. FinTax prüft den Eingang und bucht die Zahlung.'
+                          : 'Tap only after the transfer. FinTax checks the bank and books the payment.',
+                      style: const TextStyle(color: Colors.white54, fontSize: 11.5, height: 1.35),
                     ),
                   ],
                 ),
-                const SizedBox(height: 8),
-                Text(
-                  isDe
-                      ? 'Bitte überweisen Sie den fälligen Betrag unter Angabe der Rechnungsnummer im Verwendungszweck:'
-                      : 'Please transfer the due amount with your invoice number as the payment reference:',
-                  style: const TextStyle(color: Colors.white70, fontSize: 12.5, height: 1.35),
-                ),
-                const SizedBox(height: 18),
-
-                // Bank details card
-                Container(
-                  padding: const EdgeInsets.all(16),
-                  decoration: BoxDecoration(
-                    color: const Color(0xFF0F172A),
-                    borderRadius: BorderRadius.circular(16),
-                    border: Border.all(color: AppColors.border),
-                  ),
-                  child: Column(
-                    children: [
-                      _bankCopyRow(isDe ? 'Empfänger' : 'Recipient', recipient, isDe),
-                      const Divider(height: 18, color: AppColors.border),
-                      _bankCopyRow('IBAN', iban, isDe),
-                      const Divider(height: 18, color: AppColors.border),
-                      _bankCopyRow('BIC', bic, isDe),
-                      const Divider(height: 18, color: AppColors.border),
-                      _bankCopyRow(isDe ? 'Bank' : 'Bank', bank, isDe),
-                      const Divider(height: 18, color: AppColors.border),
-                      _bankCopyRow(isDe ? 'Verwendungszweck' : 'Reference', reference, isDe, highlight: true),
-                      const Divider(height: 18, color: AppColors.border),
-                      _bankCopyRow(isDe ? 'Betrag' : 'Amount', amountFormatted, isDe, highlight: true),
-                    ],
-                  ),
-                ),
-                const SizedBox(height: 18),
-
-                // Copy all button
-                SizedBox(
-                  width: double.infinity,
-                  child: ElevatedButton(
-                    onPressed: () {
-                      final allText = '''
-$recipient
-IBAN: $iban
-BIC: $bic
-Bank: $bank
-Verwendungszweck / Reference: $reference
-Betrag / Amount: $amountFormatted
-''';
-                      Clipboard.setData(ClipboardData(text: allText.trim()));
-                      Navigator.pop(ctx);
-                      AppSnackbar.success(
-                        context,
-                        isDe ? 'Bankverbindung komplett kopiert' : 'Bank details copied to clipboard',
-                      );
-                    },
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: const Color(0xFF10B981),
-                      foregroundColor: Colors.white,
-                      padding: const EdgeInsets.symmetric(vertical: 14),
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-                    ),
-                    child: Row(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        const Icon(Icons.copy_rounded, size: 18),
-                        const SizedBox(width: 8),
-                        Text(
-                          isDe ? 'Alle Bankdaten kopieren' : 'Copy all transfer details',
-                          style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 14),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ),
+              ),
+            );
+          },
         );
       },
     );
@@ -389,7 +607,7 @@ Betrag / Amount: $amountFormatted
                   child: Row(
                     children: [
                       GestureDetector(
-                        onTap: () => Navigator.pop(context),
+                        onTap: () => Navigator.pop(context, _changed),
                         child: Container(
                           width: 42,
                           height: 42,

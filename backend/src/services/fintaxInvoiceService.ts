@@ -29,6 +29,8 @@ export interface FinTaxInvoiceRecord {
   /** Still to pay (0 when paid or closed) */
   remaining_amount?: number;
   payments?: InvoicePayment[];
+  /** open "I have paid" notice from the client (status NEW), if any */
+  payment_notice?: PaymentNotice | null;
 }
 
 /** One (part) payment the client made on an invoice, recorded by FinTax staff. */
@@ -42,6 +44,18 @@ export interface InvoicePayment {
   created_at?: string;
   /** same id for the parts of one client payment spread over several invoices */
   batch_id?: string | null;
+}
+
+/** "I have paid": the client tells FinTax about a transfer; staff check the bank and record it. */
+export interface PaymentNotice {
+  id: string;
+  invoice_id: string;
+  client_id: string;
+  amount: number;
+  paid_on: string; // YYYY-MM-DD
+  note?: string | null;
+  status: 'NEW' | 'RECORDED' | 'DISMISSED';
+  created_at?: string;
 }
 
 /** One line of a client's account (ledger): invoices add (debit), payments reduce (credit). */
@@ -232,6 +246,19 @@ export const fintaxInvoiceService = {
         );
         CREATE INDEX IF NOT EXISTS idx_fintax_inv_pay_invoice ON fintax_invoice_payments(invoice_id);
         ALTER TABLE fintax_invoice_payments ADD COLUMN IF NOT EXISTS batch_id VARCHAR(64);
+        CREATE TABLE IF NOT EXISTS fintax_payment_notices (
+          id VARCHAR(64) PRIMARY KEY,
+          invoice_id VARCHAR(64) NOT NULL,
+          client_id VARCHAR(64) NOT NULL,
+          amount NUMERIC(12,2) NOT NULL,
+          paid_on DATE NOT NULL,
+          note TEXT,
+          status VARCHAR(20) NOT NULL DEFAULT 'NEW',
+          created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+          handled_by VARCHAR(64),
+          handled_at TIMESTAMP
+        );
+        CREATE INDEX IF NOT EXISTS idx_fintax_pay_notice_invoice ON fintax_payment_notices(invoice_id);
       `);
       tableInitialized = true;
     } catch (err: any) {
@@ -375,6 +402,16 @@ export const fintaxInvoiceService = {
       bannerEn = undefined;
     }
 
+    // Client reported a transfer that FinTax has not booked yet.
+    const notice = inv.payment_notice;
+    if (!isClosed && !inv.is_paid && notice && notice.status === 'NEW') {
+      const nDe = `Ihre Zahlung über ${money(Number(notice.amount))} (${fmtDmy(notice.paid_on)}) ist gemeldet und wird von FinTax geprüft.`;
+      const nEn = `Your payment of ${money(Number(notice.amount))} (${fmtDmy(notice.paid_on)}) has been reported and is being checked by FinTax.`;
+      bannerDe = bannerDe ? `${nDe} ${bannerDe}` : nDe;
+      bannerEn = bannerEn ? `${nEn} ${bannerEn}` : nEn;
+      if (!bannerType || bannerType === 'red') bannerType = 'amber';
+    }
+
     // Part payment received, rest still open: say so in the banner (amounts in EUR).
     if (!isClosed && !inv.is_paid && paidAmount > 0) {
       const partDe = `Teilzahlung erhalten: ${money(paidAmount)} von ${money(amt)}. Noch offen: ${money(remaining)}.`;
@@ -390,6 +427,7 @@ export const fintaxInvoiceService = {
       paid_amount: paidAmount,
       remaining_amount: remaining,
       payments: inv.payments || [],
+      payment_notice: inv.payment_notice || null,
       status,
       days_overdue: daysOverdue,
       due_in_days: dueInDays,
@@ -541,6 +579,7 @@ export const fintaxInvoiceService = {
       [clientId]
     );
     const payMap = await this.paymentsFor(res.rows.map((r: any) => r.id));
+    const noticeMap = await this.openNoticesFor(res.rows.map((r: any) => r.id));
 
     const now = new Date();
     const invoices: FinTaxInvoiceView[] = res.rows.map((row: any) =>
@@ -565,6 +604,7 @@ export const fintaxInvoiceService = {
           dunning_stage: row.dunning_stage,
           payments: payMap.get(row.id) || [],
           paid_amount: sumPayments(payMap.get(row.id)),
+          payment_notice: noticeMap.get(row.id) || null,
         },
         now
       )
@@ -666,6 +706,7 @@ export const fintaxInvoiceService = {
     if (res.rows.length === 0) return null;
     const row = res.rows[0];
     const payments = (await this.paymentsFor([row.id])).get(row.id) || [];
+    const notice = (await this.openNoticesFor([row.id])).get(row.id) || null;
     return this.computeStatus({
       id: row.id,
       client_id: row.client_id,
@@ -684,6 +725,7 @@ export const fintaxInvoiceService = {
       dunning_stage: row.dunning_stage,
       payments,
       paid_amount: sumPayments(payments),
+      payment_notice: notice,
     });
   },
 
@@ -731,6 +773,7 @@ export const fintaxInvoiceService = {
       has_attachment: Boolean(row.pdf_path),
       attachment_name: row.attachment_name || null,
       payments: row.payments || [],
+      payment_notice: row.payment_notice || null,
       paid_amount: sumPayments(row.payments),
       remaining_amount:
         admin_status === 'PAID' || CLOSED_STATUSES.includes(recordStatus)
@@ -753,8 +796,11 @@ export const fintaxInvoiceService = {
     );
     const now = new Date();
     const payMap = await this.paymentsFor(res.rows.map((r: any) => r.id));
+    const noticeMap = await this.openNoticesFor(res.rows.map((r: any) => r.id));
     return {
-      invoices: res.rows.map((r: any) => this.toAdminView({ ...r, payments: payMap.get(r.id) || [] }, now)),
+      invoices: res.rows.map((r: any) =>
+        this.toAdminView({ ...r, payments: payMap.get(r.id) || [], payment_notice: noticeMap.get(r.id) || null }, now)
+      ),
       settings: invoiceSettings(),
     };
   },
@@ -771,7 +817,91 @@ export const fintaxInvoiceService = {
     const row = res.rows[0];
     if (!row) return null;
     row.payments = (await this.paymentsFor([id])).get(id) || [];
+    row.payment_notice = (await this.openNoticesFor([id])).get(id) || null;
     return row;
+  },
+
+  /** Newest open (NEW) "I have paid" notice per invoice. */
+  async openNoticesFor(ids: string[]): Promise<Map<string, PaymentNotice>> {
+    const map = new Map<string, PaymentNotice>();
+    if (!ids.length) return map;
+    try {
+      const r = await pool.query(
+        `SELECT id, invoice_id, client_id, amount, to_char(paid_on, 'YYYY-MM-DD') AS paid_on, note, status, created_at
+         FROM fintax_payment_notices WHERE invoice_id = ANY($1::varchar[]) AND status = 'NEW'
+         ORDER BY created_at DESC`,
+        [ids]
+      );
+      for (const n of r.rows) {
+        if (!map.has(n.invoice_id)) map.set(n.invoice_id, { ...n, amount: Number(n.amount || 0) });
+      }
+    } catch (e: any) {
+      console.warn('[FinTaxInvoiceService] notices read warning:', e?.message);
+    }
+    return map;
+  },
+
+  /** Client: "I have paid" (full or part). Replaces an earlier open notice on the same invoice. */
+  async addPaymentNotice(
+    invoiceId: string,
+    clientId: string,
+    input: { amount: number; paid_on?: string; note?: string }
+  ): Promise<FinTaxInvoiceView | null> {
+    await this.initTables();
+    const inv = await this.getInvoiceById(invoiceId);
+    if (!inv || String(inv.client_id) !== String(clientId)) return null;
+    if (inv.is_paid || inv.computed_status === 'OTHER') throw new Error('This invoice has nothing left to pay.');
+    const amount = round2(Number(input.amount));
+    if (!Number.isFinite(amount) || amount <= 0) throw new Error('Enter an amount greater than 0.');
+    const open = Number(inv.remaining_amount ?? inv.amount);
+    if (amount > open + 0.001) throw new Error(`The amount is higher than the open amount (${money(open)}).`);
+    const paidOn = /^\d{4}-\d{2}-\d{2}$/.test(String(input.paid_on || '')) ? String(input.paid_on) : new Date().toISOString().slice(0, 10);
+    await pool.query(
+      `UPDATE fintax_payment_notices SET status = 'DISMISSED', handled_by = 'replaced', handled_at = NOW()
+       WHERE invoice_id = $1 AND status = 'NEW'`,
+      [invoiceId]
+    );
+    const id = `fntc_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    await pool.query(
+      `INSERT INTO fintax_payment_notices (id, invoice_id, client_id, amount, paid_on, note) VALUES ($1, $2, $3, $4, $5, $6)`,
+      [id, invoiceId, clientId, amount, paidOn, input.note ? String(input.note).slice(0, 500) : null]
+    );
+    console.log(`[Invoices] ${inv.invoice_number}: client reports payment ${amount.toFixed(2)} EUR on ${paidOn}`);
+    return this.getInvoiceById(invoiceId);
+  },
+
+  /** Staff: money is in the bank -> record the reported amount as a payment (amount may be corrected). */
+  async confirmPaymentNotice(noticeId: string, by = 'admin', amountOverride?: number): Promise<AdminInvoiceView | null> {
+    await this.initTables();
+    const r = await pool.query(
+      `SELECT id, invoice_id, amount, to_char(paid_on, 'YYYY-MM-DD') AS paid_on, note, status FROM fintax_payment_notices WHERE id = $1`,
+      [noticeId]
+    );
+    const n = r.rows[0];
+    if (!n) throw new Error('Notice not found.');
+    if (n.status !== 'NEW') throw new Error('This notice was already handled.');
+    const amount = Number.isFinite(amountOverride) && Number(amountOverride) > 0 ? Number(amountOverride) : Number(n.amount);
+    const note = n.note ? `Vom Mandanten gemeldet · ${n.note}` : 'Vom Mandanten gemeldet';
+    const view = await this.addPayment(n.invoice_id, { amount, paid_on: n.paid_on, note }, by);
+    await pool.query(
+      `UPDATE fintax_payment_notices SET status = 'RECORDED', handled_by = $2, handled_at = NOW() WHERE id = $1`,
+      [noticeId, by]
+    );
+    const after = await this.getAdminRow(n.invoice_id);
+    return after ? this.toAdminView(after) : view;
+  },
+
+  /** Staff: no money arrived (or wrong) -> close the notice without booking. */
+  async dismissPaymentNotice(noticeId: string, by = 'admin'): Promise<AdminInvoiceView | null> {
+    await this.initTables();
+    const r = await pool.query(
+      `UPDATE fintax_payment_notices SET status = 'DISMISSED', handled_by = $2, handled_at = NOW()
+       WHERE id = $1 AND status = 'NEW' RETURNING invoice_id`,
+      [noticeId, by]
+    );
+    if (!r.rows[0]) throw new Error('Notice not found or already handled.');
+    const row = await this.getAdminRow(r.rows[0].invoice_id);
+    return row ? this.toAdminView(row) : null;
   },
 
   /** Payments per invoice id (oldest first). */

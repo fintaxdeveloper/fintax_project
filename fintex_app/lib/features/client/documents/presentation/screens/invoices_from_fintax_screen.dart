@@ -475,7 +475,8 @@ class _InvoicesFromFinTaxScreenState extends State<InvoicesFromFinTaxScreen> {
         ),
       ),
     );
-    if (updated == true) {
+    // reload also after the system back gesture (it returns no value)
+    if (updated == true || mounted) {
       _fetchInvoices();
     }
   }

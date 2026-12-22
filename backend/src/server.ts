@@ -8279,6 +8279,52 @@ app.delete('/api/admin/invoices/:id/payments/:paymentId', async (req: Authentica
   }
 });
 
+// "I have paid": the client reports a transfer (full or part) for an invoice.
+app.post('/api/fintax-invoices/:id/payment-notice', async (req: AuthenticatedRequest, res) => {
+  try {
+    const inv = await fintaxInvoiceService.getInvoiceById(String(req.params.id));
+    if (!inv || String(inv.record_status || '').toUpperCase() === 'DRAFT' || !canAccessClient(req, String(inv.client_id))) {
+      return res.status(404).json({ success: false, error: 'Invoice not found' });
+    }
+    const raw = String(req.body?.amount ?? '').trim().replace(/\s/g, '');
+    const normalized = raw.includes(',') ? raw.replace(/\./g, '').replace(',', '.') : raw;
+    const invoice = await fintaxInvoiceService.addPaymentNotice(String(inv.id), String(inv.client_id), {
+      amount: parseFloat(normalized),
+      paid_on: req.body?.paid_on,
+      note: req.body?.note,
+    });
+    if (!invoice) return res.status(404).json({ success: false, error: 'Invoice not found' });
+    res.json({ success: true, invoice });
+  } catch (err: any) {
+    res.status(400).json({ success: false, error: err.message });
+  }
+});
+
+app.post('/api/admin/payment-notices/:id/confirm', async (req: AuthenticatedRequest, res) => {
+  try {
+    const raw = String(req.body?.amount ?? '').trim().replace(/\s/g, '');
+    const normalized = raw.includes(',') ? raw.replace(/\./g, '').replace(',', '.') : raw;
+    const override = raw ? parseFloat(normalized) : undefined;
+    const invoice = await fintaxInvoiceService.confirmPaymentNotice(
+      String(req.params.id),
+      req.user?.email || req.user?.id || 'admin',
+      override
+    );
+    res.json({ success: true, invoice });
+  } catch (err: any) {
+    res.status(400).json({ success: false, error: err.message });
+  }
+});
+
+app.post('/api/admin/payment-notices/:id/dismiss', async (req: AuthenticatedRequest, res) => {
+  try {
+    const invoice = await fintaxInvoiceService.dismissPaymentNotice(String(req.params.id), req.user?.email || req.user?.id || 'admin');
+    res.json({ success: true, invoice });
+  } catch (err: any) {
+    res.status(400).json({ success: false, error: err.message });
+  }
+});
+
 // Ledger (client account): invoices, payments and the running balance.
 // A client only reads its own; staff name the client (canAccessClient).
 app.get('/api/ledger', async (req: AuthenticatedRequest, res) => {

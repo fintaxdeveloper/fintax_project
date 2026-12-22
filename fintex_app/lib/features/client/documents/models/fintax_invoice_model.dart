@@ -49,6 +49,9 @@ class FinTaxInvoice {
   /// Still to pay (0 when paid / closed)
   final double remainingAmount;
   final List<FinTaxInvoicePayment> payments;
+  /// Amount the client reported as paid ("I have paid"), still being checked by FinTax
+  final double? reportedAmount;
+  final String? reportedOn;
 
   /// Some money received, rest still open.
   bool get isPartiallyPaid => !isPaid && !isClosed && paidAmount > 0 && remainingAmount > 0;
@@ -85,6 +88,8 @@ class FinTaxInvoice {
     this.paidAmount = 0.0,
     double? remainingAmount,
     this.payments = const [],
+    this.reportedAmount,
+    this.reportedOn,
   }) : remainingAmount = remainingAmount ?? (isPaid ? 0.0 : amount);
 
   String getBadgeLabel(bool isDe) => isDe ? badgeLabelDe : badgeLabelEn;
@@ -128,6 +133,8 @@ class FinTaxInvoice {
           .whereType<Map>()
           .map((e) => FinTaxInvoicePayment.fromJson(Map<String, dynamic>.from(e)))
           .toList(),
+      reportedAmount: json['payment_notice'] is Map ? ((json['payment_notice'] as Map)['amount'] as num?)?.toDouble() : null,
+      reportedOn: json['payment_notice'] is Map ? (json['payment_notice'] as Map)['paid_on']?.toString() : null,
     );
   }
 }

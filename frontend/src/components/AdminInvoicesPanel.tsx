@@ -40,6 +40,15 @@ interface AdminInvoice {
   paid_amount?: number;
   remaining_amount?: number;
   payments?: InvoicePayment[];
+  /** open "I have paid" notice from the client */
+  payment_notice?: PaymentNotice | null;
+}
+
+interface PaymentNotice {
+  id: string;
+  amount: number;
+  paid_on: string;
+  note?: string | null;
 }
 
 interface InvoicePayment {
@@ -320,6 +329,19 @@ export const AdminInvoicesPanel: React.FC<{
       setPayAmount('');
       setPayNote('');
     }
+    setBusyId(null);
+  };
+
+  const handleNotice = async (inv: AdminInvoice, n: PaymentNotice, kind: 'confirm' | 'dismiss') => {
+    if (kind === 'dismiss' && !window.confirm(isDe ? 'Meldung ohne Buchung schließen (Geld nicht eingegangen)?' : 'Close this notice without booking (money not received)?')) return;
+    setBusyId(inv.id);
+    await post(
+      `/admin/payment-notices/${encodeURIComponent(n.id)}/${kind}`,
+      {},
+      kind === 'confirm'
+        ? isDe ? `${inv.invoice_number}: ${money(n.amount)} gebucht` : `${inv.invoice_number}: ${money(n.amount)} recorded`
+        : isDe ? 'Meldung geschlossen' : 'Notice closed'
+    );
     setBusyId(null);
   };
 
@@ -698,6 +720,17 @@ export const AdminInvoicesPanel: React.FC<{
         )}
 
         {/* Client groups */}
+        {(() => {
+          const notices = invoices.filter((i) => i.payment_notice);
+          if (notices.length === 0) return null;
+          return (
+            <div style={{ border: '1px solid #fcd34d', background: '#fffbeb', borderRadius: '0.75rem', padding: '0.6rem 0.9rem', fontSize: '0.8rem', color: '#92400e', fontWeight: 700 }}>
+              {isDe
+                ? `${notices.length} Zahlungsmeldung(en) von Mandanten – bitte Bankeingang prüfen und buchen.`
+                : `${notices.length} payment notice(s) from clients – check the bank and record them.`}
+            </div>
+          );
+        })()}
         {groups.map((g) => {
           const isCollapsed = !!collapsed[g.client_id];
           const flagged = g.overdueCount >= flagCount;
@@ -868,6 +901,20 @@ export const AdminInvoicesPanel: React.FC<{
                           )}
                         </div>
                       </div>
+                      {i.payment_notice && (
+                        <div style={{ margin: '0 1rem 0.6rem 2.4rem', padding: '0.55rem 0.75rem', background: '#fffbeb', border: '1px solid #fcd34d', borderRadius: '0.6rem', display: 'flex', alignItems: 'center', gap: '0.6rem', flexWrap: 'wrap' }}>
+                          <span style={{ fontSize: '0.78rem', color: '#92400e', fontWeight: 700, flex: '1 1 220px' }}>
+                            {isDe ? 'Mandant meldet Zahlung' : 'Client reports payment'}: {money(i.payment_notice.amount)} · {formatDate(i.payment_notice.paid_on)}
+                            {i.payment_notice.note ? ` · ${i.payment_notice.note}` : ''}
+                          </span>
+                          <button type="button" disabled={busy} style={smallBtn('green')} onClick={() => handleNotice(i, i.payment_notice!, 'confirm')}>
+                            {isDe ? 'Eingang buchen' : 'Record payment'}
+                          </button>
+                          <button type="button" disabled={busy} style={smallBtn()} onClick={() => handleNotice(i, i.payment_notice!, 'dismiss')}>
+                            {isDe ? 'Nicht eingegangen' : 'Not received'}
+                          </button>
+                        </div>
+                      )}
                       {payOpen && (
                         <div style={{ margin: '0 1rem 0.75rem 2.4rem', padding: '0.75rem', background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: '0.6rem', display: 'flex', flexDirection: 'column', gap: '0.6rem' }}>
                           <div style={{ display: 'flex', gap: '1rem', flexWrap: 'wrap', fontSize: '0.78rem', fontWeight: 700 }}>
