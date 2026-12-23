@@ -1718,8 +1718,10 @@ export const belegIndexService = {
       data.indexedFiles[fileKey] ||
       Object.keys(data.indexedFiles).some((k) => k.toLowerCase() === fileKey.toLowerCase() || (fileChecksum && k.endsWith(`|${fileChecksum}`)))
     );
-    // Same file indexed before into another year (old year guess) while the client now chose the period -> index again
-    const periodChanged = Boolean(meta.trustGivenPeriod) && existing.some((r) => r.year !== meta.year);
+    // Same file indexed before into another month/year (old guess or wrong month picked) while the client now
+    // chose the period -> index again into the chosen month (old records of this file are replaced).
+    const periodChanged =
+      Boolean(meta.trustGivenPeriod) && existing.some((r) => r.year !== meta.year || r.month !== meta.month);
     if (!opts?.force && !periodChanged && hasIndexedKey && existing.length > 0) {
       return deduplicateBelegRecords(existing);
     }

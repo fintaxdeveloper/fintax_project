@@ -3466,8 +3466,10 @@ app.post('/api/documents/upload', upload.single('document'), async (req, res) =>
             req.body?.month
           );
           // The client picked month + year in the app / portal -> file the Belege exactly there
-          const chosenYear = parseInt(String(req.body?.year || ''), 10);
-          const chosenMonth = parseInt(String(req.body?.month || ''), 10);
+          // The app / portal also puts the chosen period in front of the file name: "062026_Bankbelege_…"
+          const namePeriod = /^(0[1-9]|1[0-2])(20\d{2})_/.exec(String(originalname || ''));
+          const chosenYear = parseInt(String(req.body?.year || (namePeriod ? namePeriod[2] : '')), 10);
+          const chosenMonth = parseInt(String(req.body?.month || (namePeriod ? namePeriod[1] : '')), 10);
           const hasChosenPeriod = chosenYear >= 2000 && chosenYear <= 2100 && chosenMonth >= 1 && chosenMonth <= 12;
           const idxRecords = await belegIndexService.indexDocumentFile(storedPath, mimetype, {
             clientId,
