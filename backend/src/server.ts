@@ -5795,6 +5795,21 @@ app.get('/api/correspondence', async (req: AuthenticatedRequest, res) => {
 });
 
 // POST /api/correspondence/upload - Upload & OCR/AI-process an official tax/authority letter
+/** Copy a correspondence file into the client's Google Drive folder (00_Correspondence – Schriftverkehr). */
+async function syncCorrespondenceToDrive(clientId: string, storedPath: string, originalname: string, docDate?: string): Promise<void> {
+  try {
+    let clientName = clientId;
+    const uRes = await pool.query('SELECT name, client_number FROM users WHERE id = $1 LIMIT 1', [clientId]).catch(() => null);
+    if (uRes && uRes.rows.length > 0 && uRes.rows[0].name) {
+      clientName = clientFolderService.registerClientName(clientId, uRes.rows[0].name, uRes.rows[0].client_number);
+    }
+    const out = googleDriveService.syncDocument(storedPath, originalname, '00_Schriftverkehr', clientName, docDate, ['Behördenschreiben']);
+    console.log(`[Google Drive] Correspondence "${originalname}" -> ${out || 'not synced (Drive not connected?)'}`);
+  } catch (gErr) {
+    console.warn('[Correspondence] Google Drive sync error:', gErr);
+  }
+}
+
 app.post('/api/correspondence/upload', upload.single('letter'), async (req: AuthenticatedRequest, res) => {
   try {
     if (!req.file) {
@@ -5845,6 +5860,8 @@ app.post('/api/correspondence/upload', upload.single('letter'), async (req: Auth
       status: 'PROCESSING',
     };
     dbService.create(newDoc);
+    // like every other upload: the letter also goes to the client's Google Drive folder
+    await syncCorrespondenceToDrive(clientId, storedPath, originalname, req.body?.received_date);
 
     try {
       const letterRecord = await correspondenceService.processLetter(storedPath, mimetype, docId, {
@@ -5916,6 +5933,7 @@ app.post('/api/correspondence/:id/answer', upload.single('file'), async (req: Au
       const { originalname, filename: storedName, size } = req.file;
       const mime = req.file.mimetype || 'application/octet-stream';
       const { storedPath, relativePath } = clientFolderService.storeDocumentFile(letter.client_id, '00_Schriftverkehr', req.file.path, originalname);
+      await syncCorrespondenceToDrive(letter.client_id, storedPath, originalname);
       documentId = uuidv4();
       filename = originalname;
       dbService.create({
