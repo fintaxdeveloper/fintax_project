@@ -3715,6 +3715,17 @@ app.post('/api/documents/upload', upload.single('document'), async (req, res) =>
           checksumForDupCheck
         );
 
+        // Bank statements: every month's statement of one account carries the same account / customer number,
+        // which the invoice-number rule reads as "same invoice". For statements only the identical file is a duplicate.
+        const isStatementUpload =
+          baseRecord.paymentChannel === 'statement' || String(ext?.document_type || '').toUpperCase() === 'BANK_STATEMENT';
+        if (isDuplicate && isStatementUpload && !duplicateIssues.some((i) => i.field === 'duplicate_file')) {
+          console.log(`[Duplicate] "${originalname}": statement number matches another month's statement -> not a duplicate`);
+          duplicateIssues = [];
+          duplicateOfId = undefined;
+          isDuplicate = false;
+        }
+
         // The SAME file uploaded again into ANOTHER month (wrong month picked before): this is a re-filing,
         // not a duplicate – the Belege move to the month chosen now. A duplicate is only a copy in the same month.
         if (isDuplicate && checksumForDupCheck) {
