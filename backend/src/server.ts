@@ -3695,12 +3695,35 @@ app.post('/api/documents/upload', upload.single('document'), async (req, res) =>
         const sameClientDocs = existingDocs.filter(
           (d) => !excludeIds.includes(d.id) && (d.client_id || 'user_client_1') === clientId
         );
-        const { duplicateIssues, duplicateOfId, isDuplicate } = validationService.checkDuplicates(
+        let { duplicateIssues, duplicateOfId, isDuplicate } = validationService.checkDuplicates(
           ext,
           targetDocId,
           sameClientDocs,
           checksumForDupCheck
         );
+
+        // The SAME file uploaded again into ANOTHER month (wrong month picked before): this is a re-filing,
+        // not a duplicate – the Belege move to the month chosen now. A duplicate is only a copy in the same month.
+        if (isDuplicate && checksumForDupCheck) {
+          const origDup = duplicateOfId ? sameClientDocs.find((d) => d.id === duplicateOfId) : undefined;
+          const sameFile = sameClientDocs.filter(
+            (d) => d.id !== targetDocId && d.file_checksum === checksumForDupCheck && d.processing_status !== 'failed'
+          );
+          const periodOfDoc = (d: DocumentRecord) => {
+            const m = String(d.relative_path || '').replace(/\\/g, '/').match(/\/(20\d{2})\/(\d{2})\//);
+            return m ? `${m[1]}-${m[2]}` : '';
+          };
+          const target = `${year}-${String(monthNum).padStart(2, '0')}`;
+          const dupIsSameFile = Boolean(origDup && origDup.file_checksum === checksumForDupCheck);
+          if (dupIsSameFile && sameFile.length > 0 && !sameFile.some((d) => periodOfDoc(d) === target)) {
+            console.log(
+              `[Duplicate] "${originalname}" was uploaded before into ${[...new Set(sameFile.map(periodOfDoc))].join(', ')} -> re-filed into ${target}, not a duplicate`
+            );
+            duplicateIssues = [];
+            duplicateOfId = undefined;
+            isDuplicate = false;
+          }
+        }
 
         const allIssues = [...duplicateIssues, ...mathIssues];
         const hasErrors = allIssues.some((i) => i.severity === 'ERROR');
