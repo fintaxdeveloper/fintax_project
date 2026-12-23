@@ -10,6 +10,9 @@
  *       -> backs up the JSON stores, then deletes
  *   pm2 start fintax-backend
  *
+ * Or delete ONLY some months (all other months stay):
+ *   node dist/scripts/purgeClientMonths.js <client_id> --only 2026-06,2026-09 [--apply]
+ *
  * What is deleted for the other months of this client:
  *   - 01_FiBu document records (database.json + PostgreSQL documents / extracted_data / validation_issues)
  *   - their PDF files on disk (permanently, only files inside the vault and not used by a kept document)
@@ -47,6 +50,14 @@ const keep = new Set(
     .map((s) => s.trim())
     .filter((s) => /^\d{4}-\d{2}$/.test(s))
 );
+const only = new Set(
+  argVal('--only')
+    .split(',')
+    .map((s) => s.trim())
+    .filter((s) => /^\d{4}-\d{2}$/.test(s))
+);
+/** month is deleted: listed in --only, or (without --only) not listed in --keep */
+const isDeleteMonth = (mk: string) => (only.size > 0 ? only.has(mk) : !keep.has(mk));
 const dropAccount = argVal('--drop-account');
 
 const STORAGE = getStorageDir();
@@ -92,12 +103,12 @@ const isInside = (file: string, dir: string) => {
 };
 
 async function main(): Promise<number> {
-  if (!clientId || keep.size === 0) {
-    console.log('Usage: node dist/scripts/purgeClientMonths.js <client_id> --keep YYYY-MM[,YYYY-MM] [--drop-account <id>] [--apply]');
+  if (!clientId || (keep.size === 0 && only.size === 0)) {
+    console.log('Usage: node dist/scripts/purgeClientMonths.js <client_id> --keep YYYY-MM[,YYYY-MM] | --only YYYY-MM[,YYYY-MM] [--drop-account <id>] [--apply]');
     return 1;
   }
   console.log(`Client: ${clientId}`);
-  console.log(`Keep months: ${[...keep].join(', ')}`);
+  console.log(only.size > 0 ? `Delete ONLY months: ${[...only].join(', ')}` : `Keep months: ${[...keep].join(', ')}`);
   console.log(`Storage: ${STORAGE}`);
   console.log(`Vault: ${VAULT}`);
   console.log(APPLY ? 'MODE: APPLY (deleting)\n' : 'MODE: DRY RUN (nothing is changed)\n');
@@ -116,7 +127,7 @@ async function main(): Promise<number> {
     if (d.category !== '01_FiBu') continue;
     const mk = docMonth(d);
     if (!mk) unknown.push(d);
-    else if (!keep.has(mk)) del.push(d);
+    else if (isDeleteMonth(mk)) del.push(d);
   }
   const delIds = new Set(del.map((d) => d.id));
   const keptDocs = docs.filter((d) => !delIds.has(d.id));
@@ -133,7 +144,7 @@ async function main(): Promise<number> {
   }
 
   // Other stores: keys of this client for months that are not kept
-  const notKeptMonth = (mk: string) => !keep.has(mk);
+  const notKeptMonth = (mk: string) => isDeleteMonth(mk);
   const beleg = readJson(FILES.beleg, { indexedFiles: {}, records: [] });
   const belegDel = (beleg.records || []).filter(
     (r: any) =>
