@@ -540,7 +540,7 @@ export const adminBookkeepingService = {
             d.uploadSlot === 'Kassebelege' ||
             docType === 'KASSENBUCH' ||
             docType === 'KASSENBELEG' ||
-            /kasse/i.test(fname)
+            (d.paymentChannel !== 'bank' && /kasse/i.test(fname) && !/bankbeleg/i.test(fname))
           ) {
             continue;
           }

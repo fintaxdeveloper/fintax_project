@@ -3015,11 +3015,24 @@ app.post('/api/documents/upload', upload.single('document'), async (req, res) =>
         ? 'Bankbelege'
         : rawChannel === 'unknown'
         ? 'Sonstiges'
-        : subTypes.some((s) => /kasse/i.test(s)) || /kasse[n]?beleg/i.test(originalname)
-        ? 'Kassebelege'
-        : subTypes.some((s) => /kontoauszug|bank statement/i.test(s)) || /kontoausz/i.test(originalname)
+        // the button the client pressed (sub type / app prefix "MMYYYY_Bankbelege_") wins over words in the file name
+        : subTypes.some((s) => /kontoauszug|bank statement/i.test(s))
         ? 'Kontoauszug'
-        : subTypes.some((s) => /bankbeleg/i.test(s)) || /bankbeleg/i.test(originalname)
+        : subTypes.some((s) => /bankbeleg/i.test(s))
+        ? 'Bankbelege'
+        : subTypes.some((s) => /kasse/i.test(s))
+        ? 'Kassebelege'
+        : /^\d{6}_Kontoauszug/i.test(originalname)
+        ? 'Kontoauszug'
+        : /^\d{6}_Bankbelege/i.test(originalname)
+        ? 'Bankbelege'
+        : /^\d{6}_Kasse[n]?belege/i.test(originalname)
+        ? 'Kassebelege'
+        : /kasse[n]?beleg/i.test(originalname)
+        ? 'Kassebelege'
+        : /kontoausz/i.test(originalname)
+        ? 'Kontoauszug'
+        : /bankbeleg/i.test(originalname)
         ? 'Bankbelege'
         : undefined;
 

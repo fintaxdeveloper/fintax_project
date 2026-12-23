@@ -986,7 +986,10 @@ export const exportService = {
           !isBankStmt(d) &&
           (d.paymentChannel === 'kasse' ||
             d.uploadSlot === 'Kassebelege' ||
-            /kasse/i.test(d.original_filename || '') ||
+            (d.paymentChannel !== 'bank' &&
+              d.uploadSlot !== 'Bankbelege' &&
+              /kasse/i.test(d.original_filename || '') &&
+              !/bankbeleg/i.test(d.original_filename || '')) ||
             d.extracted_data?.payment_method === 'cash');
 
         const rawBankDocs = monthDocs.filter(isBankStmt);
@@ -1394,7 +1397,7 @@ export const exportService = {
 
           const isRecordFromKasseDoc = (rec: any): boolean => {
             if (!rec) return false;
-            if (/kasse/i.test(rec.source_file || '')) return true;
+            if (/kasse/i.test(rec.source_file || '') && !/bankbeleg/i.test(rec.source_file || '')) return true;
             const parentDoc = allDocs.find(
               (d) =>
                 (rec.document_id && d.id === rec.document_id) ||

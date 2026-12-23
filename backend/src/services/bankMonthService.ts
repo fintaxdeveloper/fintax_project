@@ -69,7 +69,11 @@ const isKasseDoc = (d: DocumentRecord) =>
   d.paymentChannel === 'kasse' ||
   d.uploadSlot === 'Kassebelege' ||
   Boolean((d.extracted_data as any)?.is_mobile_kassenbuch) ||
-  /kasse/i.test(d.original_filename || '');
+  // "Kasse" in the file name only counts when the client did not upload it as a bank receipt
+  (d.paymentChannel !== 'bank' &&
+    d.uploadSlot !== 'Bankbelege' &&
+    /kasse/i.test(d.original_filename || '') &&
+    !/bankbeleg/i.test(d.original_filename || ''));
 
 const isStatementDoc = (d: DocumentRecord) =>
   d.uploadSlot === 'Kontoauszug' ||
@@ -112,7 +116,7 @@ const belegIsCash = (r: BelegRecord, docsById: Map<string, DocumentRecord>) => {
   if (r.paidCash || r.paidBy === 'bar') return true;
   const doc = r.document_id ? docsById.get(r.document_id) : undefined;
   if (doc) return isKasseDoc(doc);
-  return /kasse/i.test(r.source_file || '');
+  return /kasse/i.test(r.source_file || '') && !/bankbeleg/i.test(r.source_file || '');
 };
 const RECEIPT_TYPES = new Set(['RECEIPT', 'SUPPLIER_INVOICE', 'QA24_PURCHASE', 'QA24_SALE', 'OTHER']);
 
