@@ -135,6 +135,65 @@ class _BankMonthAccordionWidgetState extends State<BankMonthAccordionWidget> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
+                  // Upload buttons first, above the Statement | Receipts tabs
+                  if (m.csvGenerated)
+                    Container(
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(color: const Color(0xFFF1F5F9), borderRadius: BorderRadius.circular(10)),
+                      child: Text(
+                        de
+                            ? 'Monat abgeschlossen (Agenda CSV erstellt). Ergänzungen bitte mit FinTax absprechen.'
+                            : 'Closed month (office generated Agenda CSV). Please agree any additions with FinTax.',
+                        style: const TextStyle(fontSize: 12, color: AppColors.textSecondary, fontWeight: FontWeight.w600),
+                      ),
+                    )
+                  else
+                    Row(
+                      children: [
+                        Expanded(
+                          child: ElevatedButton.icon(
+                            onPressed: () async {
+                              await (widget.onUploadStatement ?? widget.onUploadForMonth)();
+                            },
+                            icon: const Icon(Icons.account_balance_wallet_outlined, size: 16),
+                            label: Text(
+                              de ? 'Kontoauszug' : 'Bank Statement',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800),
+                            ),
+                            style: ElevatedButton.styleFrom(
+                              backgroundColor: AppColors.primary,
+                              foregroundColor: Colors.white,
+                              padding: const EdgeInsets.symmetric(vertical: 11, horizontal: 8),
+                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: OutlinedButton.icon(
+                            onPressed: () async {
+                              await (widget.onUploadReceipt ?? widget.onUploadForMonth)();
+                            },
+                            icon: const Icon(Icons.receipt_long_rounded, size: 16),
+                            label: Text(
+                              de ? 'Beleg hochladen' : 'Add Receipt',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800),
+                            ),
+                            style: OutlinedButton.styleFrom(
+                              foregroundColor: AppColors.primary,
+                              side: const BorderSide(color: AppColors.primary),
+                              padding: const EdgeInsets.symmetric(vertical: 11, horizontal: 8),
+                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  const SizedBox(height: 12),
                   // View statement / receipts first, right under the month name
                   // Tabs: Statement | Receipts
                   Container(
@@ -202,67 +261,12 @@ class _BankMonthAccordionWidgetState extends State<BankMonthAccordionWidget> {
                         ),
                       ),
                     // the client only views the statement file here; the booking lines are not listed in the app
-                  ] else
+                  ] else ...[
+                    // the uploaded receipt PDF(s) of this month – open the whole file, like the statement
+                    for (final f in _receiptFiles(m.receipts)) _receiptFileCard(f.key, f.value, de),
+                    if (m.receipts.isNotEmpty) const SizedBox(height: 4),
                     for (final r in m.receipts) _buildReceiptRow(r),
-                  const SizedBox(height: 14),
-                  // Upload buttons right below the month title
-                  if (m.csvGenerated)
-                    Container(
-                      padding: const EdgeInsets.all(10),
-                      decoration: BoxDecoration(color: const Color(0xFFF1F5F9), borderRadius: BorderRadius.circular(10)),
-                      child: Text(
-                        de
-                            ? 'Monat abgeschlossen (Agenda CSV erstellt). Ergänzungen bitte mit FinTax absprechen.'
-                            : 'Closed month (office generated Agenda CSV). Please agree any additions with FinTax.',
-                        style: const TextStyle(fontSize: 12, color: AppColors.textSecondary, fontWeight: FontWeight.w600),
-                      ),
-                    )
-                  else
-                    Row(
-                      children: [
-                        Expanded(
-                          child: ElevatedButton.icon(
-                            onPressed: () async {
-                              await (widget.onUploadStatement ?? widget.onUploadForMonth)();
-                            },
-                            icon: const Icon(Icons.account_balance_wallet_outlined, size: 16),
-                            label: Text(
-                              de ? 'Kontoauszug' : 'Bank Statement',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800),
-                            ),
-                            style: ElevatedButton.styleFrom(
-                              backgroundColor: AppColors.primary,
-                              foregroundColor: Colors.white,
-                              padding: const EdgeInsets.symmetric(vertical: 11, horizontal: 8),
-                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                            ),
-                          ),
-                        ),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          child: OutlinedButton.icon(
-                            onPressed: () async {
-                              await (widget.onUploadReceipt ?? widget.onUploadForMonth)();
-                            },
-                            icon: const Icon(Icons.receipt_long_rounded, size: 16),
-                            label: Text(
-                              de ? 'Beleg hochladen' : 'Add Receipt',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800),
-                            ),
-                            style: OutlinedButton.styleFrom(
-                              foregroundColor: AppColors.primary,
-                              side: const BorderSide(color: AppColors.primary),
-                              padding: const EdgeInsets.symmetric(vertical: 11, horizontal: 8),
-                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
+                  ],
                   const SizedBox(height: 12),
                   // AI Check Summary
                   if (!hasStmt)
@@ -308,6 +312,61 @@ class _BankMonthAccordionWidgetState extends State<BankMonthAccordionWidget> {
 
 
                 ],
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  /// Distinct uploaded receipt files of the month: documentId -> file name (in list order).
+  List<MapEntry<String, String>> _receiptFiles(List<BankReceiptModel> receipts) {
+    final seen = <String, String>{};
+    for (final r in receipts) {
+      final id = r.documentId;
+      if (id == null || id.isEmpty || seen.containsKey(id)) continue;
+      seen[id] = r.filename;
+    }
+    return seen.entries.toList();
+  }
+
+  Widget _receiptFileCard(String documentId, String filename, bool de) {
+    return Container(
+      margin: const EdgeInsets.only(bottom: 8),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+      decoration: BoxDecoration(
+        color: const Color(0xFFF0FDF4),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: const Color(0xFFBBF7D0)),
+      ),
+      child: Row(
+        children: [
+          const Icon(Icons.picture_as_pdf_rounded, size: 16, color: Color(0xFF15803D)),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              filename,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: Color(0xFF15803D)),
+            ),
+          ),
+          if (widget.onViewDocument != null) ...[
+            const SizedBox(width: 8),
+            OutlinedButton(
+              onPressed: () => widget.onViewDocument!(documentId, filename),
+              style: OutlinedButton.styleFrom(
+                foregroundColor: const Color(0xFF15803D),
+                side: const BorderSide(color: Color(0xFF86EFAC)),
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                minimumSize: const Size(0, 28),
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+              ),
+              child: Text(
+                de ? 'PDF ansehen' : 'View PDF',
+                style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800),
               ),
             ),
           ],

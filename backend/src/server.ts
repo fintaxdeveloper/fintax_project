@@ -3728,13 +3728,21 @@ app.post('/api/documents/upload', upload.single('document'), async (req, res) =>
           };
           const target = `${year}-${String(monthNum).padStart(2, '0')}`;
           const dupIsSameFile = Boolean(origDup && origDup.file_checksum === checksumForDupCheck);
-          if (dupIsSameFile && sameFile.length > 0 && !sameFile.some((d) => periodOfDoc(d) === target)) {
+          // a real duplicate: the same file already sits in this month as the same kind (statement / bank / cash)
+          const sameKind = (d: DocumentRecord) => (d.paymentChannel || '') === (baseRecord.paymentChannel || '');
+          const alreadyHere = sameFile.some((d) => periodOfDoc(d) === target && sameKind(d));
+          if (dupIsSameFile && sameFile.length > 0 && !alreadyHere) {
             console.log(
               `[Duplicate] "${originalname}" was uploaded before into ${[...new Set(sameFile.map(periodOfDoc))].join(', ')} -> re-filed into ${target}, not a duplicate`
             );
             duplicateIssues = [];
             duplicateOfId = undefined;
             isDuplicate = false;
+            // the earlier copies now point to this upload, so the file shows only in the month chosen now
+            // (only the record is marked; the original files stay untouched)
+            for (const old of sameFile) {
+              if (!old.is_duplicate) dbService.update(old.id, { is_duplicate: true, duplicate_of_id: targetDocId } as any);
+            }
           }
         }
 

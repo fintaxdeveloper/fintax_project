@@ -1,3 +1,4 @@
+import 'dart:math' as math;
 import 'dart:async';
 
 import 'package:flutter/material.dart';
@@ -114,11 +115,18 @@ class _MessagesScreenState extends State<MessagesScreen> {
 
   /// Space under the input field: phone buttons, or (as a tab) the floating bottom bar.
   double _inputBottomPadding(BuildContext context) {
-    final safe = MediaQuery.of(context).viewPadding.bottom;
-    if (!widget.embedded) return 8 + safe;
-    // keyboard open: the bottom bar is hidden behind it, the main Scaffold already lifts the body
-    if (View.of(context).viewInsets.bottom > 0) return 8;
-    return 8 + 70 + (safe > 0 ? safe : 14); // bar height + its bottom gap
+    final mq = MediaQuery.of(context);
+    final safe = mq.viewPadding.bottom;
+    if (!widget.embedded) return 8.0 + safe;
+    // Keyboard open: the bottom bar is hidden behind it and the main Scaffold already lifts the body.
+    // Some phones also report the system button bar here, so only a real keyboard (> 120 dp) counts.
+    final view = View.of(context);
+    final keyboardDp = view.viewInsets.bottom / view.devicePixelRatio;
+    if (keyboardDp > 120) return 8.0;
+    // Floating bottom bar = 70 + its bottom gap (system buttons or 14). The main Scaffold (extendBody)
+    // also passes the bar height as padding – take the larger one so the input never sits under the bar.
+    final double bar = 70.0 + (safe > 0 ? safe : 14.0);
+    return 8.0 + math.max(bar, mq.padding.bottom);
   }
 
   Widget _bubble(Map<String, dynamic> m) {
