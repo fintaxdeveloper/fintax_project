@@ -401,14 +401,14 @@ export const AdminBookkeepingPanel: React.FC<{
         return;
       }
       if (data.record) setSelectedRecord(data.record);
-      // also download it: same DATEV ZIP (EXTF CSVs, Windows-1252) as "Download DATEV CSV" in the Review Gate
+      // also download it: the one EXTF_Buchungen CSV (all bookings of the month, same file as saved in the Vault)
       const [yy, mm] = monthKey.split('-');
       const fallbackName =
-        data.zip_filename ||
-        `DATEV_${String(selectedRecord.client_number || selectedRecord.client_id).replace(/[^A-Za-z0-9]+/g, '_')}_${yy}_${mm}.zip`;
+        data.csv_path ||
+        `EXTF_Buchungen_${String(selectedRecord.client_number || selectedRecord.client_id).replace(/[^A-Za-z0-9]+/g, '_')}_${yy}_${mm}.csv`;
       try {
         await downloadAuthenticatedFile(
-          `${API_BASE}/review/export-csv?client_id=${encodeURIComponent(selectedRecord.client_id)}&year=${Number(yy)}&month=${Number(mm)}`,
+          `${API_BASE}/review/export-csv?client_id=${encodeURIComponent(selectedRecord.client_id)}&year=${Number(yy)}&month=${Number(mm)}&format=csv`,
           fallbackName
         );
         success(isDe ? 'Agenda CSV erstellt, gespeichert & heruntergeladen!' : 'Agenda CSV generated, saved & downloaded!');
