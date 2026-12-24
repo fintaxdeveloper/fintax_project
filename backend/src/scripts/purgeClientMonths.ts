@@ -58,6 +58,8 @@ const only = new Set(
 );
 /** month is deleted: listed in --only, or (without --only) not listed in --keep */
 const isDeleteMonth = (mk: string) => (only.size > 0 ? only.has(mk) : !keep.has(mk));
+/** --file <text>: delete only this client's bookkeeping documents whose file name contains the text (any month) */
+const fileFilter = argVal('--file').trim().toLowerCase();
 const dropAccount = argVal('--drop-account');
 
 const STORAGE = getStorageDir();
@@ -106,12 +108,18 @@ const isInside = (file: string, dir: string) => {
 };
 
 async function main(): Promise<number> {
-  if (!clientId || (keep.size === 0 && only.size === 0)) {
+  if (!clientId || (keep.size === 0 && only.size === 0 && !fileFilter)) {
     console.log('Usage: node dist/scripts/purgeClientMonths.js <client_id> --keep YYYY-MM[,YYYY-MM] | --only YYYY-MM[,YYYY-MM] [--drop-account <id>] [--apply]');
     return 1;
   }
   console.log(`Client: ${clientId}`);
-  console.log(only.size > 0 ? `Delete ONLY months: ${[...only].join(', ')}` : `Keep months: ${[...keep].join(', ')}`);
+  console.log(
+    fileFilter
+      ? `Delete ONLY files whose name contains: "${fileFilter}"`
+      : only.size > 0
+        ? `Delete ONLY months: ${[...only].join(', ')}`
+        : `Keep months: ${[...keep].join(', ')}`
+  );
   console.log(`Storage: ${STORAGE}`);
   console.log(`Vault: ${VAULT}`);
   console.log(APPLY ? 'MODE: APPLY (deleting)\n' : 'MODE: DRY RUN (nothing is changed)\n');
@@ -132,6 +140,13 @@ async function main(): Promise<number> {
     ['Kontoauszug', 'Bankbelege', 'Kassebelege'].includes(String((d as any).uploadSlot || '')) ||
     ['statement', 'bank', 'kasse'].includes(String((d as any).paymentChannel || ''));
   for (const d of clientDocs) {
+    if (fileFilter) {
+      if (String((d as any).original_filename || '').toLowerCase().includes(fileFilter)) {
+        console.log(`  match: ${(d as any).original_filename} | month=${docMonth(d) || '?'} | category=${d.category || '-'}`);
+        del.push(d);
+      }
+      continue;
+    }
     if (!isFiBu(d)) {
       const mkOther = docMonth(d);
       if (mkOther && isDeleteMonth(mkOther)) console.log(`  (kept, not bookkeeping: ${(d as any).original_filename} | category=${d.category || '-'})`);
@@ -156,7 +171,8 @@ async function main(): Promise<number> {
   }
 
   // Other stores: keys of this client for months that are not kept
-  const notKeptMonth = (mk: string) => isDeleteMonth(mk);
+  // --file: other stores only for the months of the matched files (never "all months")
+  const notKeptMonth = (mk: string) => (fileFilter ? delMonths.has(mk) : isDeleteMonth(mk));
   const beleg = readJson(FILES.beleg, { indexedFiles: {}, records: [] });
   const belegDel = (beleg.records || []).filter(
     (r: any) =>
