@@ -126,8 +126,17 @@ async function main(): Promise<number> {
 
   const del: Doc[] = [];
   const unknown: Doc[] = [];
+  // Bank-month uploads (statement / receipts) are bookkeeping documents even when no category was saved
+  const isFiBu = (d: Doc): boolean =>
+    d.category === '01_FiBu' ||
+    ['Kontoauszug', 'Bankbelege', 'Kassebelege'].includes(String((d as any).uploadSlot || '')) ||
+    ['statement', 'bank', 'kasse'].includes(String((d as any).paymentChannel || ''));
   for (const d of clientDocs) {
-    if (d.category !== '01_FiBu') continue;
+    if (!isFiBu(d)) {
+      const mkOther = docMonth(d);
+      if (mkOther && isDeleteMonth(mkOther)) console.log(`  (kept, not bookkeeping: ${(d as any).original_filename} | category=${d.category || '-'})`);
+      continue;
+    }
     const mk = docMonth(d);
     if (!mk) unknown.push(d);
     else if (isDeleteMonth(mk)) del.push(d);
