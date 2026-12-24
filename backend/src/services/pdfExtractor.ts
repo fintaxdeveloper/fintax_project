@@ -1,4 +1,5 @@
 import fs from 'fs';
+import { extractPdfTextRaw } from './pdfRawText.js';
 import path from 'path';
 import zlib from 'zlib';
 
@@ -241,7 +242,16 @@ export const pdfExtractor = {
         const data = await pdfParse(buffer);
         return (data && data.text) ? data.text.trim() : '';
       } catch (err: any) {
-        if (attempt === 1) continue;
+        if (attempt === 1) {
+          // computer-made PDFs: own stream reader (no pdf.js), same text without the flaky first parse
+          try {
+            const rawText = extractPdfTextRaw(filePath).trim();
+            if (rawText.length > 30) return rawText;
+          } catch {
+            // fall through to the second pdf-parse attempt
+          }
+          continue;
+        }
         console.warn('[PDF Extractor] Error extracting text from PDF:', err.message);
       }
     }
