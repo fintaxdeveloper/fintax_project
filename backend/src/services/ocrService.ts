@@ -570,7 +570,13 @@ export const ocrService = {
     if (isPdf) {
       const digitalText = await pdfExtractor.extractText(filePath);
       if (digitalText && digitalText.length > 80) {
-        const rawPages = digitalText.split(/\f/).map((t) => t.trim()).filter(Boolean);
+        let rawPages = digitalText.split(/\f/).map((t) => t.trim()).filter(Boolean);
+        // pdf-parse marks no page breaks: read the pages one by one, so a digital receipt bundle
+        // (one receipt per page) is split into its receipts like a scanned one.
+        if (rawPages.length <= 1) {
+          const perPage = await pdfExtractor.extractPageTexts(filePath);
+          if (perPage.length > 1 && perPage.join('').trim().length > 80) rawPages = perPage.map((t) => t.trim());
+        }
         const pages: OcrPage[] = (rawPages.length > 0 ? rawPages : [digitalText]).map((text, idx) => ({
           page: idx + 1,
           text,

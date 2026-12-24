@@ -244,6 +244,40 @@ export const pdfExtractor = {
   },
 
   /**
+   * Text of every page separately (digital PDFs). pdf-parse joins pages without a marker, so a
+   * computer-made receipt bundle (one receipt per page) would look like ONE page. Same line logic as
+   * pdf-parse's own renderer; pages come back in page order. Returns [] on any error.
+   */
+  async extractPageTexts(filePath: string): Promise<string[]> {
+    try {
+      const pdfParseModule = await import('pdf-parse-fork');
+      const pdfParse = (pdfParseModule as any).default || pdfParseModule;
+      const buffer = fs.readFileSync(filePath);
+      const pages: string[] = [];
+      const pagerender = (pageData: any) =>
+        pageData
+          .getTextContent({ normalizeWhitespace: false, disableCombineTextItems: false })
+          .then((tc: any) => {
+            let lastY: number | undefined;
+            let text = '';
+            for (const item of tc.items || []) {
+              const y = item.transform ? item.transform[5] : undefined;
+              if (lastY === undefined || lastY === y) text += item.str;
+              else text += '\n' + item.str;
+              lastY = y;
+            }
+            pages.push(text.trim());
+            return text;
+          });
+      await pdfParse(buffer, { pagerender });
+      return pages;
+    } catch (err: any) {
+      console.warn('[PDF Extractor] Page text extraction failed:', err.message);
+      return [];
+    }
+  },
+
+  /**
    * Extracts the page scans / photos embedded inside a PDF as base64 images (JPEG or PNG)
    * so they can be sent to the vision model.
    * Supports DCTDecode (JPEG) as well as FlateDecode / ASCII85 / ASCIIHex raw bitmaps
