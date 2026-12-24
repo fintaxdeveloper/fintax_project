@@ -95,6 +95,9 @@ function docMonth(d: Doc): string | null {
   if (ty >= 2000 && ty <= 2100 && tm >= 1 && tm <= 12) return `${ty}-${pad(tm)}`;
   const m = /^(\d{4})-(\d{2})/.exec(String(ed.invoice_date || ''));
   if (m && Number(m[2]) >= 1 && Number(m[2]) <= 12) return `${m[1]}-${m[2]}`;
+  // failed / unread uploads have no extracted data: use the month folder they were saved in (…/FiBu/2026/09/…)
+  const f = /\/(20\d{2})\/(0[1-9]|1[0-2])\//.exec(String((d as any).relative_path || (d as any).file_path || '').replace(/\\/g, '/'));
+  if (f) return `${f[1]}-${f[2]}`;
   return null;
 }
 const isInside = (file: string, dir: string) => {
