@@ -31,6 +31,13 @@ export interface ClientSettings {
   private_deposit_account?: string;
 }
 
+/** What only the client's OWN invoices carry: own name(s), own IBANs, own tax numbers / USt-IdNr. */
+export interface OwnIdentity {
+  names: string[];
+  ibans: string[];
+  tax_ids: string[];
+}
+
 export interface ClientRules {
   client_id: string;
   client_aliases?: string[];
@@ -48,6 +55,8 @@ export interface ClientRules {
   vendor_account_rules?: VendorAccountRule[];
   starting_balances?: Record<string, Record<string, number>>;
   stammkapital?: { total: number; account: string };
+  /** created automatically (e.g. by "Remember vendor") for a client that had no rules file */
+  auto_created?: boolean;
 }
 
 class ClientRulesService {
@@ -63,6 +72,8 @@ class ClientRulesService {
   private lastRulesMtime = 0;
   /** Company names from the client master data (client_dossiers), used when a client has no rules file */
   private fallbackCompanyNames: Map<string, string> = new Map();
+  /** Client's own identifiers from the app "Company details" + bank accounts (no rules file needed). */
+  private ownIdentities: Map<string, OwnIdentity> = new Map();
 
   constructor() {
     this.reloadAllRules();
@@ -164,6 +175,57 @@ class ClientRulesService {
     // letterhead / address on a receipt is never taken as the supplier and own sales invoices are recognised.
     const name = clientId ? this.fallbackCompanyNames.get(clientId.toLowerCase()) : undefined;
     return name ? { company_name: name } : {};
+  }
+
+  /**
+   * Own identity of a client: rules-file company name + Stammdaten name + Company details (company name, IBAN,
+   * Steuernummer / USt-IdNr.) + the client's bank accounts. Used to tell the client's own sales invoices from
+   * supplier invoices (invoice direction).
+   */
+  public getOwnIdentity(clientId?: string): OwnIdentity {
+    const out: OwnIdentity = { names: [], ibans: [], tax_ids: [] };
+    if (!clientId) return out;
+    const stored = this.ownIdentities.get(clientId.toLowerCase());
+    const settingsName = this.getClientSettings(clientId).company_name;
+    for (const n of [settingsName, ...(stored?.names || [])]) {
+      const clean = String(n || '').trim();
+      if (clean && !out.names.some((x) => x.toLowerCase() === clean.toLowerCase())) out.names.push(clean);
+    }
+    out.ibans = [...(stored?.ibans || [])];
+    out.tax_ids = [...(stored?.tax_ids || [])];
+    return out;
+  }
+
+  /** Called by the server with { client_id -> own identity } (refreshed every few minutes). */
+  public setOwnIdentities(ids: Map<string, OwnIdentity>): void {
+    const next = new Map<string, OwnIdentity>();
+    const ibanRe = /^[A-Z]{2}\d{2}[A-Z0-9]{10,30}$/;
+    for (const [id, v] of ids) {
+      if (!id) continue;
+      const names = (v.names || [])
+        .map((n) => String(n || '').trim())
+        // too short / generic names would mark almost any document as "own"
+        .filter((n) => n.replace(/\s*(?:gmbh|ug|ag|kg|ohg|gbr|e\.?\s*k\.?)\b\.?/gi, '').trim().length >= 4);
+      const ibans = (v.ibans || []).map((i) => String(i || '').replace(/\s+/g, '').toUpperCase()).filter((i) => ibanRe.test(i));
+      // tax numbers / USt-IdNr.: digits only, at least 9 digits; all-zero placeholders are ignored
+      const tax_ids = (v.tax_ids || [])
+        .map((t) => String(t || '').replace(/[^0-9]/g, ''))
+        .filter((t) => t.length >= 9 && /[1-9]/.test(t));
+      next.set(id.toLowerCase(), { names: [...new Set(names)], ibans: [...new Set(ibans)], tax_ids: [...new Set(tax_ids)] });
+    }
+    this.ownIdentities = next;
+  }
+
+  /**
+   * Service / trade client (not a car dealer): no rules file, an automatically created rules file without a
+   * business_type ("Remember vendor"), or a business_type other than car_dealer. Car-dealer rules (QA24) apply
+   * to everything else, exactly as before.
+   */
+  public isServiceClient(clientId?: string): boolean {
+    const r = this.getRules(clientId);
+    if (!r) return true;
+    if (r.business_type) return r.business_type !== 'car_dealer';
+    return Boolean(r.auto_created);
   }
 
   /** Called by the server with { client_id -> company name } from the client master data. */
@@ -313,7 +375,7 @@ class ClientRulesService {
     if (!clientId) return null;
     const existing = this.getRules(clientId);
     if (existing) return existing;
-    const fresh: ClientRules = { client_id: clientId, client_settings: { client_ids: [clientId] } };
+    const fresh: ClientRules = { client_id: clientId, client_settings: { client_ids: [clientId] }, auto_created: true };
     const lower = clientId.toLowerCase();
     const safeName = clientId.replace(/[^a-zA-Z0-9_-]/g, '_');
     const defaultRulesDir = this.getRulesDir() || path.resolve(process.cwd(), '../storage/rules');

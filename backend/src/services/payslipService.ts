@@ -335,7 +335,8 @@ async function extractDigitalTextPerPage(filePath: string): Promise<string[]> {
   try {
     const mod: any = await import('pdf-parse-fork');
     const pdfParse = mod.default || mod;
-    await pdfParse(fs.readFileSync(filePath), {
+    // own copy of the bytes: pooled small Buffers break the old pdf.js inside pdf-parse (see pdfExtractor)
+    await pdfParse(new Uint8Array(fs.readFileSync(filePath)), {
       pagerender: async (pageData: any) => {
         let text = '';
         try {

@@ -29,8 +29,34 @@ export type ReviewKind = 'VIN_SALE' | 'UNKNOWN' | 'STAMMKAPITAL' | 'MISSING_BELE
 export const NO_BU_ACCOUNTS = new Set([
   '1200', '1000', '1360', '1410', '0730', '0800', '1800', '1890', '3200', '8193', '8125', '8120',
   '8300', '8400', '3300', '3400', '3420', '3425', '1711', '1718', '1511', '1518',
-  '4520', '4510', '4910', '4390', '4210',
+  '4520', '4510', '4910', '4390', '4210', '4360',
 ]);
+
+/**
+ * Service / trade client (not a car dealer): no rules file, or a business_type other than car_dealer.
+ * The car-dealer (QA24) rules stay exactly as they are; the rules below only apply to these clients.
+ */
+export function isServiceClient(clientId?: string): boolean {
+  return clientRulesService.isServiceClient(clientId);
+}
+
+/**
+ * BU code from the matched purchase receipt's VAT rate (19% -> 9, 7% -> 8, 0% / tax-free -> none) for expense
+ * accounts - the bank text never says which VAT rate was charged. Service clients only.
+ */
+function applyBelegVat(inp: RuleInput, d: RuleDecision): RuleDecision {
+  if (!isServiceClient(inp.clientId) || inp.sh !== 'H' || !inp.beleg) return d;
+  const b: any = inp.beleg;
+  // any purchase-side receipt (export passes matched receipts without their own type as QA24_PURCHASE)
+  if (b.type === 'QA24_SALE' || b.type === 'CONTRACT' || b.ownServiceSale) return d;
+  if (NO_BU_ACCOUNTS.has(d.account) || !/^[34]\d{3}$/.test(d.account)) return d;
+  if (Array.isArray(b.vatSplits) && b.vatSplits.length > 1) return d; // mixed 7% + 19% receipt: keep
+  const rate = typeof b.vatRate === 'number' ? b.vatRate : b.taxClause === '19' ? 19 : b.taxClause === '7' ? 7 : null;
+  if (rate === 19) return { ...d, buCode: '9', reason: `${d.reason} | BU 9 from receipt (19%)` };
+  if (rate === 7) return { ...d, buCode: '8', reason: `${d.reason} | BU 8 from receipt (7%)` };
+  if (rate === 0) return { ...d, buCode: '', reason: `${d.reason} | no BU (receipt without VAT)` };
+  return d;
+}
 
 export interface BelegEvidence {
   type?: string;
@@ -354,7 +380,20 @@ function stepD(inp: RuleInput, lower: string): RuleDecision | null {
     /\b(fintax|steuerberat|rechtsanwalt|fibu|buchhaltung)\b/i.test(lower);
   if (isCostRefund) return ok('4955', '9', 'refund of accounting/legal cost');
 
+  const service = isServiceClient(clientId);
+  // Service clients: the office's own earlier answer ("Remember vendor") comes first
+  if (service) {
+    const own = clientRulesService.matchVendorRule(clientId, lower, amount);
+    if (own) return ok(own.account, own.buCode, 'client vendor rule (office decision)');
+  }
+  // Service clients: printing / flyers / ads are advertising (4600), not office supplies
+  if (service && sh === 'H' && /\b(druckerei|flyer|visitenkarten?|plakate?|werbemittel|werbung|anzeige|inserat)\b/i.test(lower)) {
+    return ok('4600', '9', 'advertising / print');
+  }
+
   if (/\b(arag|signal iduna|allianz|huk|axa|gothaer|provinzial|zurich|lvm|devk|continentale|barmenia|ergo|dkv|debeka|generali|vgh|helvetia|basler|kfz-versicherung|versicherung)\b/i.test(lower) && !/garantie/i.test(lower)) {
+    // car dealer: insurance is vehicle insurance (4520); service client: 4520 only when the text says Kfz
+    if (service && !/kfz|auto|fahrzeug|pkw/i.test(lower)) return ok('4360', '', 'insurance (non-vehicle)');
     return ok('4520', '', 'insurance');
   }
 
@@ -442,6 +481,8 @@ function stepD(inp: RuleInput, lower: string): RuleDecision | null {
     ) && !/kauf|fahrzeug|pkw|auto|storno|rückzahlung|rechnung|anzahlung/i.test(lower);
   if (isBankFee) {
     if (/abschluss/i.test(lower) || /abschluss/i.test(txType)) {
+      // service client: account charges are VAT-free bank services (§ 4 Nr. 8 UStG) -> no BU
+      if (isServiceClient(clientId)) return ok('4970', '', 'bank account charges (VAT-free)');
       return ok('4970', '9', 'Bank Abschluss gross on 4970 BU 9');
     }
     return ok('4970', '', 'bank fees');
@@ -585,6 +626,7 @@ export function decideAccount(inp: RuleInput): RuleDecision {
         reason: 'no rule matched → review question',
       };
   }
+  d = applyBelegVat(inp, d);
   if (NO_BU_ACCOUNTS.has(d.account)) d.buCode = '';
   return d;
 }

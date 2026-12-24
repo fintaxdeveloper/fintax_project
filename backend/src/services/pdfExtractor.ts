@@ -238,7 +238,9 @@ export const pdfExtractor = {
         // Dynamic import to support ESM
         const pdfParseModule = await import('pdf-parse-fork');
         const pdfParse = (pdfParseModule as any).default || pdfParseModule;
-        const buffer = fs.readFileSync(filePath);
+        // Own copy of the bytes: a small file comes from Node's shared Buffer pool (byteOffset != 0) and the old
+        // pdf.js inside pdf-parse reads the whole pool -> random "bad XRef" / "Command token too long" errors.
+        const buffer = new Uint8Array(fs.readFileSync(filePath));
         const data = await pdfParse(buffer);
         return (data && data.text) ? data.text.trim() : '';
       } catch (err: any) {
@@ -267,7 +269,7 @@ export const pdfExtractor = {
     try {
       const pdfParseModule = await import('pdf-parse-fork');
       const pdfParse = (pdfParseModule as any).default || pdfParseModule;
-      const buffer = fs.readFileSync(filePath);
+      const buffer = new Uint8Array(fs.readFileSync(filePath)); // own copy (see extractText)
       const pages: string[] = [];
       const pagerender = (pageData: any) =>
         pageData

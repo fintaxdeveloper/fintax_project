@@ -8925,6 +8925,45 @@ app.listen(PORT, async () => {
         // dossier table may not exist yet
       }
       clientRulesService.setFallbackCompanyNames(names);
+
+      // Own identity (invoice direction: own sales invoice vs supplier invoice) from the app "Company details"
+      // (company name, IBAN, Steuernummer / USt-IdNr.) + the client's bank accounts + the Stammdaten name.
+      const identities = new Map<string, { names: string[]; ibans: string[]; tax_ids: string[] }>();
+      const idOf = (cid: string) => {
+        let v = identities.get(cid);
+        if (!v) {
+          v = { names: [], ibans: [], tax_ids: [] };
+          identities.set(cid, v);
+        }
+        return v;
+      };
+      for (const [cid, name] of names) idOf(cid).names.push(name);
+      try {
+        const md = await pool.query(`SELECT client_id, checklist_items FROM company_master_data`);
+        for (const row of md.rows) {
+          if (!row.client_id) continue;
+          const items = (row.checklist_items || {}) as Record<string, any>;
+          const v = idOf(String(row.client_id));
+          const ci = items.company_info?.values || {};
+          if (ci.company_name) v.names.push(String(ci.company_name));
+          const iban = items.bank_account?.values?.iban;
+          if (iban) v.ibans.push(String(iban));
+          for (const item of Object.values(items)) {
+            for (const [k, val] of Object.entries((item as any)?.values || {})) {
+              if (/^(tax_number|vat_id|ust_id|ustid|ust_idnr|vat_number)$/i.test(k) && val) v.tax_ids.push(String(val));
+            }
+          }
+        }
+      } catch {
+        // company_master_data table may not exist yet
+      }
+      try {
+        const ba = await pool.query(`SELECT client_id, iban_compact FROM bank_accounts`);
+        for (const row of ba.rows) if (row.client_id && row.iban_compact) idOf(String(row.client_id)).ibans.push(String(row.iban_compact));
+      } catch {
+        // bank_accounts table may not exist yet
+      }
+      clientRulesService.setOwnIdentities(identities);
     } catch (e: any) {
       console.warn('[ClientRules] own company names not loaded:', e?.message || e);
     }

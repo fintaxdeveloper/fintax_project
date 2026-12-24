@@ -3,6 +3,7 @@ import path from 'path';
 import { BookingItem } from '../types/document.js';
 import { ollamaClient } from './ollamaClient.js';
 import { clientRulesService } from './clientRulesService.js';
+import { isServiceClient } from './ruleEngine.js';
 import { extractVinFromText, areVinsFuzzyEqual } from './belegIndexService.js';
 import { skr03AccountRules } from './skr03AccountRules.js';
 import { getStorageDir } from './envConfig.js';
@@ -444,6 +445,25 @@ const EXPENSE_OPTIONS: ReviewOption[] = [
   { gegenkonto: '0730', buCode: '', label: '0730 Gesellschafter-Verrechnungskonto (Privat)' },
   { gegenkonto: '4900', buCode: '', label: '4900 Sonstige betriebliche Aufwendungen (bestätigen)', action: 'ACCEPT' },
 ];
+
+// Same accounts for a service / trade client, everyday office costs first (vehicle accounts further down)
+const SERVICE_EXPENSE_ORDER = ['4930', '4920', '4964', '4600', '4940', '4910', '4360', '4210', '4240', '4650', '4673', '4955', '4970', '4530', '4540', '4520', '4510', '4390', '3800', '3200', '0730', '4900'];
+const SERVICE_EXTRA_OPTIONS: ReviewOption[] = [
+  { gegenkonto: '4964', buCode: '9', label: '4964 Software / Lizenzen / Cloud (19%)' },
+  { gegenkonto: '4940', buCode: '8', label: '4940 Zeitschriften / Fachbücher (7%)' },
+  { gegenkonto: '4910', buCode: '', label: '4910 Porto' },
+  { gegenkonto: '4360', buCode: '', label: '4360 Versicherungen (Betrieb)' },
+  { gegenkonto: '4240', buCode: '9', label: '4240 Gas / Strom / Wasser (19%)' },
+];
+function expenseOptionsFor(clientId?: string): ReviewOption[] {
+  if (!isServiceClient(clientId)) return EXPENSE_OPTIONS;
+  const all = [...EXPENSE_OPTIONS, ...SERVICE_EXTRA_OPTIONS.filter((x) => !EXPENSE_OPTIONS.some((o) => o.gegenkonto === x.gegenkonto))];
+  const rank = (o: ReviewOption) => {
+    const i = SERVICE_EXPENSE_ORDER.indexOf(o.gegenkonto);
+    return i < 0 ? 99 : i;
+  };
+  return all.sort((a, b) => rank(a) - rank(b));
+}
 
 const INCOME_OPTIONS: ReviewOption[] = [
   { gegenkonto: '8400', buCode: '', label: '8400 Erlöse 19% USt' },
@@ -1284,7 +1304,7 @@ Return ONLY JSON: { "results": [ { "id": 0, "gegenkonto": "....", "confidence": 
             ...(current || !it.gegenkonto
               ? []
               : [{ gegenkonto: it.gegenkonto, buCode: it.buCode || '', label: `${it.gegenkonto} (vorläufig, bestätigen)`, action: 'ACCEPT' as const }]),
-            ...EXPENSE_OPTIONS,
+            ...expenseOptionsFor(ctx.clientId),
           ],
           suggest_upload: 'Kassenbeleg / Quittung zu dieser Ausgabe hochladen.',
         });
@@ -1315,7 +1335,7 @@ Return ONLY JSON: { "results": [ { "id": 0, "gegenkonto": "....", "confidence": 
       // 3) Unknown vendor / low AI confidence (still 4900)
       if (!flagged && isBank && it.gegenkonto === '4900') {
         const aiConf = it.ai_confidence;
-        const opts = sh === 'S' ? INCOME_OPTIONS : EXPENSE_OPTIONS;
+        const opts = sh === 'S' ? INCOME_OPTIONS : expenseOptionsFor(ctx.clientId);
         const aiAcc = it.ai_category ? AI_CATEGORY_ACCOUNT[it.ai_category] : undefined;
         pushIssue(it, {
           type: 'UNKNOWN_ACCOUNT',
@@ -1801,7 +1821,9 @@ Return ONLY JSON: { "results": [ { "id": 0, "gegenkonto": "....", "confidence": 
     if (minCash < -0.05) {
       const negDayFmt = minCashDate ? `${minCashDate.slice(0, 2)}.${minCashDate.slice(2)}.` : 'Monatsanfang';
       const firstDayFmt = firstNegDate ? `${firstNegDate.slice(0, 2)}.${firstNegDate.slice(2)}.` : negDayFmt;
-      const key = `NEG_CASH:${minCashDate || '0103'}`;
+      // negative OPENING balance (no cash day below zero yet): deposit on the 1st of THIS month
+      const monthStart = `01${String(ctx.month).padStart(2, '0')}`;
+      const key = `NEG_CASH:${minCashDate || monthStart}`;
       const res = ctx.resolvedKeys.get(key);
       issues.push({
         id: key,
@@ -1814,7 +1836,7 @@ Return ONLY JSON: { "results": [ { "id": 0, "gegenkonto": "....", "confidence": 
         details: `Tiefststand: ${minCash.toFixed(2)} € am ${negDayFmt} • Buchungstag Privateinlage: ${firstDayFmt} • Anfangsbestand: ${initialKasse.toFixed(2)} €`,
         booking: {
           lineKey: key,
-          date: fmtDate(firstNegDate || minCashDate || '0103'),
+          date: fmtDate(firstNegDate || minCashDate || monthStart),
           amount: Math.abs(minCash),
           sh: 'S',
           konto: '1000',
@@ -2224,9 +2246,24 @@ Return ONLY JSON: { "results": [ { "id": 0, "gegenkonto": "....", "confidence": 
 
         const unusedKey = `UNUSED_BELEG:${r.id}`;
         if (!ctx.resolvedKeys.has(unusedKey)) {
-          const isVehicleDoc = r.type === 'QA24_PURCHASE' || r.type === 'QA24_SALE' || r.type === 'CONTRACT';
+          // the client's own (non-vehicle) sales invoice: Erlöse account, never the vehicle 3200 / 8193 choice
+          const ownSale = Boolean((r as any).ownServiceSale);
+          const serviceClient = isServiceClient(ctx.clientId);
+          const isVehicleDoc = !ownSale && (r.type === 'QA24_PURCHASE' || r.type === 'QA24_SALE' || r.type === 'CONTRACT');
           const isSaleDoc = r.type === 'QA24_SALE';
-          const defaultGegenkonto = isVehicleDoc ? (isSaleDoc ? '8193' : r.skr03Account || '3200') : r.skr03Account || '4900';
+          const defaultGegenkonto = ownSale
+            ? r.skr03Account || '8400'
+            : isVehicleDoc
+              ? (isSaleDoc ? '8193' : r.skr03Account || '3200')
+              : r.skr03Account || '4900';
+          const notPaidYet = {
+            gegenkonto: '',
+            buCode: '',
+            label: ownSale
+              ? 'Noch nicht bezahlt – wird bei Zahlungseingang gebucht'
+              : 'Noch nicht bezahlt – wird mit der Bankzahlung gebucht',
+            action: 'EXCLUDE' as const,
+          };
           const labelPartner = r.partner || (r.vin ? `Fahrzeug ${r.vin}` : `Seite ${(r.pages || []).join('-') || 1}`);
           unusedBelege.push(r);
           issues.push({
@@ -2264,7 +2301,12 @@ Return ONLY JSON: { "results": [ { "id": 0, "gegenkonto": "....", "confidence": 
               snippet: r.matchedLineSnippet,
               document_id: r.document_id,
             },
-            options: isVehicleDoc
+            options: ownSale
+              ? [
+                { gegenkonto: defaultGegenkonto, buCode: '', label: `Bar erhalten (1000 an ${defaultGegenkonto})` },
+                notPaidYet,
+              ]
+              : isVehicleDoc
               ? [
                 {
                   gegenkonto: '3200',
@@ -2281,7 +2323,8 @@ Return ONLY JSON: { "results": [ { "id": 0, "gegenkonto": "....", "confidence": 
                 { gegenkonto: '', buCode: '', label: 'Als nicht relevant markieren', action: 'EXCLUDE' },
               ]
               : [
-                ...EXPENSE_OPTIONS.filter((o) => o.gegenkonto !== '3200'),
+                ...(serviceClient ? [notPaidYet] : []),
+                ...expenseOptionsFor(ctx.clientId).filter((o) => o.gegenkonto !== '3200'),
                 { gegenkonto: '', buCode: '', label: 'Als nicht relevant markieren', action: 'EXCLUDE' },
               ],
             resolved: false,
@@ -2963,6 +3006,16 @@ Return ONLY JSON: { "results": [ { "id": 0, "gegenkonto": "....", "confidence": 
     // 1. Kasse 1000 never below 0 on any day (computed strictly from parsed CSV lines)
     const initialKasse = typeof ctx.kasseOpeningBalance === 'number' ? ctx.kasseOpeningBalance : 0;
     const kasseStats = computeDailyKasse(parsedRows, initialKasse);
+    // Judge the END of every cash day in the CSV: a negative opening balance that a deposit on the 1st covers
+    // (Privateinlage) is fine. Without any cash line the opening balance itself is the only value.
+    if (kasseStats.dailyBalances.length > 0) {
+      const dayMin = Math.min(...kasseStats.dailyBalances.map((d) => d.balance));
+      if (dayMin > kasseStats.minCash) {
+        kasseStats.minCash = round2(dayMin);
+        kasseStats.minCashDate = kasseStats.dailyBalances.find((d) => d.balance === dayMin)?.date || '';
+        kasseStats.firstNegDate = kasseStats.dailyBalances.find((d) => d.balance < -0.05)?.date || '';
+      }
+    }
     const kasseOk = kasseStats.minCash >= -0.05;
     checks.push({
       id: 'CSV_KASSE_NON_NEGATIVE',

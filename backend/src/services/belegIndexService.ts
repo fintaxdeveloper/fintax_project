@@ -87,6 +87,8 @@ export interface BelegRecord {
   doubleReadMismatch?: boolean;
   handwrittenCorrection?: boolean;
   amountConfirmed?: boolean;
+  /** The client's OWN sales invoice for a service / goods (not a vehicle deal): booked to Erlöse, never a Kreditor */
+  ownServiceSale?: boolean;
   cropImageBase64?: string;
   matchedLineSnippet?: string;
   rawText: string;
@@ -664,6 +666,94 @@ function isOwnIssuerText(text: string, clientId?: string): boolean {
   return false;
 }
 
+export type InvoiceDirection = 'sales' | 'purchase' | 'unknown';
+
+const LEGAL_FORM_RE = /\b(?:gmbh(?:\s*&\s*co\.?\s*kg)?|ug(?:\s*\(haftungsbeschr(?:ä|ae)nkt\))?|ag|kg|ohg|gbr|e\.?\s*k\.?|se|mbh)\b\.?/gi;
+// "Rechnungsempfänger:", "Rechnung an:", "Leistungsempfänger", "Kunde:", "Empfänger:" (short labels need the colon)
+const RECIPIENT_LABEL_RE =
+  /^(?:rechnungs?\s*empf(?:ä|ae|a)nger|rechnung\s+an|leistungs\s*empf(?:ä|ae|a)nger|(?:kunde|empf(?:ä|ae|a)nger|an)\s*:)\s*[:.]?\s*(.*)$/i;
+const DIRECT_DEBIT_RE = /lastschrift|abgebucht|eingezogen|einziehen|von\s+ihrem\s+konto|mandat/i;
+
+/**
+ * Invoice direction from the client's own identity (Company details + bank accounts + Stammdaten name):
+ *  - client's name in the recipient block ("Rechnungsempfänger: <client>")         -> purchase (supplier invoice)
+ *  - client's own IBAN / Steuernummer / USt-IdNr. printed on it (not a direct debit) -> sales (own invoice)
+ *  - client's name in the letterhead AND the recipient block names someone else    -> sales
+ *  - otherwise unknown (caller keeps its normal behaviour: no guessing)
+ */
+export function detectInvoiceDirection(
+  rawText: string,
+  clientId?: string
+): { direction: InvoiceDirection; customer: string; reason: string } {
+  const none = { direction: 'unknown' as InvoiceDirection, customer: '', reason: '' };
+  if (!rawText) return none;
+  const id = clientRulesService.getOwnIdentity(clientId);
+  const norm = (t: string) => t.toLowerCase().replace(/[^a-z0-9äöüß]/g, '');
+  const ownNames = id.names.map((n) => norm(n.replace(LEGAL_FORM_RE, ''))).filter((n) => n.length >= 4);
+  if (!ownNames.length && !id.ibans.length && !id.tax_ids.length) return none;
+  const hasOwnName = (t: string) => {
+    const c = norm(t);
+    return ownNames.some((n) => c.includes(n));
+  };
+  const lines = rawText
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+
+  // 1. Recipient block
+  let recipientFound = false;
+  let customer = '';
+  for (let i = 0; i < lines.length; i++) {
+    const m = lines[i].match(RECIPIENT_LABEL_RE);
+    if (!m) continue;
+    const first = (m[1] || '').trim() || lines[i + 1] || '';
+    const block = [first, lines[i + 1] || '', lines[i + 2] || ''].join(' ');
+    recipientFound = true;
+    if (hasOwnName(first) || hasOwnName(block)) {
+      return { direction: 'purchase', customer: '', reason: 'own name in recipient block' };
+    }
+    customer = first.split(',')[0].trim().slice(0, 60);
+    break;
+  }
+
+  // 2. Own IBAN / tax number on the document (an IBAN in a direct-debit sentence is the payer's, not the issuer's)
+  const ibanHit = id.ibans.some((ib) =>
+    lines.some((l, i) => {
+      if (!l.toUpperCase().replace(/\s+/g, '').includes(ib)) return false;
+      return !DIRECT_DEBIT_RE.test(`${lines[i - 1] || ''} ${l}`);
+    })
+  );
+  const taxHit = id.tax_ids.some((t) =>
+    lines.some((l) => /st\.?\s*-?\s*nr|steuer|ust|vat|tax/i.test(l) && l.replace(/[^0-9]/g, '').includes(t))
+  );
+  if (ibanHit || taxHit) {
+    return { direction: 'sales', customer, reason: ibanHit ? 'own IBAN on the invoice' : 'own tax number on the invoice' };
+  }
+
+  // 3. Own letterhead (own name as a line of its own near the top) + recipient is someone else
+  if (recipientFound && /[a-zäöüß]{3,}/i.test(customer)) {
+    const head = lines.slice(0, 5);
+    if (head.some((l) => hasOwnName(l) && !/^(?:frau|herr|firma|an|z\.?\s*hd)\b/i.test(l))) {
+      return { direction: 'sales', customer, reason: 'own letterhead, recipient is the customer' };
+    }
+  }
+  return none;
+}
+
+/**
+ * The client's own sales invoice for a service / goods (no vehicle deal). Only for clients that are not car
+ * dealers by their rules (no rules file, or business_type other than car_dealer) - car-dealer clients keep the
+ * QA24 vehicle-sale logic unchanged.
+ */
+export function isOwnServiceSale(rawText: string, clientId?: string): boolean {
+  if (!rawText) return false;
+  if (!clientRulesService.isServiceClient(clientId)) return false;
+  const lower = rawText.toLowerCase();
+  if (!/rechnung|invoice/i.test(lower)) return false;
+  if (/kaufvertrag|ankauf|fahrgestellnummer|fahrzeug-ident/i.test(lower)) return false;
+  return detectInvoiceDirection(rawText, clientId).direction === 'sales';
+}
+
 /**
  * Own dealer SALES contract: the client's own letterhead + dealer seller clauses
  * ("der Händler garantiert …", "1 Jahr Gewährleistung") that only the SELLING dealer gives,
@@ -1209,6 +1299,11 @@ function classifyBelegPage(rawText: string, filename: string, clientId?: string)
     return 'OTHER';
   }
 
+  // Client's own sales invoice (service / goods), decided from its own identity - not for car-dealer clients
+  if (isOwnServiceSale(rawText, clientId)) {
+    return 'QA24_SALE';
+  }
+
   if (isCarDealer) {
 
     // If Verkäufer is QA24 and this is an explicit sales invoice or QA24's own sales contract ("Kaufvertrag für folgendes Fahrzeug"):
@@ -1520,7 +1615,9 @@ export const belegIndexService = {
       const raw = g.rawText;
       const lower = raw.toLowerCase();
       const type = classifyBelegPage(raw, meta.filename, meta.clientId);
-      const partner = extractPartner(raw, type, meta.clientId);
+      const ownSale = type === 'QA24_SALE' && isOwnServiceSale(raw, meta.clientId);
+      const partner =
+        (ownSale ? detectInvoiceDirection(raw, meta.clientId).customer : '') || extractPartner(raw, type, meta.clientId);
       const invoiceNo = extractInvoiceNumber(raw);
       const vin = extractVinFromText(raw);
       const amtInfo = extractAmount(raw);
@@ -1533,10 +1630,15 @@ export const belegIndexService = {
           : effectiveYear;
 
       // Determine tax clause
+      const serviceClient = clientRulesService.isServiceClient(meta.clientId);
       let taxClause: BelegTaxClause = null;
       if (/(?:[§s5]\s*25a|25a\s*ustg|differenzbesteuerung|gebrauchtgegenst[äa]nde|sonderregelung)/i.test(lower)) {
         taxClause = '25a';
-      } else if (clientRulesService.isEuDealer(meta.clientId, `${partner} ${raw}`) || /innergemeinschaftliche|eu-lieferung|steuerfrei/i.test(lower)) {
+      } else if (
+        clientRulesService.isEuDealer(meta.clientId, `${partner} ${raw}`) ||
+        // service client: a plain "steuerfrei" (postage, insurance, bank) is not an EU supply
+        (serviceClient ? /innergemeinschaftliche|eu-lieferung/i : /innergemeinschaftliche|eu-lieferung|steuerfrei/i).test(lower)
+      ) {
         taxClause = 'EU';
       } else if (/19\s*[,.]?\s*0{0,2}\s*%|\b19%\b/i.test(lower)) {
         taxClause = '19';
@@ -1562,8 +1664,9 @@ export const belegIndexService = {
       } else if (
         (/(bar\s*bezahlt|in\s*bar\s*gezahlt|kaufpreis\s*bar|barzahlung|bar\s*erhalten|in\s*bar|rückgeld|bar\s*total|\[\s*x\s*\]\s*barzahlung)/i.test(lower) ||
           /kasse[n]?beleg|kasse/i.test(meta.filename) ||
-          type === 'QA24_SALE' ||
-          /gewerbeanmeldung|gebühr/i.test(lower)) &&
+          (type === 'QA24_SALE' && !ownSale) ||
+          // a fee notice is cash evidence only for car-dealer clients (QA24 pays authority fees in cash)
+          (!serviceClient && /gewerbeanmeldung|gebühr/i.test(lower))) &&
         !/bankbeleg/i.test(meta.filename.toLowerCase())
       ) {
         paidBy = 'bar';
@@ -1601,7 +1704,11 @@ export const belegIndexService = {
         ) ||
           /[a-zäöüß-]+kreis\b/i.test(combinedText));
 
-      if (type === 'QA24_SALE') {
+      if (ownSale) {
+        // own service / goods sale: Erlöse by VAT rate (automatic accounts -> no BU)
+        skr03Account = taxClause === '19' ? '8400' : taxClause === '7' ? '8300' : '8200';
+        buCode = '';
+      } else if (type === 'QA24_SALE') {
         if (!taxClause) taxClause = '25a';
         skr03Account = taxClause === 'EU' ? '8125' : taxClause === '19' ? '8400' : '8193';
       } else if (type === 'QA24_PURCHASE') {
@@ -1666,7 +1773,16 @@ export const belegIndexService = {
         vin,
         amount: effAmount,
         netAmount: amtInfo.net,
-        vatRate: taxClause === '19' ? 19 : taxClause === '7' ? 7 : taxClause === '25a' ? 0 : null,
+        vatRate:
+          taxClause === '19'
+            ? 19
+            : taxClause === '7'
+              ? 7
+              : taxClause === '25a'
+                ? 0
+                : serviceClient && !taxClause && /mwst\s*0\s*[,.]?0*\s*%|0\s*[,.]?0*\s*%\s*(?:mwst|ust)|steuerfrei|keine\s+umsatzsteuer|umsatzsteuerfrei/i.test(lower)
+                  ? 0
+                  : null,
         taxClause,
         paidCash,
         paidBy,
@@ -1681,6 +1797,7 @@ export const belegIndexService = {
         ...(platData ? { platformStatement: platData } : {}),
         matchedLineSnippet: snippetLine || raw.slice(0, 140),
         rawText: raw.slice(0, 3500),
+        ...(ownSale ? { ownServiceSale: true } : {}),
       });
     }
 
@@ -1755,6 +1872,7 @@ export const belegIndexService = {
     const missingVisionRecords = records.filter(
       (r) =>
         ((r.type === 'QA24_PURCHASE' || r.type === 'QA24_SALE') &&
+          !r.ownServiceSale &&
           (!r.partner || !r.vin || !(r.amount > 0) || r.dateUncertain)) ||
         needsGrossInvoiceCheck(r)
     );
@@ -2180,6 +2298,19 @@ export const belegIndexService = {
         r.type = 'QA24_PURCHASE';
         r.skr03Account = '3200';
         r.buCode = '';
+      }
+      // Records indexed before the invoice-direction rule existed: the client's own sales invoice was read as a
+      // supplier invoice / receipt -> own sale (Erlöse by VAT rate, customer as partner, never cash / Kreditor)
+      if ((r.type === 'SUPPLIER_INVOICE' || r.type === 'RECEIPT') && isOwnServiceSale(r.rawText || '', r.client_id)) {
+        r.type = 'QA24_SALE';
+        r.ownServiceSale = true;
+        r.skr03Account = r.taxClause === '19' ? '8400' : r.taxClause === '7' ? '8300' : '8200';
+        r.buCode = '';
+        r.paidCash = false;
+        if (r.paidBy === 'bar') r.paidBy = null;
+        delete r.vatSplits;
+        const cust = detectInvoiceDirection(r.rawText || '', r.client_id).customer;
+        if (cust) r.partner = cust;
       }
       // Records indexed before the seller-contract rule existed: own dealer sales contract misread as purchase
       if (r.type === 'QA24_PURCHASE' && isOwnSellerContract(r.rawText || '', r.client_id)) {

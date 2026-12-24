@@ -32,6 +32,7 @@ import {
   normalizeKey,
   RuleDecision,
   MonthLinks,
+  isServiceClient,
 } from './ruleEngine.js';
 import { monthLockService } from './monthLockService.js';
 import { getStorageDir } from './envConfig.js';
@@ -236,6 +237,15 @@ function buildBuchungsstapelHeader(p: {
     '1', '', '0', '"EUR"', '', '', '', '', '"03"', '', '', '', '',
   ];
   return f.join(';');
+}
+
+/**
+ * Direct bank booking (small service clients, Ist-Versteuerung): every booking comes from a bank / Kasse line and
+ * the receipt is only its evidence - no open Debitor / Kreditor items from receipts. Car-dealer clients (QA24) and
+ * clients with tax_mode 'Soll' keep the OPOS booking.
+ */
+function isDirectBookingClient(clientId?: string): boolean {
+  return isServiceClient(clientId) && clientRulesService.getRules(clientId)?.tax_mode !== 'Soll';
 }
 
 export const exportService = {
@@ -1825,6 +1835,12 @@ export const exportService = {
                 continue;
               }
 
+              // Service client with direct bank booking (not Soll-Versteuerung): an own sales invoice that is not
+              // paid yet is booked when the money arrives (1200 an 8400) - no open Debitor item now.
+              if (r.ownServiceSale && bankSum < 0.01 && isDirectBookingClient(doc.client_id)) {
+                console.log(`[Direct booking] own invoice ${r.invoiceNo || ''} ${r.partner || ''} ${Number(r.amount).toFixed(2)} € not paid yet -> booked when paid`);
+                continue;
+              }
               const debitorPk = skr03AccountRules.resolveOrCreatePersonenkonto(doc.client_id, r.partner, 'debitor');
               const debKey = `DEBITOR:${debitorPk.konto}:${r.id}`;
               if (!bookedKasseKeys.has(debKey)) {
@@ -1996,6 +2012,12 @@ export const exportService = {
                   console.log(
                     `[Beleg Dedup] ${r.partner || ''} ${Number(r.amount).toFixed(2)} € already paid by bank line ${payingBank.belegdatum} "${(payingBank.buchungstext || '').slice(0, 40)}" -> no Kreditor invoice`
                   );
+                  continue;
+                }
+                // Service client with direct bank booking (not Soll-Versteuerung): a supplier invoice without a bank
+                // payment is not booked now (no open Kreditor) - it is booked from the bank line that pays it.
+                if (isDirectBookingClient(doc.client_id)) {
+                  console.log(`[Direct booking] ${r.partner || ''} ${Number(r.amount).toFixed(2)} € has no bank payment -> not booked (open receipt)`);
                   continue;
                 }
                 const kreditorPk = skr03AccountRules.resolveOrCreatePersonenkonto(doc.client_id, r.partner, 'kreditor');
@@ -2220,8 +2242,13 @@ export const exportService = {
               continue;
             }
 
-            // Authority fee receipt (Gebühr) -> 4390 an 1000 (no VAT)
-            if (r.skr03Account === '4390' || (/gewerbeanmeldung|gebühr|gebuehr/i.test(r.rawText) && r.amount <= 500)) {
+            // Authority fee receipt (Gebühr) -> 4390 an 1000 (no VAT).
+            // Service clients: only with cash evidence - a fee receipt without a bank line is NOT proof of a cash
+            // payment (it stays an unmatched receipt for the office / client to answer).
+            if (
+              (r.skr03Account === '4390' || (/gewerbeanmeldung|gebühr|gebuehr/i.test(r.rawText) && r.amount <= 500)) &&
+              (!isServiceClient(doc.client_id) || r.paidCash || r.paidBy === 'bar' || isRecordFromKasseDoc(r))
+            ) {
               const dedupKey = `FEE:${r.id}`;
               if (bookedKasseKeys.has(dedupKey)) continue;
               bookedKasseKeys.add(dedupKey);
