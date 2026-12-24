@@ -14,7 +14,7 @@ import { useAuth } from '../context/AuthContext';
 import { useSnackbar } from '../context/SnackbarContext';
 import { ReviewGateModal, type ReviewReport } from './ReviewGateModal';
 import type { Language } from '../translations';
-import { openAuthenticatedFileInNewTab } from '../utils/authFile';
+import { openAuthenticatedFileInNewTab, downloadAuthenticatedFile } from '../utils/authFile';
 
 const API_BASE =
   typeof window !== 'undefined' &&
@@ -401,7 +401,21 @@ export const AdminBookkeepingPanel: React.FC<{
         return;
       }
       if (data.record) setSelectedRecord(data.record);
-      success(isDe ? 'Agenda CSV erstellt & gespeichert!' : 'Agenda CSV generated & saved to Vault!');
+      // also download it: same DATEV ZIP (EXTF CSVs, Windows-1252) as "Download DATEV CSV" in the Review Gate
+      const [yy, mm] = monthKey.split('-');
+      const fallbackName =
+        data.zip_filename ||
+        `DATEV_${String(selectedRecord.client_number || selectedRecord.client_id).replace(/[^A-Za-z0-9]+/g, '_')}_${yy}_${mm}.zip`;
+      try {
+        await downloadAuthenticatedFile(
+          `${API_BASE}/review/export-csv?client_id=${encodeURIComponent(selectedRecord.client_id)}&year=${Number(yy)}&month=${Number(mm)}`,
+          fallbackName
+        );
+        success(isDe ? 'Agenda CSV erstellt, gespeichert & heruntergeladen!' : 'Agenda CSV generated, saved & downloaded!');
+      } catch (dlErr: any) {
+        success(isDe ? 'Agenda CSV erstellt & gespeichert!' : 'Agenda CSV generated & saved to Vault!');
+        error(dlErr?.message || (isDe ? 'Download fehlgeschlagen – bitte im Review Gate herunterladen.' : 'Download failed – please use Download in the Review Gate.'));
+      }
     } catch (err: any) {
       error(err?.message || 'CSV generation failed');
     } finally {
