@@ -230,17 +230,22 @@ export const pdfExtractor = {
   },
 
   async extractText(filePath: string): Promise<string> {
-    try {
-      // Dynamic import to support ESM
-      const pdfParseModule = await import('pdf-parse-fork');
-      const pdfParse = (pdfParseModule as any).default || pdfParseModule;
-      const buffer = fs.readFileSync(filePath);
-      const data = await pdfParse(buffer);
-      return (data && data.text) ? data.text.trim() : '';
-    } catch (err: any) {
-      console.warn('[PDF Extractor] Error extracting text from PDF:', err.message);
-      return '';
+    // pdf-parse fails the FIRST parse in a fresh process ("bad XRef entry") and reads the same file fine
+    // right after -> one retry, so the first upload after a server restart is not read as an empty PDF.
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      try {
+        // Dynamic import to support ESM
+        const pdfParseModule = await import('pdf-parse-fork');
+        const pdfParse = (pdfParseModule as any).default || pdfParseModule;
+        const buffer = fs.readFileSync(filePath);
+        const data = await pdfParse(buffer);
+        return (data && data.text) ? data.text.trim() : '';
+      } catch (err: any) {
+        if (attempt === 1) continue;
+        console.warn('[PDF Extractor] Error extracting text from PDF:', err.message);
+      }
     }
+    return '';
   },
 
   /**
@@ -269,7 +274,13 @@ export const pdfExtractor = {
             pages.push(text.trim());
             return text;
           });
-      await pdfParse(buffer, { pagerender });
+      try {
+        await pdfParse(buffer, { pagerender });
+      } catch {
+        // same first-parse failure as in extractText: try once more
+        pages.length = 0;
+        await pdfParse(buffer, { pagerender });
+      }
       return pages;
     } catch (err: any) {
       console.warn('[PDF Extractor] Page text extraction failed:', err.message);
