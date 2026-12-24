@@ -977,7 +977,7 @@ export const AdminBookkeepingPanel: React.FC<{
                                     </button>
                                     <button
                                       type="button"
-                                      onClick={() => runRowAction(targetArea, month.month_key, 'ask_client', { accountId, entryId: rec.matched_entry_id })}
+                                      onClick={() => runRowAction(targetArea, month.month_key, 'ask_client', { accountId, entryId: rec.matched_entry_id, receiptId: rec.id })}
                                       style={{ padding: '4px 10px', borderRadius: 7, border: '1px solid #fca5a5', background: '#ffffff', color: '#b91c1c', fontSize: '0.74rem', fontWeight: 800, cursor: 'pointer' }}
                                     >
                                       {isDe ? 'Mandant fragen' : 'Ask client'}

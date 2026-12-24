@@ -589,7 +589,14 @@ export const adminBookkeepingService = {
           client_answers: answers,
           submission,
           entries,
-          receipts: mergedReceipts,
+          // "Accept difference" on a receipt: shown as checked (who / when kept in the workflow store)
+          receipts: mergedReceipts.map((r: any) => {
+            const rwf = r?.id ? wfStore[workflowKey(clientId, m.month_key, `rcpt:${r.id}`)] : null;
+            if (rwf && rwf.what === 'accept_difference' && r.status === 'problem') {
+              return { ...r, status: 'matched', problem_reason: null, workflow: rwf };
+            }
+            return r;
+          }),
           paperwork_questions: paperworkQuestions,
           review_calculating: reviewCalculating,
           open_paperwork_count: openPaperworkCount,
@@ -713,6 +720,8 @@ export const adminBookkeepingService = {
     payload: {
       month_key: string;
       entry_id?: string;
+      /** a receipt (Beleg) row: "Accept difference" / "Ask client" on a receipt that matches no bank line */
+      receipt_id?: string;
       action: 'start_working' | 'done' | 'request' | 'no_receipt_needed' | 'ask_client' | 'accept_difference' | 'ask_all_open';
       query_text?: string;
     }
@@ -746,7 +755,11 @@ export const adminBookkeepingService = {
       }
       saveWorkflowStore(wfStore);
     } else {
-      const entryId = String(payload.entry_id || '').trim();
+      const receiptId = String(payload.receipt_id || '').trim();
+      // receipt rows have no bank line id: their decision is stored under "rcpt:<receipt id>"
+      const entryId =
+        String(payload.entry_id || '').trim() ||
+        ((payload.action === 'accept_difference' || payload.action === 'ask_client') && receiptId ? `rcpt:${receiptId}` : '');
       if (!entryId) return { ok: false, error: 'entry_id is required.' };
 
       if (payload.action === 'no_receipt_needed') {
