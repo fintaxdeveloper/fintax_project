@@ -3170,16 +3170,45 @@ Return ONLY JSON: { "results": [ { "id": 0, "gegenkonto": "....", "confidence": 
       expected: 'alle ≤ 60 Zeichen',
     });
 
-    const badAccountRows = parsedRows.filter(
-      (r) => !/^\d{4,5}$/.test(r.konto) || !/^\d{4,5}$/.test(r.gegenkonto)
-    );
+    // Every account must exist in the SKR03 chart (data/skr03_accounts.json) or be a Personenkonto.
+    // unknown -> FAIL (blocks export); extended (not in the standard chart, e.g. 1361) -> WARN:
+    // the account must be created in the Agenda Mandant before the import.
+    const unknownAccounts = new Map<string, number[]>();
+    const extendedAccounts = new Map<string, number[]>();
+    for (const r of parsedRows) {
+      for (const acc of [r.konto, r.gegenkonto]) {
+        const status = skr03AccountRules.getAccountStatus(acc, ctx.clientId);
+        const target = status === 'unknown' ? unknownAccounts : status === 'extended' ? extendedAccounts : null;
+        if (!target) continue;
+        const key = acc || '(leer)';
+        if (!target.has(key)) target.set(key, []);
+        target.get(key)!.push(r.rowNum);
+      }
+    }
+    const fmtAccs = (m: Map<string, number[]>) =>
+      Array.from(m.entries())
+        .slice(0, 8)
+        .map(([acc, rowsNo]) => `${acc} (Zeile ${rowsNo.slice(0, 3).join(', ')})`)
+        .join(' ; ');
+    const accountStatus = unknownAccounts.size > 0 ? 'FAIL' : extendedAccounts.size > 0 ? 'WARN' : 'PASS';
     checks.push({
       id: 'CSV_SACHKONTEN_VALID',
       label: 'CSV-Prüfung: Alle Konten gültige SKR03/Personenkonten',
-      status: badAccountRows.length === 0 ? 'PASS' : 'FAIL',
+      status: accountStatus,
       critical: true,
-      value: badAccountRows.length === 0 ? 'OK' : `${badAccountRows.length} ungültig`,
-      expected: 'alle gültige 4-/5-stellige Konten',
+      value:
+        accountStatus === 'PASS'
+          ? 'OK'
+          : unknownAccounts.size > 0
+            ? `${unknownAccounts.size} Konto/Konten nicht im SKR03`
+            : `${extendedAccounts.size} Konto/Konten außerhalb SKR03-Standard`,
+      expected: 'alle Konten im SKR03-Kontenrahmen oder Personenkonten 10000–99999',
+      hint:
+        unknownAccounts.size > 0
+          ? `Nicht im SKR03: ${fmtAccs(unknownAccounts)}`
+          : extendedAccounts.size > 0
+            ? `Nicht im SKR03-Standard, vor dem Import in Agenda anlegen: ${fmtAccs(extendedAccounts)}`
+            : undefined,
     });
 
     // 7. STEP 3 Requirement 3: SKR03 account-code validation (S/R forbidden, AM/AV empty BU, V opening only, Legal form)
@@ -3191,7 +3220,7 @@ Return ONLY JSON: { "results": [ { "id": 0, "gegenkonto": "....", "confidence": 
     const skr03RulesOk = skr03Violations.length === 0;
     checks.push({
       id: 'CSV_SKR03_RULES',
-      label: 'CSV-Prüfung: SKR03-Kontenregeln (kein S/R, AM/AV ohne BU, Rechtsform)',
+      label: 'CSV-Prüfung: SKR03-Kontenregeln (kein S/R, AM/AV ohne BU, BU passt zum Konto, Rechtsform)',
       status: skr03RulesOk ? 'PASS' : 'FAIL',
       critical: true,
       value: skr03RulesOk ? `OK (${parsedRows.length} Zeilen)` : `${skr03Violations.length} Verstoß/Verstöße`,

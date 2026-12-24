@@ -11,6 +11,35 @@ export type Skr03FunctionCode = 'S' | 'AM' | 'AV' | 'F' | 'R' | 'V';
 export interface Skr03AccountEntry {
   name: string;
   code: Skr03FunctionCode;
+  /** All DATEV function codes of the account when it has more than one (e.g. 3736: S + AV). */
+  codes?: Skr03FunctionCode[];
+  /** true = account is in the official SKR03 chart (data/skr03_accounts.json, standard list). */
+  standard?: boolean;
+  /** Extra DATEV markers from the chart (K, U, UK), kept for information only. */
+  flags?: string;
+}
+
+/** Where an account number comes from (used by the post-CSV account check). */
+export type Skr03AccountStatus = 'personenkonto' | 'standard' | 'extended' | 'unknown';
+
+function hasCode(info: Skr03AccountEntry | null | undefined, code: Skr03FunctionCode): boolean {
+  if (!info) return false;
+  if (info.code === code) return true;
+  return Array.isArray(info.codes) && info.codes.includes(code);
+}
+
+/** DATEV BU keys: Vorsteuer (input VAT) and Umsatzsteuer (output VAT). */
+const VORSTEUER_BU = new Set(['7', '8', '9']);
+const UMSATZSTEUER_BU = new Set(['2', '3', '5']);
+
+function accountClass(acc: string): number | null {
+  return /^\d{4}$/.test(acc) ? parseInt(acc[0], 10) : null;
+}
+
+function isFinanzkonto(acc: string): boolean {
+  if (!/^\d{4}$/.test(acc)) return false;
+  const n = parseInt(acc, 10);
+  return (n >= 1000 && n <= 1299) || n === 1360 || n === 1361;
 }
 
 export interface AutoPersonenkonto {
@@ -209,6 +238,30 @@ export const skr03AccountRules = {
     }
 
     return null;
+  },
+
+  /**
+   * Is the account a real SKR03 account?
+   *  - personenkonto: 5-digit Debitor/Kreditor
+   *  - standard: in the official SKR03 chart
+   *  - extended: not in the standard chart, but known to FinTax (older chart entry,
+   *    client override or EXTF template list) -> must exist in the Agenda Mandant
+   *  - unknown: not an SKR03 account at all
+   */
+  getAccountStatus(account: string, clientId?: string): Skr03AccountStatus {
+    const raw = (account || '').trim();
+    if (/^\d{5}$/.test(raw)) {
+      const n = parseInt(raw, 10);
+      return n >= 10000 ? 'personenkonto' : 'unknown';
+    }
+    if (!/^\d{4}$/.test(raw)) return 'unknown';
+    const baseEntry = loadBaseChart()[raw];
+    if (baseEntry && baseEntry.standard !== false) return 'standard';
+    if (baseEntry) return 'extended';
+    const overrides = loadClientOverrides(clientId);
+    if (overrides[raw]) return 'extended';
+    if (getOfficialMap().has(raw)) return 'extended';
+    return 'unknown';
   },
 
   getAccountName(account: string, clientId?: string): string | undefined {
@@ -453,10 +506,10 @@ export const skr03AccountRules = {
       const kontoInfo = this.getAccountInfo(item.konto, clientId);
       const gegenInfo = this.getAccountInfo(item.gegenkonto, clientId);
       if (
-        kontoInfo?.code === 'AM' ||
-        kontoInfo?.code === 'AV' ||
-        gegenInfo?.code === 'AM' ||
-        gegenInfo?.code === 'AV'
+        hasCode(kontoInfo, 'AM') ||
+        hasCode(kontoInfo, 'AV') ||
+        hasCode(gegenInfo, 'AM') ||
+        hasCode(gegenInfo, 'AV')
       ) {
         item.buCode = '';
       }
@@ -494,12 +547,12 @@ export const skr03AccountRules = {
       const gInfo = this.getAccountInfo(r.gegenkonto, clientId);
 
       // 1. Never book directly on S or R accounts (1400, 1600, 1576, 1776 ...)
-      if (kInfo && (kInfo.code === 'S' || kInfo.code === 'R')) {
+      if (kInfo && (hasCode(kInfo, 'S') || hasCode(kInfo, 'R'))) {
         violations.push(
           `Zeile ${r.rowNum}: Konto ${r.konto} (${kInfo.name}) ist Typ "${kInfo.code}" — Direktbuchung verboten`
         );
       }
-      if (gInfo && (gInfo.code === 'S' || gInfo.code === 'R')) {
+      if (gInfo && (hasCode(gInfo, 'S') || hasCode(gInfo, 'R'))) {
         violations.push(
           `Zeile ${r.rowNum}: Gegenkonto ${r.gegenkonto} (${gInfo.name}) ist Typ "${gInfo.code}" — Direktbuchung verboten`
         );
@@ -507,14 +560,38 @@ export const skr03AccountRules = {
 
       // 2. AM/AV accounts (8400, 8125, 3400, 1718 ...): BU code must be empty
       if (r.buCode && r.buCode.trim() !== '') {
-        if (kInfo && (kInfo.code === 'AM' || kInfo.code === 'AV')) {
+        if (kInfo && (hasCode(kInfo, 'AM') || hasCode(kInfo, 'AV'))) {
           violations.push(
             `Zeile ${r.rowNum}: Automatikkonto ${r.konto} (${kInfo.code}) hat BU-Schlüssel "${r.buCode}" (muss leer sein)`
           );
         }
-        if (gInfo && (gInfo.code === 'AM' || gInfo.code === 'AV')) {
+        if (gInfo && (hasCode(gInfo, 'AM') || hasCode(gInfo, 'AV'))) {
           violations.push(
             `Zeile ${r.rowNum}: Automatikkonto ${r.gegenkonto} (${gInfo.code}) hat BU-Schlüssel "${r.buCode}" (muss leer sein)`
+          );
+        }
+      }
+
+      // 2b. BU key must fit the account type
+      const bu = (r.buCode || '').trim();
+      if (bu) {
+        const kc = accountClass(r.konto);
+        const gc = accountClass(r.gegenkonto);
+        if (VORSTEUER_BU.has(bu) && (kc === 8 || gc === 8)) {
+          const acc = kc === 8 ? r.konto : r.gegenkonto;
+          violations.push(
+            `Zeile ${r.rowNum}: Vorsteuer-BU "${bu}" auf Erlöskonto ${acc} — Erlöse brauchen Umsatzsteuer, nicht Vorsteuer`
+          );
+        }
+        if (UMSATZSTEUER_BU.has(bu) && (kc === 3 || kc === 4 || gc === 3 || gc === 4)) {
+          const acc = kc === 3 || kc === 4 ? r.konto : r.gegenkonto;
+          violations.push(
+            `Zeile ${r.rowNum}: Umsatzsteuer-BU "${bu}" auf Aufwandskonto ${acc} — Aufwand braucht Vorsteuer, nicht Umsatzsteuer`
+          );
+        }
+        if (isFinanzkonto(r.konto) && isFinanzkonto(r.gegenkonto)) {
+          violations.push(
+            `Zeile ${r.rowNum}: BU-Schlüssel "${bu}" bei Geldbewegung ${r.konto} ↔ ${r.gegenkonto} (ohne Steuer buchen)`
           );
         }
       }
@@ -523,12 +600,12 @@ export const skr03AccountRules = {
       const isOpeningBooking =
         r.belegdatum === '0101' || /saldenvortrag|eröffnungsbilanz|eb-wert|anfangsbestand/i.test(r.buchungstext || '');
       if (!isOpeningBooking) {
-        if (kInfo?.code === 'V') {
+        if (hasCode(kInfo, 'V')) {
           violations.push(
             `Zeile ${r.rowNum}: Vortragskonto ${r.konto} (V) darf nur in Eröffnungsbuchungen verwendet werden`
           );
         }
-        if (gInfo?.code === 'V') {
+        if (hasCode(gInfo, 'V')) {
           violations.push(
             `Zeile ${r.rowNum}: Vortragskonto ${r.gegenkonto} (V) darf nur in Eröffnungsbuchungen verwendet werden`
           );

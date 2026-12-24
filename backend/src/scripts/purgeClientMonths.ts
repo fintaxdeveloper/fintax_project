@@ -141,6 +141,8 @@ async function main(): Promise<number> {
     ['statement', 'bank', 'kasse'].includes(String((d as any).paymentChannel || ''));
   for (const d of clientDocs) {
     if (fileFilter) {
+      // --file never touches Stammdaten / contracts / payroll: only bookkeeping (bank / receipt) documents
+      if (!isFiBu(d)) continue;
       if (String((d as any).original_filename || '').toLowerCase().includes(fileFilter)) {
         console.log(`  match: ${(d as any).original_filename} | month=${docMonth(d) || '?'} | category=${d.category || '-'}`);
         del.push(d);
