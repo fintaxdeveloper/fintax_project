@@ -11,6 +11,9 @@
 import { pool } from '../services/pgClient.js';
 import { dbService } from '../services/dbService.js';
 import { belegIndexService } from '../services/belegIndexService.js';
+import { googleDriveService } from '../services/googleDriveService.js';
+import { clientRulesService } from '../services/clientRulesService.js';
+import { monthLockService } from '../services/monthLockService.js';
 
 const RECEIPT_TYPES = new Set(['RECEIPT', 'SUPPLIER_INVOICE', 'QA24_PURCHASE', 'QA24_SALE', 'OTHER']);
 
@@ -70,6 +73,28 @@ async function main(): Promise<number> {
       (rec) => rec.year === y && rec.month === m && RECEIPT_TYPES.has(rec.type) && !(rec.paidCash || rec.paidBy === 'bar')
     );
     console.log(`\nBank receipts for ${ym} (what the Receipts tab should show): ${shown.length}`);
+
+    // Export engine view (same filter as exportService monthDocs): why a document is / is not in the CSV month
+    console.log(`\nExport (DATEV CSV) view for ${ym}:`);
+    const lock = monthLockService.getLock(c.id, y, m);
+    console.log(`  Month lock: ${lock ? `LOCKED at ${lock.locked_at} by ${lock.locked_by} (${(lock.bookings || []).length} frozen rows)` : 'none'}`);
+    for (const d of dbService.getAll().filter((x: any) => x.client_id === c.id) as any[]) {
+      const ex = d.extracted_data;
+      const res = ex ? googleDriveService.resolveYearAndMonth(ex.invoice_date, d.original_filename) : null;
+      const inMonth = res && Number(res.year) === y && res.monthNum === m;
+      const folderHit = String(d.relative_path || d.file_path || '').includes(`/${y}/${String(m).padStart(2, '0')}/`);
+      if (!inMonth && !folderHit) continue;
+      const nb = Array.isArray(ex?.bookings) ? ex.bookings.length : 0;
+      const why: string[] = [];
+      if (d.is_duplicate) why.push('is_duplicate');
+      if (!ex) why.push('no extracted_data');
+      else if (!(Number(ex.total_amount) > 0 || nb > 0)) why.push('no amount/bookings');
+      if (ex && clientRulesService.isForeignClient(c.id, `${d.original_filename || ''} ${ex.supplier_name || ''}`)) why.push('foreign-client keyword');
+      if (!inMonth) why.push(`date resolves to ${res ? `${res.year}-${res.monthNum}` : '?'} (invoice_date=${ex?.invoice_date || '-'})`);
+      console.log(
+        `  - ${d.original_filename} | type=${ex?.document_type || '-'} | slot=${d.uploadSlot || '-'} | channel=${d.paymentChannel || '-'} | bookings=${nb} | total=${ex?.total_amount ?? '-'} | ${why.length ? 'NOT IN EXPORT: ' + why.join(', ') : 'IN EXPORT'}`
+      );
+    }
   }
   return 0;
 }
