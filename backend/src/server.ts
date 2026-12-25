@@ -32,6 +32,7 @@ import { tenantService, tenantContext } from './services/tenantService.js';
 import { clientTodoService } from './services/clientTodoService.js';
 import { clientCrmService } from './services/clientCrmService.js';
 import { clientCalendarService } from './services/clientCalendarService.js';
+import { googleCalendarService, GOOGLE_EVENT_PREFIX } from './services/googleCalendarService.js';
 import { driveDeletionWatcher } from './services/driveDeletionWatcher.js';
 import { adminContractsQueueService } from './services/adminContractsQueueService.js';
 import { adminCorrespondenceQueueService } from './services/adminCorrespondenceQueueService.js';
@@ -157,7 +158,7 @@ app.use(
 app.use(express.json({ limit: '10mb' }));
 
 // Global JWT Protection: every /api route requires authentication except login/OTP/health/public avatars/cash-categories
-const PUBLIC_API_PATHS = new Set(['/health', '/auth/login', '/auth/verify-otp', '/auth/resend-otp', '/auth/refresh', '/auth/logout', '/cash-categories']);
+const PUBLIC_API_PATHS = new Set(['/health', '/auth/login', '/auth/verify-otp', '/auth/resend-otp', '/auth/refresh', '/auth/logout', '/cash-categories', '/gcal/callback']);
 app.use('/api', (req: AuthenticatedRequest, res, next) => {
   if (PUBLIC_API_PATHS.has(req.path) || req.path.startsWith('/auth/avatar/')) return next();
   return requireAuth(req, res, next);
@@ -6957,6 +6958,9 @@ app.post('/api/admin/calendar', async (req, res) => {
 
 app.patch('/api/admin/calendar/:id', async (req, res) => {
   try {
+    if (String(req.params.id || '').startsWith(GOOGLE_EVENT_PREFIX)) {
+      return res.status(400).json({ ok: false, error: 'This entry comes from Google Calendar – please change it in Google Calendar.' });
+    }
     const result = await clientCalendarService.updateEvent(String(req.params.id || ''), req.body || {});
     if (!result.ok) return res.status(400).json(result);
     return res.json(result);
@@ -6967,6 +6971,9 @@ app.patch('/api/admin/calendar/:id', async (req, res) => {
 
 app.delete('/api/admin/calendar/:id', async (req, res) => {
   try {
+    if (String(req.params.id || '').startsWith(GOOGLE_EVENT_PREFIX)) {
+      return res.status(400).json({ ok: false, error: 'This entry comes from Google Calendar – please delete it in Google Calendar.' });
+    }
     const deleted = await clientCalendarService.deleteEventById(String(req.params.id || ''));
     if (!deleted) return res.status(404).json({ ok: false, error: 'Appointment not found' });
     return res.json({ ok: true });
@@ -6988,6 +6995,65 @@ app.post('/api/admin/calendar/:id/respond', async (req, res) => {
   } catch (err: any) {
     return res.status(500).json({ ok: false, error: err?.message || 'Failed to respond to request' });
   }
+});
+
+// ==========================================
+// --- GOOGLE CALENDAR (two-way sync per staff member) ---
+// ==========================================
+const gcalStaffOnly = requireRole('ADMIN', 'STAFF');
+
+app.get('/api/gcal/status', gcalStaffOnly, (req: AuthenticatedRequest, res) => {
+  return res.json({ ok: true, ...googleCalendarService.status(String(req.user!.id)) });
+});
+
+app.get('/api/gcal/connect-url', gcalStaffOnly, (req: AuthenticatedRequest, res) => {
+  try {
+    const url = googleCalendarService.authUrl({ id: String(req.user!.id), name: String(req.user!.name || '') });
+    return res.json({ ok: true, url });
+  } catch (err: any) {
+    return res.status(400).json({ ok: false, error: err?.message || 'Google Calendar is not set up.' });
+  }
+});
+
+// Google redirects the browser here (no FinTax login header) – the signed "state" says who it is.
+app.get('/api/gcal/callback', async (req, res) => {
+  const esc = (t: string) => String(t || '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c] as string));
+  let result: { ok: boolean; error?: string; email?: string };
+  if (req.query.error) {
+    result = { ok: false, error: req.query.error === 'access_denied' ? 'Access was not allowed in Google.' : String(req.query.error) };
+  } else {
+    try {
+      result = await googleCalendarService.handleCallback(String(req.query.code || ''), String(req.query.state || ''));
+    } catch (err: any) {
+      result = { ok: false, error: err?.message || 'Google sign-in failed.' };
+    }
+  }
+  const msg = JSON.stringify({ type: 'fintax-gcal', ok: result.ok, error: result.error || null, email: result.email || null });
+  res.setHeader('Content-Type', 'text/html; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-store');
+  return res.send(`<!DOCTYPE html><html><head><meta charset="utf-8"><title>FinTax · Google Calendar</title></head>
+<body style="font-family:system-ui,sans-serif;padding:2rem;color:#0f172a">
+<h2>${result.ok ? '✅ Google Calendar connected' : '❌ Google Calendar not connected'}</h2>
+<p>${result.ok ? esc(result.email || '') : esc(result.error || '')}</p>
+<p>You can close this window.</p>
+<script>
+try { if (window.opener) { window.opener.postMessage(${msg.replace(/</g, '\\u003c')}, '*'); setTimeout(function(){ window.close(); }, 1200); } } catch (e) {}
+</script>
+</body></html>`);
+});
+
+app.post('/api/gcal/disconnect', gcalStaffOnly, async (req: AuthenticatedRequest, res) => {
+  try {
+    const r = await googleCalendarService.disconnect(String(req.user!.id));
+    return res.json(r);
+  } catch (err: any) {
+    return res.status(500).json({ ok: false, error: err?.message || 'Disconnect failed' });
+  }
+});
+
+app.post('/api/gcal/sync', gcalStaffOnly, async (req: AuthenticatedRequest, res) => {
+  const r = await googleCalendarService.syncNow(String(req.user!.id));
+  return res.status(r.ok ? 200 : 400).json(r);
 });
 
 // ==========================================
@@ -8904,6 +8970,17 @@ app.listen(PORT, async () => {
   await clientTodoService.initTables();
   await clientCrmService.initTables();
   await clientCalendarService.initTables();
+  // Google Calendar: FinTax -> Google on every save/delete, Google -> FinTax on a timer
+  googleCalendarService.attachCalendar({
+    loadAllEvents: () => clientCalendarService.loadAllEvents(),
+    saveFromGoogle: (ev) => clientCalendarService.persistEvent(ev, { silent: true }),
+    deleteFromGoogle: async (id) => {
+      await clientCalendarService.deleteEventById(id, { silent: true });
+    },
+  });
+  clientCalendarService.onEventSaved((ev) => googleCalendarService.onEventSaved(ev));
+  clientCalendarService.onEventDeleted((id) => googleCalendarService.onEventDeleted(id));
+  googleCalendarService.start();
   // Google Drive -> FinTax: client folder deleted in Drive => client deleted here (GDRIVE_DELETE_SYNC=on)
   driveDeletionWatcher.start();
   await adminContractsQueueService.initTables();

@@ -67,6 +67,30 @@ export interface CalendarEventView extends CalendarEventRecord {
 
 let calendarTableInitialized = false;
 
+// Listeners (Google Calendar sync): called after a FinTax appointment was saved or deleted.
+type SavedListener = (ev: CalendarEventRecord) => void;
+type DeletedListener = (id: string) => void;
+const savedListeners: SavedListener[] = [];
+const deletedListeners: DeletedListener[] = [];
+function emitSaved(ev: CalendarEventRecord): void {
+  for (const fn of savedListeners) {
+    try {
+      fn(ev);
+    } catch (err: any) {
+      console.warn('[ClientCalendar] listener failed:', err?.message || err);
+    }
+  }
+}
+function emitDeleted(id: string): void {
+  for (const fn of deletedListeners) {
+    try {
+      fn(id);
+    } catch (err: any) {
+      console.warn('[ClientCalendar] listener failed:', err?.message || err);
+    }
+  }
+}
+
 function getCalendarCacheFilePath(): string {
   const dir = getVaultDir();
   if (!fs.existsSync(dir)) {
@@ -183,7 +207,16 @@ export const clientCalendarService = {
     return local;
   },
 
-  async persistEvent(ev: CalendarEventRecord): Promise<void> {
+  onEventSaved(fn: SavedListener): void {
+    savedListeners.push(fn);
+  },
+
+  onEventDeleted(fn: DeletedListener): void {
+    deletedListeners.push(fn);
+  },
+
+  /** opts.silent: change came from Google Calendar -> do not notify the listeners (no echo back) */
+  async persistEvent(ev: CalendarEventRecord, opts: { silent?: boolean } = {}): Promise<void> {
     ev.updated_at = new Date().toISOString();
     const list = loadLocalCalendarStore();
     const idx = list.findIndex((x) => x.id === ev.id);
@@ -206,20 +239,23 @@ export const clientCalendarService = {
     } catch {
       // local store persisted
     }
+    if (!opts.silent) emitSaved(ev);
   },
 
-  async deleteEventById(id: string): Promise<boolean> {
+  async deleteEventById(id: string, opts: { silent?: boolean } = {}): Promise<boolean> {
     const list = loadLocalCalendarStore();
     const filtered = list.filter((x) => x.id !== id);
-    if (filtered.length === list.length) return false;
-    saveLocalCalendarStore(filtered);
-
+    let deletedInDb = false;
     try {
-      await Promise.race([
+      const r: any = await Promise.race([
         pool.query(`DELETE FROM calendar_events WHERE id = $1`, [id]),
         new Promise((_, reject) => setTimeout(() => reject(new Error('DB delete timeout')), 2000)),
       ]);
+      deletedInDb = (r?.rowCount || 0) > 0;
     } catch {}
+    if (filtered.length === list.length && !deletedInDb) return false;
+    if (filtered.length !== list.length) saveLocalCalendarStore(filtered);
+    if (!opts.silent) emitDeleted(id);
     return true;
   },
 

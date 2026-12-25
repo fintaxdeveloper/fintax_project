@@ -10,6 +10,7 @@ import {
 import { useAuth } from '../context/AuthContext';
 import { useSnackbar } from '../context/SnackbarContext';
 import type { Language } from '../translations';
+import GoogleCalendarConnect from './GoogleCalendarConnect';
 
 const API_BASE =
   typeof window !== 'undefined' &&
@@ -329,7 +330,7 @@ export const AdminCalendarPanel: React.FC<{
   };
 
   const openEditModal = (ev: CalendarEventView) => {
-    if (ev.masked_busy) return;
+    if (ev.masked_busy || ev.id.startsWith('gcal_')) return;
     setEditingId(ev.id);
     setFormTitle(ev.title);
     {
@@ -546,6 +547,8 @@ export const AdminCalendarPanel: React.FC<{
             </div>
           </div>
 
+          <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+          <GoogleCalendarConnect isDe={isDe} onSynced={() => loadCalendar()} />
           <button
             type="button"
             onClick={() => openNewModal()}
@@ -566,6 +569,7 @@ export const AdminCalendarPanel: React.FC<{
             <Plus size={15} />
             <span>{isDe ? 'Termin' : 'Appointment'}</span>
           </button>
+          </div>
         </div>
 
         {/* Row 2: < Today > + Week Range + Week/Month/List + People Filter Chips */}
@@ -731,7 +735,12 @@ export const AdminCalendarPanel: React.FC<{
                   CRM
                 </button>
               )}
-              {!selectedEvent.masked_busy && (
+              {selectedEvent.id.startsWith('gcal_') && !selectedEvent.masked_busy && (
+                <span style={{ fontSize: '0.74rem', color: '#64748b', fontWeight: 700 }}>
+                  {isDe ? 'Aus Google Kalender – dort ändern' : 'From Google Calendar – change it there'}
+                </span>
+              )}
+              {!selectedEvent.masked_busy && !selectedEvent.id.startsWith('gcal_') && (
                 <>
                   <button
                     type="button"
