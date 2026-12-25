@@ -44,6 +44,8 @@ export interface GoogleCalendarConnection {
   connected_at: string;
   last_sync_at?: string;
   last_error?: string | null;
+  /** last failed FinTax -> Google write (kept until a later write works) */
+  last_push_error?: string | null;
 }
 
 interface EventLink {
@@ -211,8 +213,18 @@ function isFromGoogle(ev: CalendarEventRecord): boolean {
   return String(ev.id || '').startsWith(GOOGLE_EVENT_PREFIX) || (ev as any).source === 'google';
 }
 
+/** Google refuses events whose end is not after the start ("time range is empty"). */
+function googleTimesFor(ev: CalendarEventRecord): { start: string; end: string } {
+  const startMs = new Date(ev.start_utc).getTime();
+  const endMs = new Date(ev.end_utc || ev.start_utc).getTime();
+  const minutes = Math.max(5, parseInt(String(process.env.APPOINTMENT_DURATION_MINUTES || '60'), 10) || 60);
+  const end = !isNaN(endMs) && endMs > startMs ? endMs : startMs + minutes * 60_000;
+  return { start: new Date(startMs).toISOString(), end: new Date(end).toISOString() };
+}
+
 function googleBody(ev: CalendarEventRecord): any {
   const c = cfg();
+  const times = googleTimesFor(ev);
   const nos = (ev.clients || []).map((x) => x.client_number).filter(Boolean);
   if (!nos.length && ev.client_number) nos.push(ev.client_number);
   const names = (ev.clients || []).map((x) => x.client_name).filter(Boolean);
@@ -230,8 +242,8 @@ function googleBody(ev: CalendarEventRecord): any {
     summary,
     description: lines.join('\n').slice(0, 4000),
     location: c.titleMode === 'full' ? ev.location_or_link || undefined : undefined,
-    start: { dateTime: ev.start_utc, timeZone: 'Europe/Berlin' },
-    end: { dateTime: ev.end_utc || ev.start_utc, timeZone: 'Europe/Berlin' },
+    start: { dateTime: times.start, timeZone: 'Europe/Berlin' },
+    end: { dateTime: times.end, timeZone: 'Europe/Berlin' },
     status: ev.status === 'requested' ? 'tentative' : 'confirmed',
     visibility: ev.is_private ? 'private' : 'default',
     extendedProperties: { private: { fintax_id: ev.id } },
@@ -255,6 +267,7 @@ async function pushOne(conn: GoogleCalendarConnection, ev: CalendarEventRecord):
   }
   if (r.status >= 200 && r.status < 300 && r.data?.id) {
     store.links[k] = { google_event_id: String(r.data.id), google_updated: String(r.data.updated || '') };
+    if (conn.last_push_error) conn.last_push_error = null;
     saveStore();
   } else {
     throw new Error(`Google ${r.status}: ${r.data?.error?.message || 'write failed'}`);
@@ -277,10 +290,16 @@ async function removeOne(conn: GoogleCalendarConnection, eventId: string): Promi
 
 const norm = (s: string) => String(s || '').trim().toLowerCase();
 
-function noteError(conn: GoogleCalendarConnection, err: any): void {
+function noteError(conn: GoogleCalendarConnection, err: any, what = ''): void {
   conn.last_error = String(err?.message || err).slice(0, 300);
   saveStore();
-  console.warn(`[Google Calendar] ${conn.person_name}: ${conn.last_error}`);
+  console.warn(`[Google Calendar] ${conn.person_name}${what ? ` (${what})` : ''}: ${conn.last_error}`);
+}
+
+function notePushError(conn: GoogleCalendarConnection, ev: CalendarEventRecord, err: any): void {
+  conn.last_push_error = `"${String(ev.title || ev.id).slice(0, 60)}": ${String(err?.message || err).slice(0, 200)}`;
+  saveStore();
+  console.warn(`[Google Calendar] ${conn.person_name}: could not send ${conn.last_push_error}`);
 }
 
 async function onEventSaved(ev: CalendarEventRecord): Promise<void> {
@@ -292,7 +311,7 @@ async function onEventSaved(ev: CalendarEventRecord): Promise<void> {
       if (people.has(norm(conn.person_name))) await pushOne(conn, ev);
       else await removeOne(conn, ev.id); // person was taken off the appointment
     } catch (err) {
-      noteError(conn, err);
+      notePushError(conn, ev, err);
     }
   }
 }
@@ -382,7 +401,8 @@ async function pullOne(conn: GoogleCalendarConnection): Promise<{ updated: numbe
       }
       const t = googleTimes(item);
       if (!t) continue;
-      const changedTime = t.start !== new Date(ev.start_utc).toISOString() || t.end !== new Date(ev.end_utc).toISOString();
+      const sent = googleTimesFor(ev);
+      const changedTime = t.start !== sent.start || t.end !== sent.end;
       link.google_updated = String(item.updated || '');
       if (changedTime) {
         const moved = { ...ev, start_utc: t.start, end_utc: t.end, updated_at: nowIso };
@@ -396,7 +416,7 @@ async function pullOne(conn: GoogleCalendarConnection): Promise<{ updated: numbe
           try {
             await pushOne(other, moved);
           } catch (err) {
-            noteError(other, err);
+            notePushError(other, moved, err);
           }
         }
       }
@@ -477,9 +497,10 @@ async function pushUpcomingFor(conn: GoogleCalendarConnection): Promise<number> 
     try {
       await pushOne(conn, ev);
       n++;
-    } catch (err) {
-      noteError(conn, err);
-      break;
+    } catch (err: any) {
+      notePushError(conn, ev, err);
+      // access gone -> stop; any other problem only skips this one appointment
+      if (err?.code === 'invalid_grant') break;
     }
   }
   return n;
@@ -540,7 +561,7 @@ export const googleCalendarService = {
       google_email: conn?.google_email,
       person_name: conn?.person_name,
       last_sync_at: conn?.last_sync_at,
-      last_error: conn?.last_error ?? null,
+      last_error: conn?.last_error || conn?.last_push_error || null,
       title_mode: cfg().titleMode,
     };
   },
