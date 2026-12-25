@@ -5,6 +5,7 @@ import { useAuth } from '../context/AuthContext';
 import { useSnackbar } from '../context/SnackbarContext';
 import { openAuthenticatedFileInNewTab } from '../utils/authFile';
 import AdminClientLedgerModal from './AdminClientLedgerModal';
+import SearchableClientSelect from './SearchableClientSelect';
 
 const API_BASE =
   typeof window !== 'undefined' &&
@@ -980,15 +981,14 @@ export const AdminInvoicesPanel: React.FC<{
         <h3 style={{ margin: 0, fontSize: '1rem', fontWeight: 800, color: '#0f172a' }}>{isDe ? 'Neue Rechnung' : 'New invoice'}</h3>
         <label style={{ fontSize: '0.75rem', fontWeight: 700, color: '#475569' }}>
           {isDe ? 'Mandant' : 'Client'}
-          <select value={formClient} onChange={(e) => setFormClient(e.target.value)} style={{ ...inputStyle, marginTop: 4 }}>
-            <option value="">{isDe ? '— Mandant wählen —' : '— Choose client —'}</option>
-            {clients.map((c) => (
-              <option key={c.id} value={c.id}>
-                {c.client_number ? `${c.client_number} · ` : ''}
-                {c.name}
-              </option>
-            ))}
-          </select>
+          <SearchableClientSelect
+            clients={clients}
+            value={formClient}
+            onChange={setFormClient}
+            placeholder={isDe ? 'Mandant suchen: Name oder Nr.' : 'Search client: name or no.'}
+            noResultsText={isDe ? 'Kein Mandant gefunden' : 'No client found'}
+            style={{ marginTop: 4 }}
+          />
         </label>
         <label style={{ fontSize: '0.75rem', fontWeight: 700, color: '#475569' }}>
           {isDe ? 'Leistung' : 'Service'}

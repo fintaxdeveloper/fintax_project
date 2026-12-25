@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowRight,
@@ -7,6 +7,7 @@ import {
   FileText,
   Mail,
   MessageCircle,
+  MessageSquare,
   Phone,
   Plus,
   Receipt,
@@ -19,6 +20,7 @@ import { useAuth } from '../context/AuthContext';
 import { useSnackbar } from '../context/SnackbarContext';
 import { openAuthenticatedFileInNewTab } from '../utils/authFile';
 import type { Language } from '../translations';
+import ClientChatModal, { MESSAGES_CHANGED_EVENT } from './ClientChatModal';
 
 const API_BASE =
   typeof window !== 'undefined' &&
@@ -118,7 +120,16 @@ export const AdminCrmPanel: React.FC<{
 
   const [clients, setClients] = useState<CrmClientListItem[]>([]);
   const [search, setSearch] = useState('');
-  const [selectedClientId, setSelectedClientId] = useState<string>('');
+  const [selectedClientId, setSelectedClientIdState] = useState<string>('');
+  // The client that must be shown. A ref (not state), so a list reload that finishes late
+  // never falls back to the first client while another client was asked for.
+  const selectedRef = useRef<string>('');
+  const setSelectedClientId = (cid: string) => {
+    selectedRef.current = cid;
+    setSelectedClientIdState(cid);
+  };
+  const [chatOpen, setChatOpen] = useState(false);
+  const [chatUnread, setChatUnread] = useState(0);
   const [detail, setDetail] = useState<CrmClientDetailResponse | null>(null);
   const [loadingList, setLoadingList] = useState(true);
   const [loadingDetail, setLoadingDetail] = useState(false);
@@ -162,6 +173,7 @@ export const AdminCrmPanel: React.FC<{
   const [apptChannel, setApptChannel] = useState('Phone');
 
   const loadClientList = async (pickClientId?: string) => {
+    if (pickClientId) selectedRef.current = pickClientId;
     setLoadingList(true);
     try {
       const res = await fetch(`${API_BASE}/admin/crm`, {
@@ -173,7 +185,7 @@ export const AdminCrmPanel: React.FC<{
         setClients(list);
         if (onDueBadgeChange) onDueBadgeChange(data.due_followups_total || 0);
 
-        const targetId = pickClientId || selectedClientId;
+        const targetId = pickClientId || selectedRef.current;
         if (targetId && list.some((c) => c.client_id === targetId || c.client_number === targetId)) {
           const matched = list.find((c) => c.client_id === targetId || c.client_number === targetId)!;
           setSelectedClientId(matched.client_id);
@@ -191,12 +203,15 @@ export const AdminCrmPanel: React.FC<{
   };
 
   const loadDetail = async (cid: string) => {
+    selectedRef.current = cid;
     setLoadingDetail(true);
     try {
       const res = await fetch(`${API_BASE}/admin/crm/${encodeURIComponent(cid)}`, {
         headers: token ? { Authorization: `Bearer ${token}` } : {},
       });
       const data = await res.json();
+      // another client was chosen while this one was loading -> ignore this answer
+      if (selectedRef.current && selectedRef.current !== cid) return;
       if (res.ok && data.ok) {
         setDetail(data);
         if (data.contacts?.length > 0) {
@@ -216,10 +231,42 @@ export const AdminCrmPanel: React.FC<{
     if (initialClientId) {
       loadClientList(initialClientId);
       if (onClearInitialClient) onClearInitialClient();
-    } else {
+    } else if (!selectedRef.current) {
+      // first open without a client; after "clear initial client" the chosen client stays
       loadClientList();
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [initialClientId]);
+
+  // unread app messages of the open client (badge on the "Message" button)
+  const loadChatUnread = async (cid: string) => {
+    try {
+      const res = await fetch(`${API_BASE}/admin/messages/threads`, {
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+      });
+      const data = await res.json();
+      if (res.ok && data.ok && selectedRef.current === cid) {
+        const t = (data.threads || []).find((x: any) => x.client_id === cid);
+        setChatUnread(Number(t?.unread) || 0);
+      }
+    } catch {
+      // badge only
+    }
+  };
+  useEffect(() => {
+    const cid = detail?.client_id;
+    if (!cid) return;
+    setChatUnread(0);
+    loadChatUnread(cid);
+    const onChange = () => loadChatUnread(cid);
+    window.addEventListener(MESSAGES_CHANGED_EVENT, onChange);
+    const t = window.setInterval(onChange, 20000);
+    return () => {
+      window.removeEventListener(MESSAGES_CHANGED_EVENT, onChange);
+      window.clearInterval(t);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [detail?.client_id]);
 
   const openActionModal = (
     type: 'call' | 'email' | 'whatsapp' | 'note' | 'followup' | 'contact' | 'appointment'
@@ -560,6 +607,16 @@ export const AdminCrmPanel: React.FC<{
                 style={{ display: 'inline-flex', alignItems: 'center', gap: 6, padding: '0.48rem 0.9rem', borderRadius: 8, border: '1px solid #fecaca', background: '#fef2f2', color: '#b91c1c', fontWeight: 800, fontSize: '0.8rem', cursor: 'pointer' }}
               >
                 <BellRing size={14} /> {isDe ? 'Wiedervorlage' : 'Follow-up'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setChatOpen(true)}
+                style={{ display: 'inline-flex', alignItems: 'center', gap: 6, padding: '0.48rem 0.9rem', borderRadius: 8, border: '1px solid #99f6e4', background: '#f0fdfa', color: '#0f766e', fontWeight: 800, fontSize: '0.8rem', cursor: 'pointer' }}
+              >
+                <MessageSquare size={14} /> {isDe ? 'Nachricht' : 'Message'}
+                {chatUnread > 0 && (
+                  <span style={{ background: '#dc2626', color: '#ffffff', borderRadius: 999, padding: '0 7px', fontSize: '0.7rem', fontWeight: 800 }}>{chatUnread}</span>
+                )}
               </button>
             </div>
           </div>
@@ -1129,6 +1186,18 @@ export const AdminCrmPanel: React.FC<{
             </form>
           </div>
         </div>
+      )}
+      {chatOpen && detail && (
+        <ClientChatModal
+          isDe={isDe}
+          clientId={detail.client_id}
+          clientName={detail.name}
+          clientNumber={detail.client_number}
+          onClose={() => {
+            setChatOpen(false);
+            loadChatUnread(detail.client_id);
+          }}
+        />
       )}
     </div>
   );

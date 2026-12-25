@@ -3,6 +3,7 @@ import { ChevronLeft, MessageSquare, RefreshCw, Search, Send } from 'lucide-reac
 import { useAuth } from '../context/AuthContext';
 import { useSnackbar } from '../context/SnackbarContext';
 import type { Language } from '../translations';
+import { notifyMessagesChanged } from './ClientChatModal';
 
 const API_BASE =
   typeof window !== 'undefined' &&
@@ -88,6 +89,7 @@ export const AdminMessagesPanel: React.FC<{ lang: Language }> = ({ lang }) => {
         if (list.some((m) => m.sender === 'client' && !m.read_at)) {
           await fetch(`${API_BASE}/messages/read`, { method: 'POST', headers: headers(true), body: JSON.stringify({ client_id: clientId }) });
           loadThreads(true);
+          notifyMessagesChanged();
         }
       } else if (!silent) {
         error(data.error || 'Failed to load chat');
@@ -143,6 +145,7 @@ export const AdminMessagesPanel: React.FC<{ lang: Language }> = ({ lang }) => {
       setDraft('');
       setMessages((m) => [...m, data.message]);
       loadThreads(true);
+      notifyMessagesChanged();
     } catch (e: any) {
       error(e?.message || (isDe ? 'Nachricht konnte nicht gesendet werden.' : 'Message could not be sent.'));
     } finally {

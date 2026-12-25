@@ -1,5 +1,7 @@
-import React from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useAuth } from '../context/AuthContext';
+import { useSnackbar } from '../context/SnackbarContext';
+import { MESSAGES_CHANGED_EVENT } from './ClientChatModal';
 import type { Language } from '../translations';
 import fintaxLogo from '../assets/fintax_logo.jpeg';
 import {
@@ -60,7 +62,58 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onClientTabChange,
   pendingReviewCount = 0,
 }) => {
-  const { user, activePortal, logout } = useAuth();
+  const { user, activePortal, logout, token } = useAuth();
+  const { info } = useSnackbar();
+
+  // Unread client messages (admin portal): badge on "Messages" + a notice when a new one arrives.
+  const [unreadMessages, setUnreadMessages] = useState(0);
+  const lastUnreadRef = useRef<number | null>(null);
+  const isAdminPortal = activePortal === 'ADMIN' && !!user;
+  useEffect(() => {
+    if (!isAdminPortal || !token) {
+      setUnreadMessages(0);
+      lastUnreadRef.current = null;
+      return;
+    }
+    const apiBase =
+      window.location.hostname !== 'localhost' && window.location.hostname !== '127.0.0.1'
+        ? '/api'
+        : 'http://localhost:5000/api';
+    let stopped = false;
+    const load = async () => {
+      try {
+        const res = await fetch(`${apiBase}/admin/messages/threads`, { headers: { Authorization: `Bearer ${token}` } });
+        const data = await res.json();
+        if (stopped || !res.ok || !data.ok) return;
+        const threads: Array<{ unread?: number; client_name?: string }> = data.threads || [];
+        const total = threads.reduce((sum, t) => sum + (Number(t.unread) || 0), 0);
+        const prev = lastUnreadRef.current;
+        if (prev !== null && total > prev) {
+          const from = threads.filter((t) => (Number(t.unread) || 0) > 0).map((t) => t.client_name).filter(Boolean);
+          info(
+            lang === 'de'
+              ? `Neue Nachricht${from.length ? ` von ${from.slice(0, 2).join(', ')}` : ''}`
+              : `New message${from.length ? ` from ${from.slice(0, 2).join(', ')}` : ''}`,
+            lang === 'de' ? 'Nachrichten' : 'Messages'
+          );
+        }
+        lastUnreadRef.current = total;
+        setUnreadMessages(total);
+      } catch {
+        // badge only – try again next round
+      }
+    };
+    load();
+    const timer = window.setInterval(load, 20000);
+    const onChange = () => load();
+    window.addEventListener(MESSAGES_CHANGED_EVENT, onChange);
+    return () => {
+      stopped = true;
+      window.clearInterval(timer);
+      window.removeEventListener(MESSAGES_CHANGED_EVENT, onChange);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isAdminPortal, token, lang]);
 
   if (!user) return null;
 
@@ -305,6 +358,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
               label={lang === 'de' ? 'Nachrichten' : 'Messages'}
               active={adminTab === 'MESSAGES'}
               collapsed={collapsed}
+              badge={unreadMessages > 0 ? unreadMessages : undefined}
+              badgeColor="#dc2626"
               onClick={() => handleAdminTab('MESSAGES')}
             />
             <NavItem
