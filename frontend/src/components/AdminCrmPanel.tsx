@@ -14,6 +14,7 @@ import {
   Search,
   Smartphone,
   StickyNote,
+  Users,
   X,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
@@ -130,6 +131,8 @@ export const AdminCrmPanel: React.FC<{
   };
   const [chatOpen, setChatOpen] = useState(false);
   const [chatUnread, setChatUnread] = useState(0);
+  type CrmTab = 'overview' | 'timeline' | 'followups' | 'appointments' | 'messages' | 'invoices' | 'contacts';
+  const [crmTab, setCrmTab] = useState<CrmTab>('overview');
   const [detail, setDetail] = useState<CrmClientDetailResponse | null>(null);
   const [loadingList, setLoadingList] = useState(true);
   const [loadingDetail, setLoadingDetail] = useState(false);
@@ -237,6 +240,12 @@ export const AdminCrmPanel: React.FC<{
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [initialClientId]);
+
+  // every client opens on its overview
+  useEffect(() => {
+    setCrmTab('overview');
+    setChannelFilter('all');
+  }, [detail?.client_id]);
 
   // unread app messages of the open client (badge on the "Message" button)
   const loadChatUnread = async (cid: string) => {
@@ -424,32 +433,339 @@ export const AdminCrmPanel: React.FC<{
     return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
   };
 
-  return (
-    <div style={{ display: 'grid', gridTemplateColumns: 'minmax(240px, 280px) 1fr', gap: '1rem', alignItems: 'start' }}>
-      {/* LEFT: Client Switcher List */}
+  // ---------- layout helpers (design only) ----------
+  const card: React.CSSProperties = {
+    background: '#ffffff',
+    borderRadius: 14,
+    border: '1px solid #e2e8f0',
+    boxShadow: '0 1px 2px rgba(15, 23, 42, 0.04)',
+  };
+  const sectionHead: React.CSSProperties = {
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+    padding: '0.85rem 1rem',
+    borderBottom: '1px solid #f1f5f9',
+  };
+  const sectionTitle: React.CSSProperties = {
+    margin: 0,
+    fontSize: '0.86rem',
+    fontWeight: 800,
+    color: '#0f172a',
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: 7,
+  };
+  const countPill = (n: number, danger = false): React.ReactNode => (
+    <span
+      style={{
+        minWidth: 20,
+        textAlign: 'center',
+        padding: '1px 7px',
+        borderRadius: 999,
+        background: danger ? '#fee2e2' : '#f1f5f9',
+        color: danger ? '#b91c1c' : '#475569',
+        fontSize: '0.7rem',
+        fontWeight: 800,
+      }}
+    >
+      {n}
+    </span>
+  );
+  const smallAddBtn: React.CSSProperties = {
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: 4,
+    padding: '4px 9px',
+    borderRadius: 8,
+    border: '1px solid #e2e8f0',
+    background: '#ffffff',
+    color: '#0f172a',
+    fontSize: '0.72rem',
+    fontWeight: 800,
+    cursor: 'pointer',
+  };
+  const emptyText: React.CSSProperties = { fontSize: '0.78rem', color: '#94a3b8', padding: '0.85rem 1rem' };
+
+  const actionButtons: Array<{ key: string; label: string; icon: React.ReactNode; color: string; onClick: () => void; badge?: number }> = [
+    { key: 'call', label: isDe ? 'Anruf' : 'Call', icon: <Phone size={15} />, color: '#be185d', onClick: () => openActionModal('call') },
+    { key: 'email', label: isDe ? 'E-Mail' : 'Email', icon: <Mail size={15} />, color: '#1d4ed8', onClick: () => openActionModal('email') },
+    { key: 'whatsapp', label: 'WhatsApp', icon: <MessageCircle size={15} />, color: '#059669', onClick: () => openActionModal('whatsapp') },
+    { key: 'message', label: isDe ? 'App-Nachricht' : 'App message', icon: <MessageSquare size={15} />, color: '#0f766e', onClick: () => setChatOpen(true), badge: chatUnread },
+    { key: 'note', label: isDe ? 'Notiz' : 'Note', icon: <StickyNote size={15} />, color: '#b45309', onClick: () => openActionModal('note') },
+    { key: 'followup', label: isDe ? 'Wiedervorlage' : 'Follow-up', icon: <BellRing size={15} />, color: '#b91c1c', onClick: () => openActionModal('followup') },
+    { key: 'appointment', label: isDe ? 'Termin' : 'Appointment', icon: <Calendar size={15} />, color: '#6d28d9', onClick: () => openActionModal('appointment') },
+  ];
+
+  const overdueCount = (detail?.follow_ups || []).filter((f) => f.is_overdue).length;
+  const nextAppointment = detail?.appointments.upcoming[0] || null;
+  const listItem = detail ? clients.find((c) => c.client_id === detail.client_id) : undefined;
+  const channelCount = (ch: CrmChannel) => (detail?.timeline || []).filter((t) => t.channel === ch).length;
+
+  // timeline grouped by month (newest first, order from the server is kept)
+  const monthLabel = (iso: string) => {
+    const d = new Date(iso);
+    if (isNaN(d.getTime())) return isDe ? 'Ohne Datum' : 'No date';
+    return d.toLocaleString(isDe ? 'de-DE' : 'en-GB', { month: 'long', year: 'numeric' });
+  };
+  const timelineGroups: Array<{ label: string; items: CrmTimelineEntry[] }> = [];
+  for (const item of filteredTimeline) {
+    const label = monthLabel(item.timestamp_iso);
+    const last = timelineGroups[timelineGroups.length - 1];
+    if (last && last.label === label) last.items.push(item);
+    else timelineGroups.push({ label, items: [item] });
+  }
+
+  const tileLabel: React.CSSProperties = {
+    fontSize: '0.68rem',
+    fontWeight: 800,
+    color: '#64748b',
+    textTransform: 'uppercase',
+    letterSpacing: '0.04em',
+  };
+  const linkBtn: React.CSSProperties = {
+    border: 'none',
+    background: 'transparent',
+    padding: 0,
+    color: '#1d4ed8',
+    fontSize: '0.78rem',
+    fontWeight: 700,
+    cursor: 'pointer',
+    fontFamily: 'inherit',
+  };
+
+  // invoices = invoice entries of the timeline; "open" = not paid / credited / cancelled
+  const isClosedInvoice = (t: CrmTimelineEntry) => /paid|bezahlt|credited|gutschrift|cancel|storn/i.test(`${t.tag || ''}`);
+  const invoiceEntries = (detail?.timeline || []).filter((t) => t.channel === 'invoice');
+  const openInvoices = invoiceEntries.filter((t) => !isClosedInvoice(t));
+  const parseEur = (title: string): number | null => {
+    const m = String(title || '').match(/€\s?([\d.,]+)(?!.*€)/);
+    if (!m) return null;
+    let s = m[1];
+    if (s.includes(',') && s.includes('.')) s = s.lastIndexOf(',') > s.lastIndexOf('.') ? s.replace(/\./g, '').replace(',', '.') : s.replace(/,/g, '');
+    else if (s.includes(',')) s = s.replace(',', '.');
+    const n = parseFloat(s);
+    return isNaN(n) ? null : n;
+  };
+  const openInvoiceTotal = (() => {
+    if (openInvoices.length === 0) return 0;
+    let sum = 0;
+    for (const t of openInvoices) {
+      const n = parseEur(t.title);
+      if (n === null) return null;
+      sum += n;
+    }
+    return Math.round(sum * 100) / 100;
+  })();
+  const fmtEur = (n: number) =>
+    n.toLocaleString(isDe ? 'de-DE' : 'en-GB', { style: 'currency', currency: 'EUR', minimumFractionDigits: 2 });
+
+  const invoiceGroups: Array<{ label: string; items: CrmTimelineEntry[] }> = [];
+  for (const item of invoiceEntries) {
+    const label = monthLabel(item.timestamp_iso);
+    const last = invoiceGroups[invoiceGroups.length - 1];
+    if (last && last.label === label) last.items.push(item);
+    else invoiceGroups.push({ label, items: [item] });
+  }
+
+  const unreadTotal = chatUnread;
+  const crmTabs: Array<{ key: CrmTab; label: string; count?: number; danger?: boolean }> = [
+    { key: 'overview', label: isDe ? 'Übersicht' : 'Overview' },
+    { key: 'timeline', label: isDe ? 'Verlauf' : 'Timeline', count: detail?.timeline.length || 0 },
+    { key: 'followups', label: isDe ? 'Wiedervorlagen' : 'Follow-ups', count: detail?.follow_ups.length || 0, danger: overdueCount > 0 },
+    { key: 'appointments', label: isDe ? 'Termine' : 'Appointments', count: detail?.appointments.upcoming.length || 0 },
+    { key: 'messages', label: isDe ? 'Nachrichten' : 'Messages', count: unreadTotal > 0 ? unreadTotal : undefined, danger: unreadTotal > 0 },
+    { key: 'invoices', label: isDe ? 'Rechnungen' : 'Invoices', count: invoiceEntries.length },
+    { key: 'contacts', label: isDe ? 'Kontakte' : 'Contacts', count: detail?.contacts.length || 0 },
+  ];
+
+  const attentionItems: Array<{ key: string; title: string; sub: string; danger: boolean; onClick: () => void }> = [];
+  if (detail) {
+    for (const fu of detail.follow_ups.filter((f) => f.is_overdue)) {
+      attentionItems.push({
+        key: `fo_${fu.id}`,
+        title: fu.text,
+        sub: `${isDe ? 'Überfällig seit' : 'Overdue since'} ${fu.due_display} · ${fu.assignee}`,
+        danger: true,
+        onClick: () => setCrmTab('followups'),
+      });
+    }
+    if (chatUnread > 0) {
+      attentionItems.push({
+        key: 'chat',
+        title: isDe ? `${chatUnread} ungelesene App-Nachricht(en)` : `${chatUnread} unread app message${chatUnread === 1 ? '' : 's'}`,
+        sub: isDe ? 'Chat öffnen' : 'Open the chat',
+        danger: true,
+        onClick: () => setChatOpen(true),
+      });
+    }
+    for (const inv of openInvoices.filter((t) => /overdue|überfällig|dunning|mahnung/i.test(`${t.tag || ''}`)).slice(0, 2)) {
+      attentionItems.push({ key: `inv_${inv.id}`, title: inv.title, sub: inv.tag || '', danger: true, onClick: () => setCrmTab('invoices') });
+    }
+    for (const fu of detail.follow_ups.filter((f) => !f.is_overdue).slice(0, 2)) {
+      attentionItems.push({
+        key: `fu_${fu.id}`,
+        title: fu.text,
+        sub: `${isDe ? 'Fällig' : 'Due'} ${fu.due_display} · ${fu.assignee}`,
+        danger: false,
+        onClick: () => setCrmTab('followups'),
+      });
+    }
+  }
+
+  const dateBadge = (iso: string) => {
+    const d = new Date(iso);
+    const ok = !isNaN(d.getTime());
+    return (
+      <div style={{ width: 52, flexShrink: 0, borderRadius: 11, background: '#eef2ff', color: '#3730a3', textAlign: 'center', padding: '6px 0', lineHeight: 1.1 }}>
+        <div style={{ fontSize: '0.64rem', fontWeight: 800, textTransform: 'uppercase' }}>
+          {ok ? d.toLocaleString(isDe ? 'de-DE' : 'en-GB', { month: 'short' }) : ''}
+        </div>
+        <div style={{ fontSize: '1.3rem', fontWeight: 900 }}>{ok ? d.getDate() : '–'}</div>
+      </div>
+    );
+  };
+
+  const contactBlock = (ct: CrmContact, roomy = false) => (
+    <div style={{ marginTop: roomy ? 0 : 12 }}>
+      <div style={{ display: 'flex', gap: 10, alignItems: 'center' }}>
+        <div
+          style={{
+            width: 38,
+            height: 38,
+            borderRadius: 999,
+            background: '#f1f5f9',
+            color: '#334155',
+            fontWeight: 900,
+            fontSize: '0.76rem',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            flexShrink: 0,
+          }}
+        >
+          {initials(ct.name)}
+        </div>
+        <div style={{ minWidth: 0 }}>
+          <div style={{ fontWeight: 800, fontSize: '0.9rem', color: '#0f172a' }}>{ct.name}</div>
+          <div style={{ fontSize: '0.74rem', color: '#64748b' }}>{ct.role}</div>
+        </div>
+      </div>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 4, marginTop: 10 }}>
+        {ct.phone && (
+          <a href={`tel:${ct.phone}`} style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: '0.82rem', color: '#1d4ed8', fontWeight: 700, textDecoration: 'none' }}>
+            <Phone size={13} /> {ct.phone}
+          </a>
+        )}
+        {ct.email && (
+          <a href={`mailto:${ct.email}`} style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: '0.82rem', color: '#1d4ed8', fontWeight: 700, textDecoration: 'none', overflowWrap: 'anywhere' }}>
+            <Mail size={13} /> {ct.email}
+          </a>
+        )}
+        <span style={{ fontSize: '0.72rem', color: ct.whatsapp_consent ? '#047857' : '#64748b', fontWeight: 700 }}>
+          WhatsApp: {ct.whatsapp_consent ? (isDe ? 'erlaubt' : 'allowed') : isDe ? 'nicht erlaubt' : 'not allowed'}
+        </span>
+      </div>
+    </div>
+  );
+
+  const timelineRow = (item: CrmTimelineEntry) => {
+    const meta = channelMeta[item.channel] || channelMeta.note;
+    const invoiceId = item.channel === 'invoice' && item.id.startsWith('auto_inv_') ? item.id.slice(9) : '';
+    const danger = /overdue|dunning|überfällig|mahnung/i.test(`${item.tag || ''}`);
+    const metaLine = [meta.label, item.direction && item.direction !== 'automatic' ? item.direction : '', item.contact_name || '', item.actor || '', item.duration_label || '']
+      .filter(Boolean)
+      .join(' · ');
+    return (
       <div
+        key={item.id}
+        onClick={
+          invoiceId
+            ? () =>
+                openAuthenticatedFileInNewTab(`${API_BASE}/fintax-invoices/${encodeURIComponent(invoiceId)}/pdf`).catch((e) =>
+                  error(e?.message || (isDe ? 'Rechnung konnte nicht geöffnet werden' : 'Invoice could not be opened'))
+                )
+            : undefined
+        }
+        title={invoiceId ? (isDe ? 'Rechnung öffnen (PDF)' : 'Open invoice (PDF)') : undefined}
         style={{
-          background: '#ffffff',
-          borderRadius: '1rem',
+          cursor: invoiceId ? 'pointer' : undefined,
+          padding: '0.75rem 0.9rem',
+          borderRadius: 11,
           border: '1px solid #e2e8f0',
-          overflow: 'hidden',
-          boxShadow: '0 2px 8px rgba(15, 23, 42, 0.03)',
+          background: '#ffffff',
+          display: 'flex',
+          gap: '0.8rem',
+          alignItems: 'flex-start',
         }}
       >
-        <div style={{ padding: '0.75rem', borderBottom: '1px solid #e2e8f0' }}>
+        <div style={{ width: 32, height: 32, borderRadius: 9, background: meta.bg, color: meta.fg, display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
+          {meta.icon}
+        </div>
+        <div style={{ flex: 1, minWidth: 0 }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', gap: 10, alignItems: 'baseline' }}>
+            <div style={{ fontSize: '0.86rem', fontWeight: 800, color: '#0f172a', minWidth: 0, overflowWrap: 'anywhere' }}>{item.title}</div>
+            <div style={{ fontSize: '0.74rem', color: '#64748b', fontWeight: 600, whiteSpace: 'nowrap', flexShrink: 0 }}>{item.timestamp_display}</div>
+          </div>
+          <div style={{ fontSize: '0.74rem', color: '#64748b', marginTop: 2 }}>{metaLine}</div>
+          {item.body && <div style={{ fontSize: '0.8rem', color: '#475569', marginTop: 4, whiteSpace: 'pre-wrap' }}>{item.body}</div>}
+          {(item.tag || item.attachment_name || invoiceId || item.read_only) && (
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 7, alignItems: 'center' }}>
+              {item.tag && (
+                <span style={{ padding: '2px 8px', borderRadius: 6, background: danger ? '#fee2e2' : '#f1f5f9', color: danger ? '#b91c1c' : '#334155', fontSize: '0.7rem', fontWeight: 800 }}>
+                  {item.tag}
+                </span>
+              )}
+              {item.attachment_name && (
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, padding: '2px 8px', borderRadius: 6, background: '#eff6ff', border: '1px solid #bfdbfe', color: '#1d4ed8', fontSize: '0.7rem', fontWeight: 700 }}>
+                  <FileText size={11} /> {item.attachment_name}
+                </span>
+              )}
+              {invoiceId ? (
+                <span style={{ marginLeft: 'auto', fontSize: '0.74rem', fontWeight: 800, color: '#1d4ed8' }}>{isDe ? 'PDF öffnen →' : 'Open PDF →'}</span>
+              ) : item.read_only ? (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    info(`${detail?.name || ''}: ${item.title}`);
+                  }}
+                  style={{ ...smallAddBtn, padding: '2px 9px', marginLeft: 'auto' }}
+                >
+                  {isDe ? 'Öffnen' : 'Open'}
+                </button>
+              ) : null}
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  };
+  return (
+    <div style={{ display: 'grid', gridTemplateColumns: 'minmax(240px, 280px) minmax(0, 1fr)', gap: '1rem', alignItems: 'start' }}>
+      {/* ================= LEFT: client list ================= */}
+      <div style={{ ...card, overflow: 'hidden', position: 'sticky', top: '1rem' }}>
+        <div style={{ padding: '0.85rem 0.9rem 0.7rem', borderBottom: '1px solid #f1f5f9' }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
+            <span style={{ fontSize: '0.86rem', fontWeight: 900, color: '#0f172a', display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+              <Users size={15} color="#2563eb" /> {isDe ? 'Mandanten' : 'Clients'}
+            </span>
+            {countPill(clients.length)}
+          </div>
           <div style={{ position: 'relative' }}>
             <Search size={14} color="#94a3b8" style={{ position: 'absolute', left: 10, top: '50%', transform: 'translateY(-50%)' }} />
             <input
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder={isDe ? 'Mandant suchen: Name oder Nr.' : 'Search client: name or no.'}
+              placeholder={isDe ? 'Name oder Nr. suchen' : 'Search name or no.'}
               style={{
                 width: '100%',
-                padding: '0.48rem 0.7rem 0.48rem 2rem',
-                borderRadius: 8,
-                border: '1px solid #cbd5e1',
+                padding: '0.5rem 0.7rem 0.5rem 2rem',
+                borderRadius: 9,
+                border: '1px solid #e2e8f0',
                 background: '#f8fafc',
-                fontSize: '0.78rem',
+                fontSize: '0.8rem',
                 color: '#0f172a',
                 boxSizing: 'border-box',
               }}
@@ -457,11 +773,11 @@ export const AdminCrmPanel: React.FC<{
           </div>
         </div>
 
-        <div style={{ maxHeight: 680, overflowY: 'auto' }}>
+        <div style={{ maxHeight: 'calc(100vh - 220px)', minHeight: 200, overflowY: 'auto', padding: '0.35rem' }}>
           {loadingList && clients.length === 0 ? (
-            <div style={{ padding: '1.5rem', textAlign: 'center', color: '#64748b', fontSize: '0.8rem' }}>
-              {isDe ? 'Lade...' : 'Loading...'}
-            </div>
+            <div style={{ padding: '1.5rem', textAlign: 'center', color: '#64748b', fontSize: '0.8rem' }}>{isDe ? 'Lade...' : 'Loading...'}</div>
+          ) : filteredClients.length === 0 ? (
+            <div style={{ padding: '1.5rem', textAlign: 'center', color: '#94a3b8', fontSize: '0.8rem' }}>{isDe ? 'Kein Mandant gefunden' : 'No client found'}</div>
           ) : (
             filteredClients.map((c) => {
               const active = selectedClientId === c.client_id;
@@ -473,35 +789,57 @@ export const AdminCrmPanel: React.FC<{
                     loadDetail(c.client_id);
                   }}
                   style={{
-                    padding: '0.75rem 0.9rem',
-                    borderBottom: '1px solid #f1f5f9',
-                    background: active ? '#eff6ff' : '#ffffff',
-                    borderLeft: active ? '4px solid #2563eb' : '4px solid transparent',
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 10,
+                    padding: '0.6rem 0.65rem',
+                    borderRadius: 10,
+                    marginBottom: 2,
+                    background: active ? '#eff6ff' : 'transparent',
+                    border: active ? '1px solid #bfdbfe' : '1px solid transparent',
                     cursor: 'pointer',
                   }}
                 >
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 6 }}>
-                    <span style={{ fontWeight: 800, fontSize: '0.82rem', color: active ? '#1d4ed8' : '#0f172a' }}>
-                      {c.client_number} · {c.name}
-                    </span>
-                    {c.due_followups_count > 0 && (
+                  <div
+                    style={{
+                      width: 34,
+                      height: 34,
+                      borderRadius: 10,
+                      flexShrink: 0,
+                      background: active ? '#2563eb' : '#f1f5f9',
+                      color: active ? '#ffffff' : '#334155',
+                      fontWeight: 900,
+                      fontSize: '0.76rem',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                    }}
+                  >
+                    {initials(c.name)}
+                  </div>
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
                       <span
                         style={{
-                          padding: '1px 6px',
-                          borderRadius: 6,
-                          background: '#fee2e2',
-                          color: '#b91c1c',
-                          fontSize: '0.68rem',
-                          fontWeight: 900,
+                          fontWeight: 800,
+                          fontSize: '0.82rem',
+                          color: active ? '#1d4ed8' : '#0f172a',
                           whiteSpace: 'nowrap',
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
                         }}
                       >
-                        ⏰ {c.due_followups_count}
+                        {c.name}
                       </span>
-                    )}
-                  </div>
-                  <div style={{ fontSize: '0.71rem', color: '#64748b', marginTop: 3 }}>
-                    {isDe ? 'Letzter Kontakt' : 'Last contact'}: {c.last_contact_label}
+                      {c.due_followups_count > 0 && (
+                        <span title={isDe ? 'Fällige Wiedervorlagen' : 'Follow-ups due'} style={{ flexShrink: 0 }}>
+                          {countPill(c.due_followups_count, true)}
+                        </span>
+                      )}
+                    </div>
+                    <div style={{ fontSize: '0.7rem', color: '#64748b', marginTop: 1, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                      KdNr {c.client_number} · {isDe ? 'Kontakt' : 'Contact'}: {c.last_contact_label}
+                    </div>
                   </div>
                 </div>
               );
@@ -510,461 +848,464 @@ export const AdminCrmPanel: React.FC<{
         </div>
       </div>
 
-      {/* RIGHT: Single Client CRM Hub */}
+      {/* ================= RIGHT: client CRM (tabs) ================= */}
       {loadingDetail && !detail ? (
-        <div style={{ background: '#ffffff', borderRadius: '1rem', border: '1px solid #e2e8f0', padding: '3rem', textAlign: 'center', color: '#64748b' }}>
-          {isDe ? 'Lade CRM...' : 'Loading CRM...'}
-        </div>
+        <div style={{ ...card, padding: '3rem', textAlign: 'center', color: '#64748b' }}>{isDe ? 'Lade CRM...' : 'Loading CRM...'}</div>
       ) : detail ? (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
-          {/* Top Header + Action Buttons */}
-          <div style={{ background: '#ffffff', borderRadius: '1rem', border: '1px solid #e2e8f0', padding: '1.15rem 1.25rem' }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.75rem', marginBottom: '0.9rem' }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '0.8rem' }}>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem', minWidth: 0 }}>
+          {/* ---------- header ---------- */}
+          <div style={{ ...card, padding: '1.1rem 1.25rem' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.9rem' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '0.85rem', minWidth: 0 }}>
                 <div
                   style={{
-                    width: 44,
-                    height: 44,
-                    borderRadius: 11,
-                    background: '#ecfdf5',
-                    border: '1px solid #a7f3d0',
-                    color: '#059669',
+                    width: 50,
+                    height: 50,
+                    borderRadius: 14,
+                    background: '#1d4ed8',
+                    color: '#ffffff',
                     fontWeight: 900,
+                    fontSize: '1.05rem',
                     display: 'flex',
                     alignItems: 'center',
                     justifyContent: 'center',
+                    flexShrink: 0,
                   }}
                 >
                   {initials(detail.name)}
                 </div>
-                <div>
-                  <h2 style={{ margin: 0, fontSize: '1.18rem', fontWeight: 900, color: '#0f172a' }}>
+                <div style={{ minWidth: 0 }}>
+                  <h2 style={{ margin: 0, fontSize: '1.3rem', fontWeight: 900, color: '#0f172a', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
                     {detail.name}
                   </h2>
-                  <div style={{ fontSize: '0.78rem', color: '#64748b', fontWeight: 600 }}>
-                    {isDe ? 'Mandantennr.' : 'Customer number'} {detail.client_number} · {detail.industry}
+                  <div style={{ fontSize: '0.8rem', color: '#64748b', marginTop: 3 }}>
+                    KdNr {detail.client_number}
+                    {detail.industry ? ` · ${detail.industry}` : ''}
+                    {listItem?.last_contact_label && listItem.last_contact_label !== '—' ? ` · ${isDe ? 'Letzter Kontakt' : 'Last contact'} ${listItem.last_contact_label}` : ''}
+                    {loadingDetail ? ` · ${isDe ? 'aktualisiere…' : 'updating…'}` : ''}
                   </div>
                 </div>
               </div>
-
-              {onOpenClientOverview && (
-                <button
-                  type="button"
-                  onClick={() => onOpenClientOverview(detail.client_id)}
-                  style={{
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: 5,
-                    padding: '0.45rem 0.85rem',
-                    borderRadius: 8,
-                    border: '1px solid #cbd5e1',
-                    background: '#f8fafc',
-                    color: '#0f172a',
-                    fontSize: '0.8rem',
-                    fontWeight: 800,
-                    cursor: 'pointer',
-                  }}
-                >
-                  <span>{isDe ? 'Zum Mandanten' : 'To client'}</span>
-                  <ArrowRight size={14} />
-                </button>
-              )}
-            </div>
-
-            {/* 5 Action Buttons */}
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem' }}>
-              <button
-                type="button"
-                onClick={() => openActionModal('call')}
-                style={{ display: 'inline-flex', alignItems: 'center', gap: 6, padding: '0.48rem 0.9rem', borderRadius: 8, border: '1px solid #fbcfe8', background: '#fdf2f8', color: '#be185d', fontWeight: 800, fontSize: '0.8rem', cursor: 'pointer' }}
-              >
-                <Phone size={14} /> {isDe ? 'Anruf' : 'Call'}
-              </button>
-              <button
-                type="button"
-                onClick={() => openActionModal('email')}
-                style={{ display: 'inline-flex', alignItems: 'center', gap: 6, padding: '0.48rem 0.9rem', borderRadius: 8, border: '1px solid #bfdbfe', background: '#eff6ff', color: '#1d4ed8', fontWeight: 800, fontSize: '0.8rem', cursor: 'pointer' }}
-              >
-                <Mail size={14} /> {isDe ? 'E-Mail schreiben' : 'Write email'}
-              </button>
-              <button
-                type="button"
-                onClick={() => openActionModal('whatsapp')}
-                style={{ display: 'inline-flex', alignItems: 'center', gap: 6, padding: '0.48rem 0.9rem', borderRadius: 8, border: '1px solid #a7f3d0', background: '#ecfdf5', color: '#059669', fontWeight: 800, fontSize: '0.8rem', cursor: 'pointer' }}
-              >
-                <MessageCircle size={14} /> {isDe ? 'WhatsApp senden' : 'Send WhatsApp'}
-              </button>
-              <button
-                type="button"
-                onClick={() => openActionModal('note')}
-                style={{ display: 'inline-flex', alignItems: 'center', gap: 6, padding: '0.48rem 0.9rem', borderRadius: 8, border: '1px solid #fde68a', background: '#fffbeb', color: '#b45309', fontWeight: 800, fontSize: '0.8rem', cursor: 'pointer' }}
-              >
-                <StickyNote size={14} /> {isDe ? 'Notiz' : 'Note'}
-              </button>
-              <button
-                type="button"
-                onClick={() => openActionModal('followup')}
-                style={{ display: 'inline-flex', alignItems: 'center', gap: 6, padding: '0.48rem 0.9rem', borderRadius: 8, border: '1px solid #fecaca', background: '#fef2f2', color: '#b91c1c', fontWeight: 800, fontSize: '0.8rem', cursor: 'pointer' }}
-              >
-                <BellRing size={14} /> {isDe ? 'Wiedervorlage' : 'Follow-up'}
-              </button>
-              <button
-                type="button"
-                onClick={() => setChatOpen(true)}
-                style={{ display: 'inline-flex', alignItems: 'center', gap: 6, padding: '0.48rem 0.9rem', borderRadius: 8, border: '1px solid #99f6e4', background: '#f0fdfa', color: '#0f766e', fontWeight: 800, fontSize: '0.8rem', cursor: 'pointer' }}
-              >
-                <MessageSquare size={14} /> {isDe ? 'Nachricht' : 'Message'}
-                {chatUnread > 0 && (
-                  <span style={{ background: '#dc2626', color: '#ffffff', borderRadius: 999, padding: '0 7px', fontSize: '0.7rem', fontWeight: 800 }}>{chatUnread}</span>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}>
+                {actionButtons.map((a) => (
+                  <button
+                    key={a.key}
+                    type="button"
+                    onClick={a.onClick}
+                    title={a.label}
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 6,
+                      padding: '0.5rem 0.8rem',
+                      minHeight: 38,
+                      borderRadius: 9,
+                      border: '1px solid #e2e8f0',
+                      background: '#ffffff',
+                      color: '#0f172a',
+                      fontWeight: 700,
+                      fontSize: '0.8rem',
+                      cursor: 'pointer',
+                    }}
+                  >
+                    <span style={{ color: a.color, display: 'inline-flex' }}>{a.icon}</span>
+                    {a.label}
+                    {a.badge ? (
+                      <span style={{ background: '#dc2626', color: '#ffffff', borderRadius: 999, padding: '0 7px', fontSize: '0.7rem', fontWeight: 800 }}>{a.badge}</span>
+                    ) : null}
+                  </button>
+                ))}
+                {onOpenClientOverview && (
+                  <button
+                    type="button"
+                    onClick={() => onOpenClientOverview(detail.client_id)}
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 6,
+                      padding: '0.5rem 0.9rem',
+                      minHeight: 38,
+                      borderRadius: 9,
+                      border: 'none',
+                      background: '#1d4ed8',
+                      color: '#ffffff',
+                      fontSize: '0.8rem',
+                      fontWeight: 800,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    {isDe ? 'Mandantenakte' : 'Client file'} <ArrowRight size={14} />
+                  </button>
                 )}
-              </button>
+              </div>
             </div>
           </div>
 
-          {/* 2-Column Body: Left (Contacts, Follow-ups, Appointments) | Right (Unified Timeline) */}
-          <div style={{ display: 'grid', gridTemplateColumns: 'minmax(260px, 320px) 1fr', gap: '1rem', alignItems: 'start' }}>
-            {/* Left Column Cards */}
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
-              {/* Contacts */}
-              <div style={{ background: '#ffffff', borderRadius: '1rem', border: '1px solid #e2e8f0', padding: '1rem' }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.75rem' }}>
-                  <h3 style={{ margin: 0, fontSize: '0.92rem', fontWeight: 900, color: '#0f172a' }}>
-                    {isDe ? 'Kontakte' : 'Contacts'}
-                  </h3>
-                  <button
-                    type="button"
-                    onClick={() => openActionModal('contact')}
-                    style={{ display: 'inline-flex', alignItems: 'center', gap: 3, padding: '3px 8px', borderRadius: 7, border: '1px solid #cbd5e1', background: '#f8fafc', color: '#0f172a', fontSize: '0.72rem', fontWeight: 800, cursor: 'pointer' }}
-                  >
-                    <Plus size={12} /> {isDe ? 'Kontakt' : 'Contact'}
-                  </button>
-                </div>
-
-                {detail.contacts.length === 0 ? (
-                  <div style={{ fontSize: '0.78rem', color: '#94a3b8' }}>
-                    {isDe ? 'Keine Kontakte hinterlegt.' : 'No contacts added yet.'}
-                  </div>
-                ) : (
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
-                    {detail.contacts.map((ct, idx) => (
-                      <div key={ct.id} style={{ borderTop: idx > 0 ? '1px solid #f1f5f9' : 'none', paddingTop: idx > 0 ? '0.65rem' : 0 }}>
-                        <div style={{ fontWeight: 800, fontSize: '0.84rem', color: '#0f172a' }}>{ct.name}</div>
-                        <div style={{ fontSize: '0.72rem', color: '#64748b', marginBottom: 3 }}>{ct.role}</div>
-                        {ct.phone && (
-                          <div style={{ fontSize: '0.76rem', color: '#2563eb', fontWeight: 600 }}>{ct.phone}</div>
-                        )}
-                        {ct.email && (
-                          <div style={{ fontSize: '0.76rem', color: '#2563eb', fontWeight: 600 }}>{ct.email}</div>
-                        )}
-                        <div style={{ fontSize: '0.71rem', marginTop: 3, fontWeight: 700, color: ct.whatsapp_consent ? '#059669' : '#94a3b8' }}>
-                          WhatsApp {isDe ? 'Einwilligung' : 'consent'}: {ct.whatsapp_consent ? (isDe ? 'ja' : 'yes') : (isDe ? 'nein' : 'no')}
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-
-              {/* Follow-ups */}
-              <div style={{ background: '#ffffff', borderRadius: '1rem', border: '1px solid #e2e8f0', padding: '1rem' }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.75rem' }}>
-                  <h3 style={{ margin: 0, fontSize: '0.92rem', fontWeight: 900, color: '#0f172a' }}>
-                    {isDe ? 'Wiedervorlagen' : 'Follow-ups'}
-                  </h3>
-                  <span style={{ padding: '1px 7px', borderRadius: 6, background: '#f1f5f9', color: '#475569', fontSize: '0.72rem', fontWeight: 800 }}>
-                    {detail.follow_ups.length}
-                  </span>
-                </div>
-
-                {detail.follow_ups.length === 0 ? (
-                  <div style={{ fontSize: '0.78rem', color: '#94a3b8' }}>
-                    {isDe ? 'Keine offenen Wiedervorlagen.' : 'No open follow-ups.'}
-                  </div>
-                ) : (
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: '0.6rem' }}>
-                    {detail.follow_ups.map((fu) => (
-                      <div
-                        key={fu.id}
-                        style={{
-                          padding: '0.65rem',
-                          borderRadius: 9,
-                          border: fu.is_overdue ? '1px solid #fca5a5' : '1px solid #e2e8f0',
-                          background: fu.is_overdue ? '#fef2f2' : '#f8fafc',
-                        }}
-                      >
-                        <div style={{ fontWeight: 800, fontSize: '0.8rem', color: fu.is_overdue ? '#b91c1c' : '#0f172a' }}>
-                          {fu.text}
-                        </div>
-                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 6 }}>
-                          <span style={{ fontSize: '0.72rem', color: fu.is_overdue ? '#dc2626' : '#64748b', fontWeight: 700 }}>
-                            {fu.assignee} · {fu.due_display}
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() => handleMarkFollowUpDone(fu.id)}
-                            style={{
-                              padding: '2px 9px',
-                              borderRadius: 6,
-                              border: '1px solid #a7f3d0',
-                              background: '#ecfdf5',
-                              color: '#059669',
-                              fontSize: '0.72rem',
-                              fontWeight: 800,
-                              cursor: 'pointer',
-                            }}
-                          >
-                            {isDe ? 'Erledigt' : 'Done'}
-                          </button>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-
-              {/* Appointments */}
-              <div style={{ background: '#ffffff', borderRadius: '1rem', border: '1px solid #e2e8f0', padding: '1rem' }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.75rem' }}>
-                  <h3 style={{ margin: 0, fontSize: '0.92rem', fontWeight: 900, color: '#0f172a', display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                    <Calendar size={15} color="#2563eb" />
-                    {isDe ? 'Termine' : 'Appointments'}
-                  </h3>
-                  <button
-                    type="button"
-                    onClick={() => openActionModal('appointment')}
-                    style={{ display: 'inline-flex', alignItems: 'center', gap: 3, padding: '3px 8px', borderRadius: 7, border: '1px solid #cbd5e1', background: '#f8fafc', color: '#0f172a', fontSize: '0.72rem', fontWeight: 800, cursor: 'pointer' }}
-                  >
-                    <Plus size={12} /> {isDe ? 'Termin' : 'Appointment'}
-                  </button>
-                </div>
-
-                <div style={{ fontSize: '0.7rem', fontWeight: 800, color: '#64748b', textTransform: 'uppercase', marginBottom: 4 }}>
-                  {isDe ? 'Bevorstehend' : 'Upcoming'}
-                </div>
-                {detail.appointments.upcoming.length === 0 ? (
-                  <div style={{ fontSize: '0.75rem', color: '#94a3b8', marginBottom: 8 }}>—</div>
-                ) : (
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginBottom: 10 }}>
-                    {detail.appointments.upcoming.map((ap) => (
-                      <div key={ap.id} style={{ padding: '0.5rem 0.6rem', borderRadius: 8, background: '#f8fafc', borderLeft: '3px solid #2563eb' }}>
-                        <div style={{ fontWeight: 800, fontSize: '0.78rem', color: '#0f172a' }}>{ap.title}</div>
-                        <div style={{ fontSize: '0.71rem', color: '#64748b', marginTop: 2 }}>
-                          {ap.display_time} · {ap.channel} · {ap.assignee}
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                )}
-
-                <div style={{ fontSize: '0.7rem', fontWeight: 800, color: '#64748b', textTransform: 'uppercase', marginBottom: 4 }}>
-                  {isDe ? 'Vergangen' : 'Past'}
-                </div>
-                {detail.appointments.past.length === 0 ? (
-                  <div style={{ fontSize: '0.75rem', color: '#94a3b8' }}>—</div>
-                ) : (
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                    {detail.appointments.past.map((ap) => (
-                      <div key={ap.id} style={{ padding: '0.5rem 0.6rem', borderRadius: 8, background: '#f8fafc', borderLeft: '3px solid #10b981' }}>
-                        <div style={{ fontWeight: 800, fontSize: '0.78rem', color: '#0f172a' }}>{ap.title}</div>
-                        <div style={{ fontSize: '0.71rem', color: '#64748b', marginTop: 2 }}>
-                          {ap.display_time} · {ap.channel} · {ap.assignee}
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-            </div>
-
-            {/* Right Column: Unified Timeline */}
-            <div style={{ background: '#ffffff', borderRadius: '1rem', border: '1px solid #e2e8f0', padding: '1.15rem' }}>
-              <h3 style={{ margin: '0 0 0.75rem', fontSize: '0.96rem', fontWeight: 900, color: '#0f172a' }}>
-                Timeline
-              </h3>
-
-              {/* Channel Filter Pills */}
-              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.4rem', marginBottom: '1rem' }}>
+          {/* ---------- tabs ---------- */}
+          <div role="tablist" style={{ ...card, display: 'flex', flexWrap: 'wrap', gap: 4, padding: 6 }}>
+            {crmTabs.map((t) => {
+              const active = crmTab === t.key;
+              return (
                 <button
+                  key={t.key}
                   type="button"
-                  onClick={() => setChannelFilter('all')}
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => (t.key === 'messages' ? setChatOpen(true) : setCrmTab(t.key))}
                   style={{
-                    padding: '0.32rem 0.75rem',
-                    borderRadius: 999,
-                    border: channelFilter === 'all' ? '1.5px solid #0f172a' : '1px solid #cbd5e1',
-                    background: channelFilter === 'all' ? '#0f172a' : '#ffffff',
-                    color: channelFilter === 'all' ? '#ffffff' : '#334155',
-                    fontSize: '0.75rem',
-                    fontWeight: 800,
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 6,
+                    padding: '0.55rem 1rem',
+                    minHeight: 40,
+                    borderRadius: 9,
+                    border: 'none',
+                    background: active ? '#0f172a' : 'transparent',
+                    color: active ? '#ffffff' : '#475569',
+                    fontWeight: active ? 800 : 600,
+                    fontSize: '0.82rem',
                     cursor: 'pointer',
                   }}
                 >
-                  {isDe ? 'Alle' : 'All'}
-                </button>
-                {(['call', 'email', 'whatsapp', 'note', 'appointment', 'app_item', 'invoice'] as CrmChannel[]).map((ch) => {
-                  const active = channelFilter === ch;
-                  const meta = channelMeta[ch];
-                  return (
-                    <button
-                      key={ch}
-                      type="button"
-                      onClick={() => setChannelFilter(ch)}
+                  {t.label}
+                  {t.count !== undefined && (
+                    <span
                       style={{
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        gap: 5,
-                        padding: '0.32rem 0.7rem',
+                        padding: '0 7px',
                         borderRadius: 999,
-                        border: active ? '1.5px solid #0f172a' : '1px solid #cbd5e1',
-                        background: active ? '#0f172a' : '#f8fafc',
-                        color: active ? '#ffffff' : '#334155',
-                        fontSize: '0.74rem',
-                        fontWeight: 700,
-                        cursor: 'pointer',
+                        fontSize: '0.7rem',
+                        fontWeight: 800,
+                        background: t.danger ? '#dc2626' : active ? 'rgba(255,255,255,0.2)' : '#f1f5f9',
+                        color: t.danger ? '#ffffff' : active ? '#ffffff' : '#475569',
                       }}
                     >
-                      {meta.icon}
-                      <span>{meta.label}</span>
+                      {t.count}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+
+          {/* ---------- OVERVIEW ---------- */}
+          {crmTab === 'overview' && (
+            <>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: '1rem' }}>
+                {/* needs attention */}
+                <div style={{ ...card, padding: '1.1rem' }}>
+                  <div style={tileLabel}>{isDe ? 'Braucht Aufmerksamkeit' : 'Needs attention'}</div>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 12 }}>
+                    {attentionItems.length === 0 ? (
+                      <div style={{ fontSize: '0.8rem', color: '#94a3b8' }}>{isDe ? 'Alles erledigt.' : 'All clear.'}</div>
+                    ) : (
+                      attentionItems.map((a) => (
+                        <button
+                          key={a.key}
+                          type="button"
+                          onClick={a.onClick}
+                          style={{
+                            textAlign: 'left',
+                            padding: '0.65rem 0.8rem',
+                            borderRadius: 10,
+                            border: `1px solid ${a.danger ? '#fecaca' : '#e2e8f0'}`,
+                            background: a.danger ? '#fef2f2' : '#f8fafc',
+                            cursor: 'pointer',
+                            font: 'inherit',
+                          }}
+                        >
+                          <div style={{ fontSize: '0.84rem', fontWeight: 800, color: a.danger ? '#b91c1c' : '#0f172a', overflowWrap: 'anywhere' }}>{a.title}</div>
+                          <div style={{ fontSize: '0.72rem', color: a.danger ? '#b91c1c' : '#64748b', marginTop: 2 }}>{a.sub}</div>
+                        </button>
+                      ))
+                    )}
+                  </div>
+                </div>
+
+                {/* next appointment + invoices */}
+                <div style={{ ...card, padding: '1.1rem' }}>
+                  <div style={tileLabel}>{isDe ? 'Nächster Termin' : 'Next appointment'}</div>
+                  {nextAppointment ? (
+                    <div style={{ display: 'flex', gap: 12, alignItems: 'center', marginTop: 12 }}>
+                      {dateBadge(nextAppointment.date_iso)}
+                      <div style={{ minWidth: 0 }}>
+                        <div style={{ fontSize: '0.95rem', fontWeight: 800, color: '#0f172a', overflowWrap: 'anywhere' }}>{nextAppointment.title}</div>
+                        <div style={{ fontSize: '0.76rem', color: '#64748b', marginTop: 2 }}>
+                          {nextAppointment.display_time} · {nextAppointment.channel}
+                        </div>
+                        <div style={{ fontSize: '0.74rem', color: '#94a3b8' }}>{nextAppointment.assignee}</div>
+                      </div>
+                    </div>
+                  ) : (
+                    <div style={{ marginTop: 12, fontSize: '0.8rem', color: '#94a3b8' }}>
+                      {isDe ? 'Kein Termin geplant.' : 'No appointment planned.'}{' '}
+                      <button type="button" onClick={() => openActionModal('appointment')} style={{ ...linkBtn }}>
+                        {isDe ? 'Termin anlegen' : 'Add one'}
+                      </button>
+                    </div>
+                  )}
+                  <div style={{ height: 1, background: '#f1f5f9', margin: '1rem 0' }} />
+                  <div style={tileLabel}>{isDe ? 'Offene Rechnungen' : 'Open invoices'}</div>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: 8, marginTop: 8 }}>
+                    <div style={{ fontSize: '1.45rem', fontWeight: 900, color: '#0f172a' }}>{openInvoiceTotal !== null ? fmtEur(openInvoiceTotal) : openInvoices.length}</div>
+                    <button type="button" onClick={() => setCrmTab('invoices')} style={linkBtn}>
+                      {openInvoices.length} {isDe ? 'Rechnung(en)' : openInvoices.length === 1 ? 'invoice' : 'invoices'} →
                     </button>
-                  );
-                })}
+                  </div>
+                </div>
+
+                {/* contact */}
+                <div style={{ ...card, padding: '1.1rem' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <div style={tileLabel}>{isDe ? 'Kontakt' : 'Contact'}</div>
+                    {detail.contacts.length > 1 && (
+                      <button type="button" onClick={() => setCrmTab('contacts')} style={linkBtn}>
+                        +{detail.contacts.length - 1} {isDe ? 'weitere' : 'more'}
+                      </button>
+                    )}
+                  </div>
+                  {detail.contacts[0] ? (
+                    contactBlock(detail.contacts[0])
+                  ) : (
+                    <div style={{ marginTop: 12, fontSize: '0.8rem', color: '#94a3b8' }}>
+                      {isDe ? 'Kein Kontakt hinterlegt.' : 'No contact yet.'}{' '}
+                      <button type="button" onClick={() => openActionModal('contact')} style={linkBtn}>
+                        {isDe ? 'Kontakt anlegen' : 'Add one'}
+                      </button>
+                    </div>
+                  )}
+                </div>
               </div>
 
-              {/* Timeline Entries */}
-              {filteredTimeline.length === 0 ? (
-                <div style={{ padding: '2rem', textAlign: 'center', color: '#94a3b8', fontSize: '0.82rem' }}>
-                  {isDe ? 'Keine Einträge in diesem Kanal.' : 'No entries in this channel.'}
+              {/* recent activity */}
+              <div style={{ ...card, padding: '1rem 1.25rem' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                  <h3 style={{ ...sectionTitle, fontSize: '0.95rem' }}>{isDe ? 'Letzte Aktivitäten' : 'Recent activity'}</h3>
+                  <button type="button" onClick={() => setCrmTab('timeline')} style={linkBtn}>
+                    {isDe ? 'Ganzen Verlauf öffnen' : 'Open full timeline'} →
+                  </button>
                 </div>
-              ) : (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '0.65rem' }}>
-                  {filteredTimeline.map((item) => {
-                    const meta = channelMeta[item.channel] || channelMeta.note;
-                    // invoice entries open the invoice PDF
-                    const invoiceId = item.channel === 'invoice' && item.id.startsWith('auto_inv_') ? item.id.slice(9) : '';
+                {detail.timeline.length === 0 ? (
+                  <div style={{ padding: '1.2rem 0', color: '#94a3b8', fontSize: '0.8rem' }}>{isDe ? 'Noch keine Einträge.' : 'No entries yet.'}</div>
+                ) : (
+                  <div style={{ overflowX: 'auto' }}>
+                    <div style={{ minWidth: 560 }}>
+                      {detail.timeline.slice(0, 6).map((item, i, arr) => {
+                        const meta = channelMeta[item.channel] || channelMeta.note;
+                        return (
+                          <div
+                            key={item.id}
+                            style={{
+                              display: 'grid',
+                              gridTemplateColumns: '130px 130px minmax(0, 1fr) 170px',
+                              gap: 14,
+                              alignItems: 'center',
+                              padding: '0.7rem 0',
+                              borderBottom: i < arr.length - 1 ? '1px solid #f1f5f9' : 'none',
+                              fontSize: '0.82rem',
+                            }}
+                          >
+                            <span style={{ color: '#64748b' }}>{item.timestamp_display}</span>
+                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 800, color: meta.fg }}>
+                              {meta.icon} {meta.label}
+                            </span>
+                            <span style={{ color: '#0f172a', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }} title={item.title}>
+                              {item.title}
+                            </span>
+                            <span style={{ color: '#64748b', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                              {item.contact_name || item.actor || (item.direction === 'automatic' ? (isDe ? 'automatisch' : 'automatic') : '')}
+                            </span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+              </div>
+            </>
+          )}
+
+          {/* ---------- TIMELINE / INVOICES ---------- */}
+          {(crmTab === 'timeline' || crmTab === 'invoices') && (
+            <div style={card}>
+              {crmTab === 'timeline' && (
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, padding: '0.85rem 1rem', borderBottom: '1px solid #f1f5f9' }}>
+                  {(['all', 'call', 'email', 'whatsapp', 'note', 'appointment', 'app_item', 'invoice'] as Array<'all' | CrmChannel>).map((ch) => {
+                    const active = channelFilter === ch;
+                    const meta = ch === 'all' ? null : channelMeta[ch];
+                    const n = ch === 'all' ? detail.timeline.length : channelCount(ch);
+                    if (ch !== 'all' && n === 0 && !active) return null;
                     return (
-                      <div
-                        key={item.id}
-                        onClick={
-                          invoiceId
-                            ? () =>
-                                openAuthenticatedFileInNewTab(`${API_BASE}/fintax-invoices/${encodeURIComponent(invoiceId)}/pdf`).catch((e) =>
-                                  error(e?.message || (isDe ? 'Rechnung konnte nicht geöffnet werden' : 'Invoice could not be opened'))
-                                )
-                            : undefined
-                        }
-                        title={invoiceId ? (isDe ? 'Rechnung öffnen (PDF)' : 'Open invoice (PDF)') : undefined}
+                      <button
+                        key={ch}
+                        type="button"
+                        onClick={() => setChannelFilter(ch)}
                         style={{
-                          cursor: invoiceId ? 'pointer' : undefined,
-                          padding: '0.8rem 0.9rem',
-                          borderRadius: 10,
-                          border: '1px solid #e2e8f0',
-                          background: '#f8fafc',
-                          display: 'flex',
-                          alignItems: 'flex-start',
-                          justifyContent: 'space-between',
-                          gap: '0.75rem',
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: 5,
+                          padding: '0.32rem 0.75rem',
+                          borderRadius: 999,
+                          border: active ? '1px solid #0f172a' : '1px solid #e2e8f0',
+                          background: active ? '#0f172a' : '#ffffff',
+                          color: active ? '#ffffff' : '#334155',
+                          fontSize: '0.75rem',
+                          fontWeight: 700,
+                          cursor: 'pointer',
                         }}
                       >
-                        <div style={{ display: 'flex', gap: '0.7rem', alignItems: 'flex-start' }}>
-                          <div
-                            style={{
-                              width: 30,
-                              height: 30,
-                              borderRadius: 8,
-                              background: meta.bg,
-                              color: meta.fg,
-                              display: 'flex',
-                              alignItems: 'center',
-                              justifyContent: 'center',
-                              flexShrink: 0,
-                              marginTop: 2,
-                            }}
-                          >
-                            {meta.icon}
-                          </div>
-
-                          <div>
-                            <div style={{ fontSize: '0.72rem', color: '#64748b', fontWeight: 600 }}>
-                              {item.timestamp_display} · {meta.label}
-                              {item.direction ? ` · ${item.direction}` : ''}
-                              {item.contact_name ? ` · ${item.contact_name}` : ''}
-                              {item.actor ? ` · ${item.actor}` : ''}
-                              {item.duration_label ? ` · ${item.duration_label}` : ''}
-                            </div>
-                            <div style={{ fontSize: '0.84rem', fontWeight: 800, color: '#0f172a', marginTop: 3 }}>
-                              {item.title}
-                            </div>
-                            {item.body && (
-                              <div style={{ fontSize: '0.78rem', color: '#475569', marginTop: 2 }}>
-                                {item.body}
-                              </div>
-                            )}
-                            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 6 }}>
-                              {item.tag && (
-                                <span
-                                  style={{
-                                    padding: '2px 7px',
-                                    borderRadius: 5,
-                                    background: item.tag === 'Overdue' || item.tag === 'Dunning 1' ? '#fee2e2' : '#e2e8f0',
-                                    color: item.tag === 'Overdue' || item.tag === 'Dunning 1' ? '#b91c1c' : '#334155',
-                                    fontSize: '0.69rem',
-                                    fontWeight: 800,
-                                  }}
-                                >
-                                  {item.tag}
-                                </span>
-                              )}
-                              {item.attachment_name && (
-                                <span
-                                  style={{
-                                    display: 'inline-flex',
-                                    alignItems: 'center',
-                                    gap: 4,
-                                    padding: '2px 8px',
-                                    borderRadius: 5,
-                                    background: '#eff6ff',
-                                    border: '1px solid #bfdbfe',
-                                    color: '#1d4ed8',
-                                    fontSize: '0.7rem',
-                                    fontWeight: 700,
-                                  }}
-                                >
-                                  <FileText size={11} />
-                                  {item.attachment_name}
-                                </span>
-                              )}
-                            </div>
-                          </div>
-                        </div>
-
-                        {item.read_only && (
-                          <button
-                            type="button"
-                            onClick={() => info(`${detail.name}: ${item.title}`)}
-                            style={{
-                              padding: '3px 10px',
-                              borderRadius: 6,
-                              border: '1px solid #cbd5e1',
-                              background: '#ffffff',
-                              color: '#0f172a',
-                              fontSize: '0.72rem',
-                              fontWeight: 800,
-                              cursor: 'pointer',
-                              flexShrink: 0,
-                            }}
-                          >
-                            {isDe ? 'Öffnen' : 'open'}
-                          </button>
-                        )}
-                      </div>
+                        {meta ? <span style={{ display: 'inline-flex', color: active ? '#ffffff' : meta.fg }}>{meta.icon}</span> : null}
+                        {meta ? meta.label : isDe ? 'Alle' : 'All'}
+                        <span style={{ opacity: 0.7 }}>{n}</span>
+                      </button>
                     );
                   })}
                 </div>
               )}
+              {(crmTab === 'invoices' ? invoiceGroups : timelineGroups).length === 0 ? (
+                <div style={{ padding: '2.5rem 1rem', textAlign: 'center', color: '#94a3b8', fontSize: '0.82rem' }}>
+                  {crmTab === 'invoices' ? (isDe ? 'Keine Rechnungen.' : 'No invoices.') : isDe ? 'Keine Einträge.' : 'No entries yet.'}
+                </div>
+              ) : (
+                <div style={{ padding: '0.4rem 1.1rem 1.1rem' }}>
+                  {(crmTab === 'invoices' ? invoiceGroups : timelineGroups).map((g) => (
+                    <div key={g.label}>
+                      <div style={{ fontSize: '0.7rem', fontWeight: 900, color: '#64748b', textTransform: 'uppercase', letterSpacing: '0.04em', padding: '0.9rem 0 0.45rem' }}>
+                        {g.label}
+                      </div>
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>{g.items.map((item) => timelineRow(item))}</div>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
-          </div>
-        </div>
-      ) : null}
+          )}
 
+          {/* ---------- FOLLOW-UPS ---------- */}
+          {crmTab === 'followups' && (
+            <div style={card}>
+              <div style={sectionHead}>
+                <h3 style={sectionTitle}>
+                  <BellRing size={15} color="#b91c1c" /> {isDe ? 'Offene Wiedervorlagen' : 'Open follow-ups'} {countPill(detail.follow_ups.length, overdueCount > 0)}
+                </h3>
+                <button type="button" onClick={() => openActionModal('followup')} style={smallAddBtn}>
+                  <Plus size={12} /> {isDe ? 'Wiedervorlage' : 'Follow-up'}
+                </button>
+              </div>
+              {detail.follow_ups.length === 0 ? (
+                <div style={emptyText}>{isDe ? 'Keine offenen Wiedervorlagen.' : 'No open follow-ups.'}</div>
+              ) : (
+                <div style={{ padding: '0.75rem 1rem', display: 'flex', flexDirection: 'column', gap: 8 }}>
+                  {detail.follow_ups.map((fu) => (
+                    <div
+                      key={fu.id}
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: 12,
+                        padding: '0.75rem 0.85rem',
+                        borderRadius: 11,
+                        border: `1px solid ${fu.is_overdue ? '#fecaca' : '#e2e8f0'}`,
+                        background: fu.is_overdue ? '#fef2f2' : '#ffffff',
+                      }}
+                    >
+                      <div style={{ flex: 1, minWidth: 0 }}>
+                        <div style={{ fontWeight: 800, fontSize: '0.86rem', color: fu.is_overdue ? '#b91c1c' : '#0f172a', overflowWrap: 'anywhere' }}>{fu.text}</div>
+                        <div style={{ fontSize: '0.74rem', color: fu.is_overdue ? '#dc2626' : '#64748b', fontWeight: 600, marginTop: 2 }}>
+                          {isDe ? 'Fällig' : 'Due'} {fu.due_display} · {fu.assignee}
+                          {fu.is_overdue ? ` · ${isDe ? 'überfällig' : 'overdue'}` : ''}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handleMarkFollowUpDone(fu.id)}
+                        style={{ padding: '0.45rem 0.9rem', minHeight: 36, borderRadius: 8, border: '1px solid #a7f3d0', background: '#ecfdf5', color: '#047857', fontSize: '0.78rem', fontWeight: 800, cursor: 'pointer', flexShrink: 0 }}
+                      >
+                        {isDe ? 'Erledigt' : 'Done'}
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* ---------- APPOINTMENTS ---------- */}
+          {crmTab === 'appointments' && (
+            <div style={card}>
+              <div style={sectionHead}>
+                <h3 style={sectionTitle}>
+                  <Calendar size={15} color="#6d28d9" /> {isDe ? 'Termine' : 'Appointments'}
+                </h3>
+                <button type="button" onClick={() => openActionModal('appointment')} style={smallAddBtn}>
+                  <Plus size={12} /> {isDe ? 'Termin' : 'Appointment'}
+                </button>
+              </div>
+              <div style={{ padding: '0.75rem 1rem' }}>
+                <div style={{ ...tileLabel, marginBottom: 8 }}>{isDe ? 'Bevorstehend' : 'Upcoming'}</div>
+                {detail.appointments.upcoming.length === 0 ? (
+                  <div style={{ fontSize: '0.8rem', color: '#94a3b8', marginBottom: 12 }}>{isDe ? 'Kein Termin geplant.' : 'No upcoming appointments.'}</div>
+                ) : (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginBottom: 14 }}>
+                    {detail.appointments.upcoming.map((ap) => (
+                      <div key={ap.id} style={{ display: 'flex', gap: 12, alignItems: 'center', padding: '0.6rem 0.7rem', borderRadius: 11, border: '1px solid #e2e8f0' }}>
+                        {dateBadge(ap.date_iso)}
+                        <div style={{ minWidth: 0 }}>
+                          <div style={{ fontWeight: 800, fontSize: '0.86rem', color: '#0f172a', overflowWrap: 'anywhere' }}>{ap.title}</div>
+                          <div style={{ fontSize: '0.74rem', color: '#64748b', marginTop: 2 }}>
+                            {ap.display_time} · {ap.channel} · {ap.assignee}
+                          </div>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+                <div style={{ ...tileLabel, marginBottom: 8 }}>{isDe ? 'Vergangen' : 'Past'}</div>
+                {detail.appointments.past.length === 0 ? (
+                  <div style={{ fontSize: '0.8rem', color: '#94a3b8' }}>—</div>
+                ) : (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                    {detail.appointments.past.map((ap) => (
+                      <div key={ap.id} style={{ padding: '0.5rem 0.7rem', borderRadius: 9, background: '#f8fafc' }}>
+                        <div style={{ fontWeight: 700, fontSize: '0.8rem', color: '#334155' }}>{ap.title}</div>
+                        <div style={{ fontSize: '0.72rem', color: '#94a3b8' }}>
+                          {ap.display_time} · {ap.channel} · {ap.assignee}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* ---------- CONTACTS ---------- */}
+          {crmTab === 'contacts' && (
+            <div style={card}>
+              <div style={sectionHead}>
+                <h3 style={sectionTitle}>
+                  <Users size={15} color="#2563eb" /> {isDe ? 'Kontakte' : 'Contacts'} {countPill(detail.contacts.length)}
+                </h3>
+                <button type="button" onClick={() => openActionModal('contact')} style={smallAddBtn}>
+                  <Plus size={12} /> {isDe ? 'Kontakt' : 'Contact'}
+                </button>
+              </div>
+              {detail.contacts.length === 0 ? (
+                <div style={emptyText}>{isDe ? 'Keine Kontakte hinterlegt.' : 'No contacts added yet.'}</div>
+              ) : (
+                <div style={{ padding: '0.75rem 1rem', display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(260px, 1fr))', gap: 10 }}>
+                  {detail.contacts.map((ct) => (
+                    <div key={ct.id} style={{ padding: '0.85rem', borderRadius: 12, border: '1px solid #e2e8f0' }}>
+                      {contactBlock(ct, true)}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      ) : (
+        <div style={{ ...card, padding: '3rem', textAlign: 'center', color: '#94a3b8' }}>{isDe ? 'Mandant links auswählen.' : 'Choose a client on the left.'}</div>
+      )}
       {/* ACTION MODAL */}
       {modalType && detail && (
         <div
