@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { MessageSquare, Send, X } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useSnackbar } from '../context/SnackbarContext';
+import { ChatAttachButton, ChatAttachmentBubble, ChatPendingFile, checkChatFile, sendChatAttachment, type ChatAttachmentInfo } from './ChatAttachments';
 
 const API_BASE =
   typeof window !== 'undefined' &&
@@ -28,6 +29,7 @@ interface ChatMessage {
   text: string;
   created_at: string;
   read_at: string | null;
+  attachment?: ChatAttachmentInfo | null;
 }
 
 function fmtTime(iso?: string | null): string {
@@ -55,6 +57,15 @@ export const ClientChatModal: React.FC<{
   const [loading, setLoading] = useState(true);
   const [draft, setDraft] = useState('');
   const [sending, setSending] = useState(false);
+  const [pendingFile, setPendingFile] = useState<File | null>(null);
+  const pickFile = (f: File) => {
+    const problem = checkChatFile(f, isDe);
+    if (problem) {
+      error(problem);
+      return;
+    }
+    setPendingFile(f);
+  };
   const endRef = useRef<HTMLDivElement | null>(null);
 
   const headers = (json = false): Record<string, string> => ({
@@ -111,9 +122,18 @@ export const ClientChatModal: React.FC<{
 
   const send = async () => {
     const text = draft.trim();
-    if (!text || sending) return;
+    if ((!text && !pendingFile) || sending) return;
     setSending(true);
     try {
+      if (pendingFile) {
+        const sent = await sendChatAttachment(API_BASE, clientId, pendingFile, text);
+        setDraft('');
+        setPendingFile(null);
+        if (sent) setMessages((m) => [...m, sent]);
+        
+        notifyMessagesChanged();
+        return;
+      }
       const res = await fetch(`${API_BASE}/messages`, {
         method: 'POST',
         headers: headers(true),
@@ -203,7 +223,8 @@ export const ClientChatModal: React.FC<{
                     }}
                   >
                     <div style={{ fontSize: '0.72rem', fontWeight: 800, color: mine ? '#cbd5e1' : '#0a4b4e', marginBottom: 2 }}>{m.sender_name}</div>
-                    <div style={{ whiteSpace: 'pre-wrap', fontSize: '0.9rem', lineHeight: 1.35 }}>{m.text}</div>
+                    {m.attachment && <ChatAttachmentBubble apiBase={API_BASE} messageId={m.id} attachment={m.attachment} mine={mine} isDe={isDe} />}
+                    {m.text && <div style={{ whiteSpace: 'pre-wrap', fontSize: '0.9rem', lineHeight: 1.35, marginTop: m.attachment ? 6 : 0 }}>{m.text}</div>}
                     <div style={{ fontSize: '0.68rem', color: mine ? '#cbd5e1' : '#94a3b8', textAlign: 'right', marginTop: 3 }}>
                       {fmtTime(m.created_at)}
                       {mine ? ` · ${m.read_at ? (isDe ? 'gelesen' : 'read') : isDe ? 'gesendet' : 'sent'}` : ''}
@@ -216,7 +237,13 @@ export const ClientChatModal: React.FC<{
           <div ref={endRef} />
         </div>
 
-        <div style={{ padding: '0.75rem', borderTop: '1px solid #e2e8f0', display: 'flex', gap: 8, alignItems: 'flex-end' }}>
+        {pendingFile && (
+          <div style={{ padding: '0.6rem 0.75rem 0', borderTop: '1px solid #e2e8f0' }}>
+            <ChatPendingFile file={pendingFile} isDe={isDe} onRemove={() => setPendingFile(null)} />
+          </div>
+        )}
+        <div style={{ padding: '0.75rem', borderTop: pendingFile ? 'none' : '1px solid #e2e8f0', display: 'flex', gap: 8, alignItems: 'flex-end' }}>
+          <ChatAttachButton isDe={isDe} disabled={sending} onPick={pickFile} />
           <textarea
             autoFocus
             value={draft}
@@ -235,7 +262,7 @@ export const ClientChatModal: React.FC<{
           <button
             type="button"
             onClick={send}
-            disabled={sending || !draft.trim()}
+            disabled={sending || (!draft.trim() && !pendingFile)}
             style={{
               background: '#0a4b4e',
               color: '#ffffff',
@@ -244,7 +271,7 @@ export const ClientChatModal: React.FC<{
               padding: '0.65rem 1rem',
               fontWeight: 800,
               cursor: sending ? 'wait' : 'pointer',
-              opacity: sending || !draft.trim() ? 0.6 : 1,
+              opacity: sending || (!draft.trim() && !pendingFile) ? 0.6 : 1,
               display: 'inline-flex',
               alignItems: 'center',
               gap: 6,

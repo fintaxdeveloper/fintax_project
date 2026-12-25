@@ -8,14 +8,18 @@
  *   POST /api/messages/read       {client_id}   -> mark the other side's messages as read for the caller
  *   GET  /api/messages/unread?client_id=...     -> unread count for the caller
  *   GET  /api/admin/messages/threads            -> admin: every active client with last message + unread count
+ *   POST /api/messages/attachment (multipart: file, client_id, text?) -> send a picture or PDF
+ *   GET  /api/messages/:id/attachment            -> the file of one message (same access rules)
  * A client can only read / write its own thread (canAccessClient).
+ * Attachments: <storage>/message_attachments/<client>/<id>.<ext>, kept unchanged (never deleted here).
  */
 import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
 import type { Express, Response } from 'express';
 import type { AuthenticatedRequest } from './authService.js';
-import { getStorageDir } from './envConfig.js';
+import multer from 'multer';
+import { getStorageDir, getTempDir } from './envConfig.js';
 import { pool } from './pgClient.js';
 
 export type ChatSender = 'client' | 'fintax';
@@ -28,6 +32,59 @@ export interface ChatMessage {
   text: string;
   created_at: string;
   read_at: string | null; // when the OTHER side read it
+  attachment?: ChatAttachment | null;
+}
+
+export interface ChatAttachment {
+  name: string;
+  mime: string;
+  size: number;
+  /** file name inside the attachment folder (never sent to the browser) */
+  stored?: string;
+}
+
+const ATTACH_MAX_MB = 20;
+const ATTACH_DIR = path.join(getStorageDir(), 'message_attachments');
+const ATTACH_TYPES: Record<string, { ext: string; magic: (b: Buffer) => boolean }> = {
+  'application/pdf': { ext: 'pdf', magic: (b) => b.subarray(0, 5).toString('latin1') === '%PDF-' },
+  'image/jpeg': { ext: 'jpg', magic: (b) => b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff },
+  'image/png': { ext: 'png', magic: (b) => b.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) },
+  'image/webp': { ext: 'webp', magic: (b) => b.subarray(0, 4).toString('latin1') === 'RIFF' && b.subarray(8, 12).toString('latin1') === 'WEBP' },
+  'image/heic': {
+    ext: 'heic',
+    magic: (b) => b.subarray(4, 8).toString('latin1') === 'ftyp' && /^(heic|heix|mif1|msf1|hevc)/.test(b.subarray(8, 12).toString('latin1')),
+  },
+};
+
+/** The real type of a file from its first bytes (the browser's mime type is not trusted). */
+function sniffType(file: string): string | null {
+  const fd = fs.openSync(file, 'r');
+  try {
+    const head = Buffer.alloc(16);
+    fs.readSync(fd, head, 0, 16, 0);
+    for (const [mime, t] of Object.entries(ATTACH_TYPES)) if (t.magic(head)) return mime;
+    return null;
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+function safeName(name: string): string {
+  const base = path.basename(String(name || 'file')).replace(/[\u0000-\u001f"<>|:*?\\/]+/g, '_').trim();
+  return (base || 'file').slice(0, 120);
+}
+
+/** What a browser or the app gets: no storage path. */
+function publicMsg(m: ChatMessage): ChatMessage {
+  if (!m.attachment) return m;
+  const { stored: _stored, ...att } = m.attachment;
+  return { ...m, attachment: att };
+}
+
+function previewText(m: ChatMessage): string {
+  if (m.text) return m.text;
+  if (m.attachment) return `📎 ${m.attachment.name}`;
+  return '';
 }
 
 const MAX_TEXT = 4000;
@@ -68,15 +125,16 @@ export const messageService = {
       .sort((a, b) => a.created_at.localeCompare(b.created_at));
   },
 
-  send(clientId: string, sender: ChatSender, senderName: string, text: string): ChatMessage {
+  send(clientId: string, sender: ChatSender, senderName: string, text: string, attachment?: ChatAttachment | null, id?: string): ChatMessage {
     const msg: ChatMessage = {
-      id: crypto.randomUUID(),
+      id: id || crypto.randomUUID(),
       client_id: clientId,
       sender,
       sender_name: senderName,
       text,
       created_at: new Date().toISOString(),
       read_at: null,
+      ...(attachment ? { attachment } : {}),
     };
     save([...load(), msg]);
     return msg;
@@ -124,7 +182,7 @@ export function registerMessageRoutes(
   app.get('/api/messages', (req: AuthenticatedRequest, res) => {
     const clientId = clientIdOf(req, req.query.client_id);
     if (!guard(req, res, clientId)) return;
-    res.json({ ok: true, messages: messageService.list(clientId) });
+    res.json({ ok: true, messages: messageService.list(clientId).map(publicMsg) });
   });
 
   app.post('/api/messages', (req: AuthenticatedRequest, res) => {
@@ -144,6 +202,77 @@ export function registerMessageRoutes(
       console.error('[Messages] send failed:', err);
       res.status(500).json({ ok: false, error: err?.message || 'Message could not be saved.' });
     }
+  });
+
+  const attachUpload = multer({ dest: getTempDir(), limits: { fileSize: ATTACH_MAX_MB * 1024 * 1024, files: 1 } });
+
+  app.post('/api/messages/attachment', (req: AuthenticatedRequest, res, next) => {
+    attachUpload.single('file')(req as any, res as any, (err: any) => {
+      if (err) {
+        const tooBig = err?.code === 'LIMIT_FILE_SIZE';
+        return res.status(tooBig ? 413 : 400).json({
+          ok: false,
+          error: tooBig ? `File too large (max ${ATTACH_MAX_MB} MB).` : `Upload error: ${err?.message || err}`,
+        });
+      }
+      next();
+    });
+  }, (req: AuthenticatedRequest, res) => {
+    const file = (req as any).file as { path: string; originalname: string; size: number } | undefined;
+    const cleanup = () => {
+      if (file?.path) fs.promises.unlink(file.path).catch(() => {});
+    };
+    const clientId = clientIdOf(req, req.body?.client_id);
+    if (!guard(req, res, clientId)) return cleanup();
+    if (!file) return res.status(400).json({ ok: false, error: 'No file.' });
+    const text = String(req.body?.text || '').trim();
+    if (text.length > MAX_TEXT) {
+      cleanup();
+      return res.status(400).json({ ok: false, error: `Message is too long (max ${MAX_TEXT} characters).` });
+    }
+    try {
+      const mime = sniffType(file.path);
+      if (!mime) {
+        cleanup();
+        return res.status(415).json({ ok: false, error: 'Only pictures (JPG, PNG, WEBP, HEIC) and PDF files can be sent.' });
+      }
+      const id = crypto.randomUUID();
+      const dir = path.join(ATTACH_DIR, clientId.replace(/[^a-zA-Z0-9_-]/g, '_'));
+      fs.mkdirSync(dir, { recursive: true });
+      const stored = `${id}.${ATTACH_TYPES[mime].ext}`;
+      fs.copyFileSync(file.path, path.join(dir, stored));
+      cleanup();
+      let name = safeName(file.originalname);
+      if (!new RegExp(`\\.${ATTACH_TYPES[mime].ext === 'jpg' ? 'jpe?g' : ATTACH_TYPES[mime].ext}$`, 'i').test(name)) {
+        name = `${name.replace(/\.[^.]*$/, '')}.${ATTACH_TYPES[mime].ext}`;
+      }
+      const sender = senderOf(req);
+      const senderName = String((req.user as any)?.name || (sender === 'client' ? 'Client' : 'FinTax'));
+      const msg = messageService.send(clientId, sender, senderName, text, { name, mime, size: file.size, stored }, id);
+      messageService.markRead(clientId, sender);
+      res.status(201).json({ ok: true, message: publicMsg(msg) });
+    } catch (err: any) {
+      cleanup();
+      console.error('[Messages] attachment failed:', err);
+      res.status(500).json({ ok: false, error: err?.message || 'File could not be saved.' });
+    }
+  });
+
+  app.get('/api/messages/:id/attachment', (req: AuthenticatedRequest, res) => {
+    const msg = load().find((m) => m.id === String(req.params.id || ''));
+    if (!msg || !msg.attachment?.stored) return res.status(404).json({ ok: false, error: 'File not found.' });
+    if (!canAccessClient(req, msg.client_id)) return res.status(403).json({ ok: false, error: 'Zugriff verweigert.' });
+    const file = path.join(ATTACH_DIR, msg.client_id.replace(/[^a-zA-Z0-9_-]/g, '_'), path.basename(msg.attachment.stored));
+    if (!fs.existsSync(file)) return res.status(404).json({ ok: false, error: 'File not found.' });
+    const download = String(req.query.download || '') === '1';
+    res.setHeader('Content-Type', msg.attachment.mime);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cache-Control', 'private, max-age=300');
+    res.setHeader(
+      'Content-Disposition',
+      `${download ? 'attachment' : 'inline'}; filename="${msg.attachment.name.replace(/[^\x20-\x7e]/g, '_').replace(/"/g, '')}"; filename*=UTF-8''${encodeURIComponent(msg.attachment.name)}`
+    );
+    fs.createReadStream(file).pipe(res);
   });
 
   app.post('/api/messages/read', (req: AuthenticatedRequest, res) => {
@@ -187,7 +316,7 @@ export function registerMessageRoutes(
           client_number: c.client_number,
           message_count: msgs.length,
           unread: msgs.filter((m) => m.sender === 'client' && !m.read_at).length,
-          last_text: last ? last.text.slice(0, 140) : '',
+          last_text: last ? previewText(last).slice(0, 140) : '',
           last_sender: last ? last.sender : null,
           last_at: last ? last.created_at : null,
         };

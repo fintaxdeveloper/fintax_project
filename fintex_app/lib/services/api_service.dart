@@ -2286,6 +2286,60 @@ class ApiService {
     }
   }
 
+  /// Sends a picture or PDF (with optional text) to FinTax.
+  /// Returns {'message': Map} on success or {'error': String}.
+  static Future<Map<String, dynamic>> sendMessageAttachment(String clientId, File file, {String text = ''}) async {
+    try {
+      final req = http.MultipartRequest('POST', Uri.parse('$baseUrl/messages/attachment'));
+      req.headers.addAll(_authHeaders(jsonContent: false));
+      req.fields['client_id'] = clientId;
+      if (text.isNotEmpty) req.fields['text'] = text;
+      req.files.add(await http.MultipartFile.fromPath('file', file.path));
+      final res = await _sendMultipart(req, timeout: const Duration(minutes: 2));
+      Map<String, dynamic> data = {};
+      try {
+        final decoded = jsonDecode(res.body);
+        if (decoded is Map) data = Map<String, dynamic>.from(decoded);
+      } catch (_) {}
+      if ((res.statusCode == 201 || res.statusCode == 200) && data['ok'] == true && data['message'] is Map) {
+        return {'message': Map<String, dynamic>.from(data['message'] as Map)};
+      }
+      return {'error': (data['error'] ?? 'Error ${res.statusCode}').toString()};
+    } catch (e) {
+      debugPrint('[ApiService] sendMessageAttachment error: $e');
+      return {'error': '$e'};
+    }
+  }
+
+  /// The file of one chat message as bytes (for picture previews). Null on error.
+  static Future<Uint8List?> fetchMessageAttachmentBytes(String messageId) async {
+    try {
+      final uri = Uri.parse('$baseUrl/messages/${Uri.encodeComponent(messageId)}/attachment');
+      final res = await _get(uri, headers: _authHeaders(jsonContent: false), isBinary: true, timeout: const Duration(seconds: 30));
+      if (res.statusCode == 200 && res.bodyBytes.isNotEmpty) return res.bodyBytes;
+    } catch (e) {
+      debugPrint('[ApiService] fetchMessageAttachmentBytes error: $e');
+    }
+    return null;
+  }
+
+  /// Saves the file of one chat message in the app folder (to open it). Null on error.
+  static Future<File?> downloadMessageAttachment(String messageId, String fileName) async {
+    final bytes = await fetchMessageAttachmentBytes(messageId);
+    if (bytes == null) return null;
+    try {
+      final dir = await getTemporaryDirectory();
+      var safeName = fileName.replaceAll(RegExp(r'[^a-zA-Z0-9._-]'), '_');
+      if (safeName.isEmpty) safeName = 'file';
+      final file = File('${dir.path}/chat_${messageId.substring(0, messageId.length < 8 ? messageId.length : 8)}_$safeName');
+      await file.writeAsBytes(bytes, flush: true);
+      return file;
+    } catch (e) {
+      debugPrint('[ApiService] downloadMessageAttachment error: $e');
+      return null;
+    }
+  }
+
   /// Marks FinTax's messages as read (the client opened the chat).
   static Future<void> markMessagesRead(String clientId) async {
     try {

@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronLeft, MessageSquare, RefreshCw, Search, Send } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useSnackbar } from '../context/SnackbarContext';
+import { ChatAttachButton, ChatAttachmentBubble, ChatPendingFile, checkChatFile, sendChatAttachment, type ChatAttachmentInfo } from './ChatAttachments';
 import type { Language } from '../translations';
 import { notifyMessagesChanged } from './ClientChatModal';
 
@@ -31,6 +32,7 @@ interface ChatMessage {
   text: string;
   created_at: string;
   read_at: string | null;
+  attachment?: ChatAttachmentInfo | null;
 }
 
 function fmtTime(iso?: string | null): string {
@@ -57,6 +59,15 @@ export const AdminMessagesPanel: React.FC<{ lang: Language }> = ({ lang }) => {
   const [loadingChat, setLoadingChat] = useState(false);
   const [draft, setDraft] = useState('');
   const [sending, setSending] = useState(false);
+  const [pendingFile, setPendingFile] = useState<File | null>(null);
+  const pickFile = (f: File) => {
+    const problem = checkChatFile(f, isDe);
+    if (problem) {
+      error(problem);
+      return;
+    }
+    setPendingFile(f);
+  };
   const listEndRef = useRef<HTMLDivElement | null>(null);
 
   const headers = (json = false): Record<string, string> => ({
@@ -124,14 +135,24 @@ export const AdminMessagesPanel: React.FC<{ lang: Language }> = ({ lang }) => {
     setSelectedId(clientId);
     setMessages([]);
     setDraft('');
+    setPendingFile(null);
     loadChat(clientId);
   };
 
   const send = async () => {
     const text = draft.trim();
-    if (!text || !selectedId || sending) return;
+    if ((!text && !pendingFile) || !selectedId || sending) return;
     setSending(true);
     try {
+      if (pendingFile) {
+        const sent = await sendChatAttachment(API_BASE, selectedId, pendingFile, text);
+        setDraft('');
+        setPendingFile(null);
+        if (sent) setMessages((m) => [...m, sent]);
+        loadThreads(true);
+        notifyMessagesChanged();
+        return;
+      }
       const res = await fetch(`${API_BASE}/messages`, {
         method: 'POST',
         headers: headers(true),
@@ -291,7 +312,8 @@ export const AdminMessagesPanel: React.FC<{ lang: Language }> = ({ lang }) => {
                       >
                         {!mine && <div style={{ fontSize: '0.72rem', fontWeight: 800, color: '#0a4b4e', marginBottom: 2 }}>{m.sender_name}</div>}
                         {mine && <div style={{ fontSize: '0.72rem', fontWeight: 700, color: '#cbd5e1', marginBottom: 2 }}>{m.sender_name}</div>}
-                        <div style={{ whiteSpace: 'pre-wrap', fontSize: '0.9rem', lineHeight: 1.35 }}>{m.text}</div>
+                        {m.attachment && <ChatAttachmentBubble apiBase={API_BASE} messageId={m.id} attachment={m.attachment} mine={mine} isDe={isDe} />}
+                        {m.text && <div style={{ whiteSpace: 'pre-wrap', fontSize: '0.9rem', lineHeight: 1.35, marginTop: m.attachment ? 6 : 0 }}>{m.text}</div>}
                         <div style={{ fontSize: '0.68rem', color: mine ? '#cbd5e1' : '#94a3b8', textAlign: 'right', marginTop: 3 }}>
                           {fmtTime(m.created_at)}
                           {mine ? ` · ${m.read_at ? (isDe ? 'gelesen' : 'read') : isDe ? 'gesendet' : 'sent'}` : ''}
@@ -303,7 +325,13 @@ export const AdminMessagesPanel: React.FC<{ lang: Language }> = ({ lang }) => {
               )}
               <div ref={listEndRef} />
             </div>
-            <div style={{ padding: '0.75rem', borderTop: '1px solid #e2e8f0', display: 'flex', gap: 8, alignItems: 'flex-end' }}>
+            {pendingFile && (
+              <div style={{ padding: '0.6rem 0.75rem 0', borderTop: '1px solid #e2e8f0' }}>
+                <ChatPendingFile file={pendingFile} isDe={isDe} onRemove={() => setPendingFile(null)} />
+              </div>
+            )}
+            <div style={{ padding: '0.75rem', borderTop: pendingFile ? 'none' : '1px solid #e2e8f0', display: 'flex', gap: 8, alignItems: 'flex-end' }}>
+              <ChatAttachButton isDe={isDe} disabled={sending} onPick={pickFile} />
               <textarea
                 value={draft}
                 onChange={(e) => setDraft(e.target.value)}
@@ -321,7 +349,7 @@ export const AdminMessagesPanel: React.FC<{ lang: Language }> = ({ lang }) => {
               <button
                 type="button"
                 onClick={send}
-                disabled={sending || !draft.trim()}
+                disabled={sending || (!draft.trim() && !pendingFile)}
                 style={{
                   background: '#0a4b4e',
                   color: '#fff',
@@ -330,7 +358,7 @@ export const AdminMessagesPanel: React.FC<{ lang: Language }> = ({ lang }) => {
                   padding: '0.65rem 1rem',
                   fontWeight: 800,
                   cursor: sending ? 'wait' : 'pointer',
-                  opacity: sending || !draft.trim() ? 0.6 : 1,
+                  opacity: sending || (!draft.trim() && !pendingFile) ? 0.6 : 1,
                   display: 'flex',
                   alignItems: 'center',
                   gap: 6,
