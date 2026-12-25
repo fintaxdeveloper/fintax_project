@@ -1,0 +1,6 @@
+# Folders in Drive "_INBOX/01_Clients" that are never synced with the server
+# (archives and project folders of the team). One line per folder: - /<name>/**
+- /00_Archiv/**
+- /01_Project One_Zaid/**
+- /02_Project Two_Harish/**
+- /01_test/**
