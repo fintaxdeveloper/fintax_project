@@ -165,3 +165,64 @@ export function KpiCard(props: {
 export function CardGrid({ children, min = 260 }: { children: ReactNode; min?: number }) {
   return <div style={{ display: 'grid', gridTemplateColumns: `repeat(auto-fill, minmax(${min}px, 1fr))`, gap: 12 }}>{children}</div>;
 }
+
+/**
+ * Compact key figure used on every client page (same look as the Cash page):
+ * icon left, small caps label, big value, one hint line.
+ */
+export function StatBox(props: { icon: ReactNode; from: string; to: string; label: string; value: string; sub?: string; valueColor?: string; onClick?: () => void }) {
+  const { icon, from, to, label, value, sub, valueColor, onClick } = props;
+  const [hover, setHover] = useState(false);
+  return (
+    <div
+      role={onClick ? 'button' : undefined}
+      tabIndex={onClick ? 0 : undefined}
+      onClick={onClick}
+      onKeyDown={(e) => onClick && (e.key === 'Enter' || e.key === ' ') && onClick()}
+      onMouseEnter={() => setHover(true)}
+      onMouseLeave={() => setHover(false)}
+      style={{
+        display: 'flex',
+        alignItems: 'center',
+        gap: 14,
+        padding: '16px 18px',
+        borderRadius: 16,
+        border: `1px solid ${hover ? `${from}55` : C.border}`,
+        background: `radial-gradient(140% 140% at 100% 0%, ${from}10 0%, #ffffff 60%)`,
+        boxShadow: hover ? `0 10px 22px -14px ${from}88` : '0 1px 2px rgba(15,23,42,0.04)',
+        transition: 'box-shadow .2s ease, border-color .2s ease',
+        cursor: onClick ? 'pointer' : 'default',
+        minWidth: 0,
+      }}
+    >
+      <IconTile icon={icon} from={from} to={to} size={42} hover={hover} />
+      <div style={{ minWidth: 0 }}>
+        <div style={{ fontSize: 11.5, fontWeight: 800, letterSpacing: 0.7, textTransform: 'uppercase', color: '#64748b', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{label}</div>
+        <div style={{ fontSize: 21, fontWeight: 900, color: valueColor || C.text, fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' }}>{value}</div>
+        {sub && <div style={{ fontSize: 12.5, color: C.text2, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{sub}</div>}
+      </div>
+    </div>
+  );
+}
+
+/** Row of StatBoxes: fills the width, wraps on small screens */
+export function StatRow({ children, min = 210 }: { children: ReactNode; min?: number }) {
+  return <div style={{ display: 'grid', gridTemplateColumns: `repeat(auto-fit, minmax(${min}px, 1fr))`, gap: 12 }}>{children}</div>;
+}
+
+/** White section card with a title line (title, small subtitle, actions on the right) */
+export function SectionCard({ title, sub, right, children, pad = true }: { title?: ReactNode; sub?: ReactNode; right?: ReactNode; children: ReactNode; pad?: boolean }) {
+  return (
+    <div style={{ background: '#fff', border: `1px solid ${C.border}`, borderRadius: 18, overflow: 'hidden', boxShadow: '0 1px 2px rgba(15,23,42,0.04)' }}>
+      {(title || right) && (
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '14px 18px', borderBottom: `1px solid ${C.border}`, flexWrap: 'wrap' }}>
+          {title && <div style={{ fontWeight: 900, fontSize: 15.5, color: C.text }}>{title}</div>}
+          {sub && <div style={{ fontSize: 13, color: C.text2 }}>{sub}</div>}
+          <div style={{ flex: 1 }} />
+          {right}
+        </div>
+      )}
+      <div style={{ padding: pad ? 14 : 0 }}>{children}</div>
+    </div>
+  );
+}

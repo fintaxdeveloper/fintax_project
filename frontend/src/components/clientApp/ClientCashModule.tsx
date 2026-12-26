@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { CSSProperties, ReactNode } from 'react';
+import type { CSSProperties } from 'react';
 import {
   ArrowDownLeft,
   ArrowUpRight,
@@ -20,7 +20,7 @@ import {
 import { useSnackbar } from '../../context/SnackbarContext';
 import { openAuthenticatedFileInNewTab } from '../../utils/authFile';
 import { API_BASE, C, MONTHS_DE, MONTHS_EN, UI, apiDelete, apiGet, apiPost, apiUpload, fmtDmy, fmtEur } from './clientApi';
-import { IconTile } from './clientUi';
+import { IconTile, StatBox } from './clientUi';
 
 /**
  * Cash book ("Kasse") – same flow as the app (fintex_app cash_screen / add_cash_entry_screen):
@@ -78,36 +78,6 @@ function parseAmount(raw: string): number {
 }
 
 const cell: CSSProperties = { ...UI.input, padding: '8px 10px', fontSize: 13.5 };
-
-/** Compact key figure: icon left, small caps label, big value (Receipts page look) */
-function StatBox({ icon, from, to, label, value, sub, valueColor }: { icon: ReactNode; from: string; to: string; label: string; value: string; sub?: string; valueColor?: string }) {
-  const [hover, setHover] = useState(false);
-  return (
-    <div
-      onMouseEnter={() => setHover(true)}
-      onMouseLeave={() => setHover(false)}
-      style={{
-        display: 'flex',
-        alignItems: 'center',
-        gap: 14,
-        padding: '16px 18px',
-        borderRadius: 16,
-        border: `1px solid ${hover ? `${from}55` : C.border}`,
-        background: `radial-gradient(140% 140% at 100% 0%, ${from}10 0%, #ffffff 60%)`,
-        boxShadow: hover ? `0 10px 22px -14px ${from}88` : '0 1px 2px rgba(15,23,42,0.04)',
-        transition: 'box-shadow .2s ease, border-color .2s ease',
-        minWidth: 0,
-      }}
-    >
-      <IconTile icon={icon} from={from} to={to} size={42} hover={hover} />
-      <div style={{ minWidth: 0 }}>
-        <div style={{ fontSize: 11.5, fontWeight: 800, letterSpacing: 0.7, textTransform: 'uppercase', color: '#64748b', whiteSpace: 'nowrap' }}>{label}</div>
-        <div style={{ fontSize: 21, fontWeight: 900, color: valueColor || C.text, fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' }}>{value}</div>
-        {sub && <div style={{ fontSize: 12.5, color: C.text2, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{sub}</div>}
-      </div>
-    </div>
-  );
-}
 
 export function ClientCashModule({ isDe, clientId }: { isDe: boolean; clientId: string }) {
   const { success, error, warning } = useSnackbar();

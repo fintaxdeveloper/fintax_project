@@ -11,9 +11,15 @@ import { ClientPayrollModule } from '../components/clientApp/ClientPayrollModule
 import { ClientMasterModule } from '../components/clientApp/ClientMasterModule';
 import { ClientCashModule } from '../components/clientApp/ClientCashModule';
 import { API_BASE, C, UI, apiGet, apiPost, fmtDmy, fmtEur } from '../components/clientApp/clientApi';
-import { CardGrid, IconTile, KpiCard, ModuleCard } from '../components/clientApp/clientUi';
+import { CardGrid, IconTile, ModuleCard, SectionCard, StatBox, StatRow } from '../components/clientApp/clientUi';
 import {
+  AlarmClock,
+  Banknote,
   Building,
+  CircleCheck,
+  Clock,
+  Landmark,
+  TriangleAlert,
   CalendarDays,
   ChartColumn,
   FileText,
@@ -217,21 +223,12 @@ function InvoicesScreen({ isDe, clientId, onChanged }: { isDe: boolean; clientId
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-      <div style={{ ...card, background: `linear-gradient(135deg, ${C.primary}, ${C.primaryDark})`, color: '#fff', border: 'none', display: 'flex', gap: 20, flexWrap: 'wrap', alignItems: 'center' }}>
-        <div style={{ flex: '1 1 220px' }}>
-          <div style={{ fontSize: 13, opacity: 0.85 }}>{isDe ? 'Noch zu zahlen' : 'Still to pay'}</div>
-          <div style={{ fontSize: 28, fontWeight: 900, fontVariantNumeric: 'tabular-nums' }}>{fmtEur(data.still_to_pay, isDe)}</div>
-          <div style={{ fontSize: 13, opacity: 0.85 }}>
-            {data.open_count || 0} {isDe ? 'offen' : 'open'} · {data.overdue_count || 0} {isDe ? 'überfällig' : 'overdue'} · {data.reminder_count || 0} {isDe ? 'Mahnung' : 'reminder'}
-          </div>
-        </div>
-        {totalPaid > 0 && (
-          <div style={{ background: 'rgba(255,255,255,0.12)', border: '1px solid rgba(255,255,255,0.2)', borderRadius: 14, padding: '10px 14px' }}>
-            <div style={{ fontSize: 12, opacity: 0.85 }}>{isDe ? 'Bereits bezahlt' : 'Already paid'}</div>
-            <div style={{ fontSize: 18, fontWeight: 900 }}>{fmtEur(totalPaid, isDe)}</div>
-          </div>
-        )}
-      </div>
+      <StatRow>
+        <StatBox icon={<Receipt size={19} />} from="#3b82f6" to="#1d4ed8" label={isDe ? 'Noch zu zahlen' : 'Still to pay'} value={fmtEur(data.still_to_pay, isDe)} valueColor={Number(data.still_to_pay) > 0 ? C.red : undefined} sub={`${data.open_count || 0} ${isDe ? 'offen' : 'open'}`} />
+        <StatBox icon={<CircleCheck size={19} />} from="#10b981" to="#047857" label={isDe ? 'Bereits bezahlt' : 'Already paid'} value={fmtEur(totalPaid, isDe)} valueColor="#047857" sub={`${invoices.filter((i) => i.computed_status === 'PAID').length} ${isDe ? 'bezahlt' : 'paid'}`} />
+        <StatBox icon={<AlarmClock size={19} />} from="#f43f5e" to="#be123c" label={isDe ? 'Überfällig' : 'Overdue'} value={String(data.overdue_count || 0)} valueColor={(data.overdue_count || 0) > 0 ? C.red : undefined} sub={`${data.reminder_count || 0} ${isDe ? 'Mahnung(en)' : 'reminder(s)'}`} />
+        <StatBox icon={<FileText size={19} />} from="#8b5cf6" to="#6d28d9" label={isDe ? 'Rechnungen' : 'Invoices'} value={String(invoices.length)} sub={isDe ? 'insgesamt' : 'in total'} />
+      </StatRow>
       {note && <div style={{ ...card, background: C.amberBg, borderColor: C.amberBorder, color: C.amber, fontWeight: 700, fontSize: 14 }}>{note}</div>}
       <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
         {tabs.map((t) => (
@@ -387,7 +384,7 @@ function ContractsScreen({ isDe, clientId }: { isDe: boolean; clientId: string }
   }, [clientId]);
   if (!data) return <div style={{ ...card, color: C.text2, textAlign: 'center' }}>{isDe ? 'Lade…' : 'Loading…'}</div>;
   const row = (c: any) => (
-    <div key={c.id} style={{ ...card, display: 'flex', alignItems: 'center', gap: 10, marginBottom: 8 }}>
+    <div key={c.id} style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '10px 6px', borderBottom: `1px solid ${C.border}` }}>
       <div style={{ flex: 1 }}>
         <div style={{ fontWeight: 800, fontSize: 15 }}>{c.title}</div>
         <div style={{ fontSize: 13, color: C.text2 }}>
@@ -408,28 +405,24 @@ function ContractsScreen({ isDe, clientId }: { isDe: boolean; clientId: string }
   const ended: any[] = data.ended_contracts || [];
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-      <div style={{ ...card, background: C.primary, color: '#fff', border: 'none' }}>
-        <div style={{ fontSize: 13, opacity: 0.85 }}>{isDe ? 'Laufende Kosten pro Monat' : 'Running costs per month'}</div>
-        <div style={{ fontSize: 28, fontWeight: 900 }}>{fmtEur(data.running_costs_per_month, isDe)}</div>
-        <div style={{ fontSize: 13, opacity: 0.85 }}>
-          {data.active_contracts_count || 0} {isDe ? 'aktive Verträge' : 'active contracts'}
-        </div>
-      </div>
+      <StatRow>
+        <StatBox icon={<Wallet size={19} />} from="#ec4899" to="#be185d" label={isDe ? 'Kosten pro Monat' : 'Costs per month'} value={fmtEur(data.running_costs_per_month, isDe)} sub={isDe ? 'laufende Verträge' : 'running contracts'} />
+        <StatBox icon={<FileText size={19} />} from="#3b82f6" to="#1d4ed8" label={isDe ? 'Aktive Verträge' : 'Active contracts'} value={String(data.active_contracts_count || active.length)} />
+        <StatBox icon={<TriangleAlert size={19} />} from="#f43f5e" to="#be123c" label={isDe ? 'Handlung nötig' : 'Action needed'} value={String(action.length)} valueColor={action.length > 0 ? C.red : undefined} sub={isDe ? 'z. B. Kündigungsfrist' : 'e.g. notice period'} />
+        <StatBox icon={<Clock size={19} />} from="#64748b" to="#334155" label={isDe ? 'Beendet' : 'Ended'} value={String(ended.length)} />
+      </StatRow>
       {action.length > 0 && (
-        <div>
-          <div style={{ fontWeight: 800, color: C.red, marginBottom: 6 }}>{isDe ? 'Handlung nötig' : 'Action needed'}</div>
+        <SectionCard title={<span style={{ color: C.red }}>{isDe ? 'Handlung nötig' : 'Action needed'}</span>} sub={`${action.length}`}>
           {action.map(row)}
-        </div>
+        </SectionCard>
       )}
-      <div>
-        <div style={{ fontWeight: 800, marginBottom: 6 }}>{isDe ? 'Aktive Verträge' : 'Active contracts'}</div>
-        {active.length === 0 ? <div style={{ ...card, color: C.text2 }}>{isDe ? 'Keine Verträge.' : 'No contracts.'}</div> : active.map(row)}
-      </div>
+      <SectionCard title={isDe ? 'Aktive Verträge' : 'Active contracts'} sub={`${active.length}`}>
+        {active.length === 0 ? <div style={{ color: C.text2, textAlign: 'center', padding: 10 }}>{isDe ? 'Keine Verträge.' : 'No contracts.'}</div> : active.map(row)}
+      </SectionCard>
       {ended.length > 0 && (
-        <div>
-          <div style={{ fontWeight: 800, marginBottom: 6, color: C.text2 }}>{isDe ? 'Beendet' : 'Ended'}</div>
+        <SectionCard title={<span style={{ color: C.text2 }}>{isDe ? 'Beendet' : 'Ended'}</span>} sub={`${ended.length}`}>
           {ended.map(row)}
-        </div>
+        </SectionCard>
       )}
     </div>
   );
@@ -540,8 +533,15 @@ function AppointmentsScreen({ isDe, clientId }: { isDe: boolean; clientId: strin
     );
   }
 
+  const upcomingList: any[] = data.upcoming || [];
+  const nextA = upcomingList[0];
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+      <StatRow>
+        <StatBox icon={<CalendarDays size={19} />} from="#10b981" to="#047857" label={isDe ? 'Nächster Termin' : 'Next appointment'} value={nextA ? `${fmtDmy(String(nextA.start_berlin || '').slice(0, 10))} ${String(nextA.start_berlin || '').slice(11, 16)}` : '—'} sub={nextA ? String(nextA.title || '') : isDe ? 'Kein Termin geplant' : 'Nothing planned'} />
+        <StatBox icon={<Clock size={19} />} from="#3b82f6" to="#1d4ed8" label={isDe ? 'Anstehend' : 'Upcoming'} value={String(upcomingList.length)} onClick={() => setTab('upcoming')} />
+        <StatBox icon={<CircleCheck size={19} />} from="#64748b" to="#334155" label={isDe ? 'Vergangen' : 'Past'} value={String((data.past || []).length)} onClick={() => setTab('past')} />
+      </StatRow>
       <div style={{ display: 'flex', gap: 8 }}>
         <div style={{ display: 'flex', background: '#f1f5f9', borderRadius: 12, padding: 4, flex: 1 }}>
           {(['upcoming', 'past'] as const).map((t) => (
@@ -842,6 +842,28 @@ function StatCard(props: { icon: ReactNode; from: string; to: string; label: str
 /* Portal shell                                                        */
 /* ------------------------------------------------------------------ */
 export function ClientAppPortal({ lang, renderLegacy }: ClientAppPortalProps) {
+  // The top bar scrolls away with the page: the fixed sidebar and the sticky page header follow its
+  // real bottom edge, so they always touch the top bar (or the top of the window once it is gone).
+  const [navBottom, setNavBottom] = useState(64);
+  useEffect(() => {
+    let raf = 0;
+    const measure = () => {
+      cancelAnimationFrame(raf);
+      raf = requestAnimationFrame(() => {
+        const nav = document.querySelector('.fintax-navbar');
+        const b = nav ? Math.max(0, Math.round(nav.getBoundingClientRect().bottom)) : 0;
+        setNavBottom((prev) => (prev === b ? prev : b));
+      });
+    };
+    measure();
+    document.addEventListener('scroll', measure, true);
+    window.addEventListener('resize', measure);
+    return () => {
+      cancelAnimationFrame(raf);
+      document.removeEventListener('scroll', measure, true);
+      window.removeEventListener('resize', measure);
+    };
+  }, []);
   const { user } = useAuth();
   const isDe = lang === 'de';
   const clientId = user?.id || '';
@@ -1063,7 +1085,7 @@ export function ClientAppPortal({ lang, renderLegacy }: ClientAppPortalProps) {
       t === 'red' ? { bg: C.redBg, fg: C.red, bd: C.redBorder } : t === 'amber' ? { bg: C.amberBg, fg: C.amber, bd: C.amberBorder } : { bg: '#eff6ff', fg: '#1d4ed8', bd: '#bfdbfe' };
 
     return (
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
         {/* Greeting */}
         <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
           <div style={{ flex: 1, minWidth: 220 }}>
@@ -1108,56 +1130,58 @@ export function ClientAppPortal({ lang, renderLegacy }: ClientAppPortalProps) {
 
         {/* Money in / out */}
         <div>
-          <div style={{ display: 'flex', alignItems: 'baseline', gap: 10, margin: '6px 0 12px', flexWrap: 'wrap' }}>
-            <div style={{ fontWeight: 900, fontSize: 20, color: C.text }}>{isDe ? 'Einnahmen & Ausgaben' : 'Income & expenses'}</div>
+          <div style={{ display: 'flex', alignItems: 'baseline', gap: 10, margin: '2px 0 10px', flexWrap: 'wrap' }}>
+            <div style={{ fontWeight: 900, fontSize: 17, color: C.text }}>{isDe ? 'Einnahmen & Ausgaben' : 'Income & expenses'}</div>
             <div style={{ fontSize: 13, color: C.text2 }}>
               {money && money !== 'loading'
                 ? `${monthLabel(money.monthKey, isDe)} · ${isDe ? 'laut Kontoauszug' : 'from your bank statement'}`
                 : isDe ? 'aus Ihrem letzten Kontoauszug' : 'from your latest bank statement'}
             </div>
           </div>
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 12 }}>
-            <KpiCard
-              icon={<TrendingUp size={21} strokeWidth={2.3} />}
+          <StatRow min={240}>
+            <StatBox
+              icon={<TrendingUp size={19} strokeWidth={2.3} />}
               from="#10b981"
               to="#047857"
-              value={money === 'loading' ? '…' : money ? fmtEur(money.income, isDe) : '—'}
               label={isDe ? 'Monatliche Einnahmen' : 'Monthly income'}
-              hint={money === 'loading' ? undefined : money ? monthLabel(money.monthKey, isDe) : isDe ? 'Noch kein Kontoauszug gelesen' : 'No bank statement read yet'}
+              value={money === 'loading' ? '…' : money ? fmtEur(money.income, isDe) : '—'}
+              valueColor="#047857"
+              sub={money === 'loading' ? undefined : money ? monthLabel(money.monthKey, isDe) : isDe ? 'Noch kein Kontoauszug gelesen' : 'No bank statement read yet'}
               onClick={() => navigate('bank')}
             />
-            <KpiCard
-              icon={<TrendingDown size={21} strokeWidth={2.3} />}
+            <StatBox
+              icon={<TrendingDown size={19} strokeWidth={2.3} />}
               from="#f43f5e"
               to="#be123c"
-              value={money === 'loading' ? '…' : money ? fmtEur(money.expenses, isDe) : '—'}
               label={isDe ? 'Monatliche Ausgaben' : 'Monthly expenses'}
-              hint={money === 'loading' ? undefined : money ? monthLabel(money.monthKey, isDe) : isDe ? 'Noch kein Kontoauszug gelesen' : 'No bank statement read yet'}
+              value={money === 'loading' ? '…' : money ? fmtEur(money.expenses, isDe) : '—'}
+              valueColor={C.red}
+              sub={money === 'loading' ? undefined : money ? monthLabel(money.monthKey, isDe) : isDe ? 'Noch kein Kontoauszug gelesen' : 'No bank statement read yet'}
               onClick={() => navigate('bank')}
             />
             {(() => {
               const net = money && money !== 'loading' ? Math.round((money.income - money.expenses) * 100) / 100 : null;
               const positive = net === null || net >= 0;
               return (
-                <KpiCard
-                  icon={<Wallet size={21} strokeWidth={2.3} />}
+                <StatBox
+                  icon={<Wallet size={19} strokeWidth={2.3} />}
                   from={positive ? '#0ea5e9' : '#f59e0b'}
                   to={positive ? '#0369a1' : '#b45309'}
+                  label={isDe ? 'Ergebnis' : 'Result'}
                   value={money === 'loading' ? '…' : net === null ? '—' : `${net > 0 ? '+' : ''}${fmtEur(net, isDe)}`}
                   valueColor={net === null ? undefined : positive ? '#047857' : C.red}
-                  label={isDe ? 'Ergebnis (Einnahmen − Ausgaben)' : 'Result (income − expenses)'}
-                  hint={money && money !== 'loading' ? monthLabel(money.monthKey, isDe) : undefined}
+                  sub={isDe ? 'Einnahmen − Ausgaben' : 'income − expenses'}
                   onClick={() => navigate('bank')}
                 />
               );
             })()}
-          </div>
+          </StatRow>
         </div>
 
         {/* Modules */}
         <div>
-          <div style={{ display: 'flex', alignItems: 'baseline', gap: 10, margin: '6px 0 12px' }}>
-            <div style={{ fontWeight: 900, fontSize: 20, color: C.text }}>{isDe ? 'Ihre Module' : 'Your modules'}</div>
+          <div style={{ display: 'flex', alignItems: 'baseline', gap: 10, margin: '2px 0 10px' }}>
+            <div style={{ fontWeight: 900, fontSize: 17, color: C.text }}>{isDe ? 'Ihre Module' : 'Your modules'}</div>
             <div style={{ fontSize: 13, color: C.text2 }}>{isDe ? 'Alles für Ihre Buchhaltung an einem Ort' : 'Everything for your bookkeeping in one place'}</div>
           </div>
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(280px, 1fr))', gap: 12 }}>
@@ -1344,9 +1368,16 @@ export function ClientAppPortal({ lang, renderLegacy }: ClientAppPortalProps) {
     body = renderDashboard();
   } else if (screen.id === 'fibu') {
     body = (
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+      <StatRow>
+        <StatBox icon={<Landmark size={19} />} from="#10b981" to="#047857" label={isDe ? 'Kontoauszüge' : 'Bank statements'} value={String(statementDocs)} onClick={() => go({ id: 'bank' })} />
+        <StatBox icon={<Receipt size={19} />} from="#3b82f6" to="#1d4ed8" label={isDe ? 'Belege' : 'Receipts'} value={String(Math.max(0, fibuDocs.length - statementDocs))} />
+        <StatBox icon={<TriangleAlert size={19} />} from="#f59e0b" to="#b45309" label={isDe ? 'In Prüfung' : 'In review'} value={String(fibuReview)} valueColor={fibuReview > 0 ? C.amber : undefined} sub={isDe ? 'bei FinTax' : 'at FinTax'} />
+        <StatBox icon={<TrendingDown size={19} />} from="#f43f5e" to="#be123c" label={isDe ? 'Ausgaben (Bank)' : 'Expenses (bank)'} value={money && money !== 'loading' ? fmtEur(money.expenses, isDe) : '—'} valueColor={C.red} sub={money && money !== 'loading' ? monthLabel(money.monthKey, isDe) : undefined} />
+      </StatRow>
       <CardGrid>
         <ModuleCard
-          icon="🏦" from="#10b981" to="#047857"
+          icon={<Landmark size={21} />} from="#10b981" to="#047857"
           title="Bank"
           description={isDe ? 'Kontoauszüge und Belege je Monat hochladen.' : 'Upload bank statements and receipts per month.'}
           meta={[{ label: isDe ? 'Auszüge' : 'Statements', value: String(statementDocs) }]}
@@ -1354,13 +1385,14 @@ export function ClientAppPortal({ lang, renderLegacy }: ClientAppPortalProps) {
           onClick={() => go({ id: 'bank' })}
         />
         <ModuleCard
-          icon="💶" from="#f59e0b" to="#b45309"
+          icon={<Banknote size={21} />} from="#f59e0b" to="#b45309"
           title={isDe ? 'Kasse' : 'Cash'}
           description={isDe ? 'Kassenbuch und Kassenbelege.' : 'Cash book and cash receipts.'}
           cta={isDe ? 'Öffnen' : 'Open'}
           onClick={() => navigate('cash')}
         />
       </CardGrid>
+      </div>
     );
   } else if (screen.id === 'bank') {
     body = <ClientBankModule isDe={isDe} clientId={clientId} onTitleChange={onBankTitle} />;
@@ -1387,7 +1419,21 @@ export function ClientAppPortal({ lang, renderLegacy }: ClientAppPortalProps) {
   } else if (screen.id === 'appointments') {
     body = <AppointmentsScreen isDe={isDe} clientId={clientId} />;
   } else if (screen.id === 'documents') {
-    body = docs.length === 0 ? <div style={{ ...card, color: C.text2, textAlign: 'center' }}>{isDe ? 'Noch keine Dokumente.' : 'No documents yet.'}</div> : <CardGrid>{docs.map((d) => <DocRow key={d.id} d={d} isDe={isDe} asCard />)}</CardGrid>;
+    const docReview = docs.filter((d) => /NEEDS_ATTENTION|READY_FOR_REVIEW/i.test(String(d.status || ''))).length;
+    body = (
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+        <StatRow>
+          <StatBox icon={<FolderOpen size={19} />} from="#0ea5e9" to="#0369a1" label={isDe ? 'Dokumente' : 'Documents'} value={String(docs.length)} sub={isDe ? 'insgesamt' : 'in total'} />
+          <StatBox icon={<TriangleAlert size={19} />} from="#f59e0b" to="#b45309" label={isDe ? 'In Prüfung' : 'In review'} value={String(docReview)} valueColor={docReview > 0 ? C.amber : undefined} />
+          <StatBox icon={<CircleCheck size={19} />} from="#10b981" to="#047857" label={isDe ? 'Bearbeitet' : 'Processed'} value={String(docs.length - docReview)} valueColor="#047857" />
+        </StatRow>
+        {docs.length === 0 ? (
+          <div style={{ ...card, color: C.text2, textAlign: 'center' }}>{isDe ? 'Noch keine Dokumente.' : 'No documents yet.'}</div>
+        ) : (
+          <CardGrid>{docs.map((d) => <DocRow key={d.id} d={d} isDe={isDe} asCard />)}</CardGrid>
+        )}
+      </div>
+    );
   } else if (screen.id === 'legacy') {
     body = <div style={{ background: '#fff', borderRadius: 18, border: `1px solid ${C.border}`, overflow: 'hidden' }}>{renderLegacy(screen.tab)}</div>;
   }
@@ -1405,7 +1451,8 @@ export function ClientAppPortal({ lang, renderLegacy }: ClientAppPortalProps) {
     />
   );
 
-  const maxW = screen.id === 'legacy' || screen.id === 'cash' ? 1400 : 1100;
+  const maxW = 1400;
+  const asideTop = navBottom;
 
   return (
     <div style={{ display: 'flex', flex: '1 0 auto', minHeight: '100%', background: C.bg }}>
@@ -1413,7 +1460,7 @@ export function ClientAppPortal({ lang, renderLegacy }: ClientAppPortalProps) {
         <>
           {/* placeholder keeps the content next to the fixed sidebar */}
           <div style={{ width: 272, flexShrink: 0 }} />
-          <aside style={{ position: 'fixed', top: 64, left: 0, bottom: 0, width: 272, zIndex: 30, background: C.surface, borderRight: `1px solid ${C.border}` }}>
+          <aside style={{ position: 'fixed', top: asideTop, left: 0, bottom: 0, width: 272, zIndex: 30, background: C.surface, borderRight: `1px solid ${C.border}` }}>
             {sideNav}
           </aside>
         </>
@@ -1430,7 +1477,7 @@ export function ClientAppPortal({ lang, renderLegacy }: ClientAppPortalProps) {
       <main style={{ flex: 1, minWidth: 0 }}>
         {/* Page header (inner screens) / menu button on small screens */}
         {(screen.id !== 'home' || !isWide) && (
-          <div style={{ background: C.surface, borderBottom: `1px solid ${C.border}`, position: 'sticky', top: 64, zIndex: 20 }}>
+          <div style={{ background: C.surface, borderBottom: `1px solid ${C.border}`, position: 'sticky', top: asideTop, zIndex: 20 }}>
             <div style={{ maxWidth: maxW, margin: '0 auto', padding: '12px 20px', display: 'flex', alignItems: 'center', gap: 10 }}>
               {!isWide && (
                 <button type="button" onClick={() => setMenuOpen(true)} aria-label="Menu" style={{ background: 'none', border: `1px solid ${C.border}`, borderRadius: 10, fontSize: 18, cursor: 'pointer', color: C.text, width: 38, height: 38 }}>
