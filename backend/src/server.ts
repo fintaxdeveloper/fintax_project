@@ -1798,6 +1798,139 @@ app.post('/api/assistant/chat', async (req: AuthenticatedRequest, res) => {
   }
 });
 
+// POST /api/assistant/chat-file - the client attaches an image or PDF; Ollama reads it and answers.
+// The file is only read for the answer (temp upload, removed afterwards) – it is NOT filed as a document.
+// Runs as a job (vision on CPU can take minutes): poll GET /api/assistant/job/:id
+type AssistantJob = { clientId: string; status: 'running' | 'done' | 'error'; startedAt: number; finishedAt?: number; answer?: string; error?: string };
+const assistantJobs = new Map<string, AssistantJob>();
+setInterval(() => {
+  const cutoff = Date.now() - 60 * 60 * 1000;
+  for (const [id, j] of assistantJobs) if ((j.finishedAt || j.startedAt + 3 * 60 * 60 * 1000) < cutoff) assistantJobs.delete(id);
+}, 10 * 60 * 1000).unref();
+
+app.get('/api/assistant/job/:id', (req: AuthenticatedRequest, res) => {
+  const job = assistantJobs.get(String(req.params.id || ''));
+  if (!job) return res.status(404).json({ success: false, error: 'Job not found.' });
+  if (!canAccessClient(req, job.clientId)) return res.status(403).json({ success: false, error: 'Zugriff verweigert (Access denied).' });
+  if (job.status === 'done') return res.json({ status: 'done', success: true, answer: job.answer });
+  if (job.status === 'error') return res.json({ status: 'error', success: false, error: job.error });
+  return res.json({ status: 'running', seconds: Math.round((Date.now() - job.startedAt) / 1000) });
+});
+
+app.post('/api/assistant/chat-file', upload.single('file'), async (req: AuthenticatedRequest, res) => {
+  const tempPath = req.file?.path;
+  const cleanup = () => {
+    if (tempPath) fs.promises.unlink(tempPath).catch(() => undefined);
+  };
+  try {
+    if (!req.file || !tempPath) return res.status(400).json({ success: false, error: 'No file uploaded.' });
+    const clientId = String(req.body?.client_id || req.user?.id || '').trim();
+    if (!clientId) {
+      cleanup();
+      return res.status(400).json({ success: false, error: 'client_id is required.' });
+    }
+    if (!canAccessClient(req, clientId)) {
+      cleanup();
+      return res.status(403).json({ error: 'Zugriff verweigert (Access denied).' });
+    }
+    const name = String(req.file.originalname || 'file');
+    const isPdf = /\.pdf$/i.test(name) || req.file.mimetype === 'application/pdf';
+    const isImage = /^image\//i.test(req.file.mimetype || '') || /\.(jpe?g|png|webp|gif|bmp)$/i.test(name);
+    if (!isPdf && !isImage) {
+      cleanup();
+      return res.status(400).json({ success: false, error: 'Only images (JPG, PNG, WEBP) and PDF files can be read.' });
+    }
+    if (!ollamaClient.isEnabled() || !(await ollamaClient.isAvailable())) {
+      cleanup();
+      return res.status(503).json({ success: false, error: 'AI assistant is not available right now (Ollama not reachable).' });
+    }
+    const lang = String(req.body?.lang || '').toLowerCase();
+    const langName = lang === 'de' ? 'German' : lang === 'fa' ? 'Persian (Farsi)' : lang === 'ar' ? 'Arabic' : 'English';
+    const question = String(req.body?.question || '').trim().slice(0, 1500);
+    let history: Array<{ role: string; content: string }> = [];
+    try {
+      const h = JSON.parse(String(req.body?.messages || '[]'));
+      if (Array.isArray(h)) {
+        history = h
+          .filter((m: any) => m && (m.role === 'user' || m.role === 'assistant'))
+          .slice(-6)
+          .map((m: any) => ({ role: String(m.role), content: String(m.content || '').slice(0, 1200) }));
+      }
+    } catch {
+      history = [];
+    }
+
+    const jobId = uuidv4();
+    const job: AssistantJob = { clientId, status: 'running', startedAt: Date.now() };
+    assistantJobs.set(jobId, job);
+
+    const run = async (): Promise<string> => {
+      const system =
+        'You are the FinTax assistant in the client portal of FinTax Consulting, a German tax and bookkeeping office. ' +
+        `Answer in ${langName}, clear and short. The client attached a document "${name}". ` +
+        'Read it carefully and tell the client what it is (type of document, who issued it, date, amounts, VAT, due dates, what they have to do), ' +
+        'and answer their question about it. Only state what is really written in the document; if something is unreadable, say so. ' +
+        'Give general information, not binding tax or legal advice. Never repeat full IBANs, card numbers or passwords - shorten them (e.g. DE12 ...1234).';
+      const convo = history.length
+        ? `Earlier conversation:\n${history.map((m) => `${m.role === 'user' ? 'Client' : 'Assistant'}: ${m.content}`).join('\n')}\n\n`
+        : '';
+      const ask = question || (lang === 'de' ? 'Was ist das für ein Dokument und was steht drin?' : 'What is this document and what does it say?');
+
+      if (isImage) {
+        const b64 = fs.readFileSync(tempPath).toString('base64');
+        return ollamaClient.generate({ system, images: [b64], prompt: `${convo}Client question: ${ask}\n\nAssistant:`, temperature: 0.2 });
+      }
+      // PDF: digital text first; scanned PDF -> OCR text plus the first page images for the vision model
+      let text = '';
+      try {
+        text = String(await pdfExtractor.extractText(tempPath)).trim();
+      } catch {
+        text = '';
+      }
+      if (text.length >= 60) {
+        return ollamaClient.generate({
+          system,
+          prompt: `${convo}Document text (${name}):\n<<<\n${text.slice(0, 14000)}\n>>>\n\nClient question: ${ask}\n\nAssistant:`,
+          temperature: 0.2,
+        });
+      }
+      let ocrText = '';
+      try {
+        const pages = await ocrService.extractPages(tempPath, 'application/pdf');
+        ocrText = pages.map((p) => `[Page ${p.page}]\n${p.text}`).join('\n\n').trim();
+      } catch {
+        ocrText = '';
+      }
+      const imgs = pdfExtractor.extractEmbeddedImages(tempPath, 2);
+      return ollamaClient.generate({
+        system,
+        images: imgs.length ? imgs : undefined,
+        prompt:
+          `${convo}${imgs.length ? 'The first page(s) are attached as images. ' : ''}` +
+          (ocrText ? `OCR text of the scanned PDF (may contain reading errors):\n<<<\n${ocrText.slice(0, 12000)}\n>>>\n\n` : '') +
+          `Client question: ${ask}\n\nAssistant:`,
+        temperature: 0.2,
+      });
+    };
+
+    run()
+      .then((answer) => {
+        const a = String(answer || '').replace(/^\s*Assistant:\s*/i, '').trim();
+        Object.assign(job, a ? { status: 'done', answer: a, finishedAt: Date.now() } : { status: 'error', error: 'No answer from the AI.', finishedAt: Date.now() });
+      })
+      .catch((err: any) => {
+        console.error('[Assistant] file read error:', err?.message || err);
+        Object.assign(job, { status: 'error', error: 'The AI could not read the file. Please try again.', finishedAt: Date.now() });
+      })
+      .finally(cleanup);
+    return res.status(202).json({ success: true, job_id: jobId });
+  } catch (err: any) {
+    cleanup();
+    console.error('[Assistant] chat-file error:', err?.message || err);
+    return res.status(500).json({ success: false, error: 'The AI could not read the file.' });
+  }
+});
+
 // Cash receipt scan jobs (in memory; a job is kept 1 hour after it finished)
 type CashScanJob = {
   clientId: string;
