@@ -145,7 +145,6 @@ export function ClientCashModule({ isDe, clientId }: { isDe: boolean; clientId: 
   };
   const firstCat = (income: boolean) => catsFor(income)[0]?.key || '';
   const monthName = `${(isDe ? MONTHS_DE : MONTHS_EN)[ym.m - 1]} ${ym.y}`;
-  const inMonth = (d: string) => d.slice(0, 7) === `${ym.y}-${pad(ym.m)}`;
   const defaultDate = () => {
     const t = new Date();
     return t.getFullYear() === ym.y && t.getMonth() + 1 === ym.m ? isoDay(t) : `${ym.y}-${pad(ym.m)}-01`;
@@ -225,16 +224,21 @@ export function ClientCashModule({ isDe, clientId }: { isDe: boolean; clientId: 
     setSaving(true);
     const left: Row[] = [];
     let saved = 0;
+    const savedMonths = new Set<string>();
     for (const r of rows) {
       const amt = parseAmount(r.amount);
       if (amt <= 0) {
         if (r.text.trim() || r.receiptDocumentId) left.push({ ...r, error: isDe ? 'Betrag fehlt' : 'Amount missing' });
         continue;
       }
-      if (!inMonth(r.date)) {
-        left.push({ ...r, error: isDe ? `Datum muss im ${monthName} liegen` : `Date must be in ${monthName}` });
+      // Each entry is booked in the month of its own date (a February receipt goes to February)
+      const dm = /^(\d{4})-(\d{2})-\d{2}$/.exec(r.date || '');
+      if (!dm) {
+        left.push({ ...r, error: isDe ? 'Datum fehlt' : 'Date missing' });
         continue;
       }
+      const ey = Number(dm[1]);
+      const em = Number(dm[2]);
       const title = r.text.trim() || catLabel(r.category) || (r.isIncome ? (isDe ? 'Einnahme' : 'Income') : isDe ? 'Ausgabe' : 'Expense');
       const res = await apiPost<any>('/cash-entries', {
         client_id: clientId,
@@ -245,19 +249,28 @@ export function ClientCashModule({ isDe, clientId }: { isDe: boolean; clientId: 
         description: r.text.trim() || undefined,
         is_gross: true,
         entry_date: `${r.date}T12:00:00.000Z`,
-        month: ym.m,
-        year: ym.y,
+        month: em,
+        year: ey,
         receipt_document_id: r.receiptDocumentId || undefined,
         receipt_filename: r.receiptFilename || undefined,
       });
-      if (res.ok && res.data?.success) saved += 1;
+      if (res.ok && res.data?.success) {
+        saved += 1;
+        savedMonths.add(`${ey}-${pad(em)}`);
+      }
       else left.push({ ...r, error: res.data?.error || (isDe ? 'Speichern fehlgeschlagen' : 'Saving failed') });
     }
     setSaving(false);
     setRows(left);
     if (saved > 0) success(isDe ? `${saved} Eintrag/Einträge gespeichert` : `${saved} entr${saved === 1 ? 'y' : 'ies'} saved`);
     if (left.length > 0) warning(isDe ? `${left.length} Zeile(n) bitte prüfen` : `${left.length} row(s) need a check`);
-    load();
+    // Saved into another month only -> show that month, so the client sees the new entries
+    const months = [...savedMonths];
+    if (months.length >= 1 && !months.includes(`${ym.y}-${pad(ym.m)}`)) {
+      const [yy, mm] = months.sort()[months.length - 1].split('-').map(Number);
+      if (months.length > 1) success(isDe ? `Gespeichert in ${months.length} Monaten` : `Saved into ${months.length} months`);
+      setYm({ y: yy, m: mm });
+    } else load();
   };
 
   const remove = async (e: Entry) => {
