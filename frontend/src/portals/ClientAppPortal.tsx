@@ -9,6 +9,7 @@ import { ClientBankModule } from '../components/clientApp/ClientBankModule';
 import { ClientCorrespondenceModule } from '../components/clientApp/ClientCorrespondenceModule';
 import { ClientPayrollModule } from '../components/clientApp/ClientPayrollModule';
 import { ClientMasterModule } from '../components/clientApp/ClientMasterModule';
+import { ClientCashModule } from '../components/clientApp/ClientCashModule';
 import { API_BASE, C, UI, apiGet, apiPost, fmtDmy, fmtEur } from '../components/clientApp/clientApi';
 import { CardGrid, IconTile, KpiCard, ModuleCard } from '../components/clientApp/clientUi';
 import {
@@ -48,6 +49,7 @@ type Screen =
   | { id: 'payroll' }
   | { id: 'documents' }
   | { id: 'master' }
+  | { id: 'cash' }
   | { id: 'legacy'; tab: ClientTabType; title: string };
 
 interface ClientAppPortalProps {
@@ -654,7 +656,7 @@ function pathForScreen(s: Screen): string {
   return `/mandant/${SCREEN_SLUG[s.id] || SCREEN_SLUG.home}`;
 }
 
-function screenFromPath(pathname: string, isDe: boolean): Screen {
+function screenFromPath(pathname: string, _isDe: boolean): Screen {
   const slug = pathname.split('/').filter(Boolean)[1] || 'overview';
   switch (slug) {
     case 'accounting':
@@ -662,7 +664,7 @@ function screenFromPath(pathname: string, isDe: boolean): Screen {
     case 'bank':
       return { id: 'bank' };
     case 'cash':
-      return { id: 'legacy', tab: 'ACCOUNTING', title: isDe ? 'Kasse' : 'Cash' };
+      return { id: 'cash' };
     case 'payroll':
       return { id: 'payroll' };
     case 'correspondence':
@@ -970,6 +972,7 @@ export function ClientAppPortal({ lang, renderLegacy }: ClientAppPortalProps) {
       contracts: { t: isDe ? 'Verträge' : 'Contracts' },
       appointments: { t: isDe ? 'Termine' : 'Appointments', s: isDe ? 'Im Büro, per Video oder Telefon' : 'At the office, by video or phone' },
       documents: { t: isDe ? 'Alle Dokumente' : 'All documents' },
+      cash: { t: isDe ? 'Kasse' : 'Cash', s: isDe ? 'Kassenbuch & Kassenbelege' : 'Cash book & cash receipts' },
       master: { t: isDe ? 'Stammdaten' : 'Master records', s: isDe ? 'Unternehmensdaten & Gründungsunterlagen' : 'Company details & formation documents' },
     }),
     [isDe]
@@ -980,7 +983,7 @@ export function ClientAppPortal({ lang, renderLegacy }: ClientAppPortalProps) {
       // account page -> bank list
       window.history.pushState(window.history.state, '', '/mandant/bank');
       window.dispatchEvent(new PopStateEvent('popstate'));
-    } else if (screen.id === 'bank') go({ id: 'fibu' });
+    } else if (screen.id === 'bank' || screen.id === 'cash') go({ id: 'fibu' });
     else go({ id: 'home' });
   };
 
@@ -1006,8 +1009,7 @@ export function ClientAppPortal({ lang, renderLegacy }: ClientAppPortalProps) {
 
   const navigate = (key: NavKey) => {
     setMenuOpen(false);
-    if (key === 'cash') go({ id: 'legacy', tab: 'ACCOUNTING', title: isDe ? 'Kasse' : 'Cash' });
-    else go({ id: key as Exclude<NavKey, 'cash'> });
+    go({ id: key });
   };
 
   const reviewDocs = docs.filter((d) => /NEEDS_ATTENTION|READY_FOR_REVIEW/i.test(String(d.status || ''))).length;
@@ -1364,6 +1366,8 @@ export function ClientAppPortal({ lang, renderLegacy }: ClientAppPortalProps) {
     body = <ClientBankModule isDe={isDe} clientId={clientId} onTitleChange={onBankTitle} />;
   } else if (screen.id === 'payroll') {
     body = <ClientPayrollModule isDe={isDe} clientId={clientId} onTitleChange={onBankTitle} />;
+  } else if (screen.id === 'cash') {
+    body = <ClientCashModule isDe={isDe} clientId={clientId} />;
   } else if (screen.id === 'master') {
     body = (
       <ClientMasterModule
@@ -1444,7 +1448,7 @@ export function ClientAppPortal({ lang, renderLegacy }: ClientAppPortalProps) {
                     <span style={{ cursor: 'pointer' }} onClick={() => navigate('home')}>
                       {isDe ? 'Übersicht' : 'Dashboard'}
                     </span>
-                    {(screen.id === 'bank' || (screen.id === 'legacy' && screen.tab === 'ACCOUNTING')) && (
+                    {(screen.id === 'bank' || screen.id === 'cash' || (screen.id === 'legacy' && screen.tab === 'ACCOUNTING')) && (
                       <>
                         {' › '}
                         <span style={{ cursor: 'pointer' }} onClick={() => navigate('fibu')}>
