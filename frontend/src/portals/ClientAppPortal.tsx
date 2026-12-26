@@ -67,15 +67,142 @@ function openFile(url: string, onError: (m: string) => void) {
 /* ------------------------------------------------------------------ */
 /* Invoices from FinTax                                                */
 /* ------------------------------------------------------------------ */
-function InvoicesScreen({ isDe, clientId }: { isDe: boolean; clientId: string }) {
+/** "297,50" / "297.50" / "1.234,56" -> number (same rule as the backend) */
+function parseAmountInput(raw: string): number | null {
+  const t = String(raw || '').trim().replace(/\s/g, '').replace('€', '');
+  if (!t) return null;
+  const n = t.includes(',') ? Number(t.replace(/\./g, '').replace(',', '.')) : Number(t);
+  return Number.isFinite(n) ? Math.round(n * 100) / 100 : null;
+}
+
+function PayDialog({ isDe, inv, onClose, onPaid }: { isDe: boolean; inv: any; onClose: () => void; onPaid: () => void }) {
+  const { success, error } = useSnackbar();
+  const open = Number(inv.remaining_amount ?? inv.amount) || 0;
+  const toInput = (v: number) => (isDe ? v.toFixed(2).replace('.', ',') : v.toFixed(2));
+  const [mode, setMode] = useState<'full' | 'part'>('full');
+  const [amountText, setAmountText] = useState(toInput(open));
+  const [sending, setSending] = useState(false);
+  const amount = mode === 'full' ? open : parseAmountInput(amountText);
+  const valid = amount !== null && amount > 0 && amount <= open + 0.001;
+  const restAfter = valid ? Math.max(0, Math.round((open - (amount as number)) * 100) / 100) : open;
+
+  const pay = async () => {
+    if (!valid || sending) return;
+    setSending(true);
+    const res = await apiPost<any>(`/fintax-invoices/${encodeURIComponent(inv.id)}/pay`, { amount: String(amount) });
+    setSending(false);
+    if (res.ok && res.data?.success) {
+      success(isDe ? `${fmtEur(amount, true)} bezahlt` : `${fmtEur(amount, false)} paid`);
+      onPaid();
+    } else error(res.data?.error || (isDe ? 'Zahlung fehlgeschlagen' : 'Payment failed'));
+  };
+
+  return (
+    <div style={UI.overlay} onClick={onClose}>
+      <div onClick={(e) => e.stopPropagation()} style={{ ...UI.card, width: 'min(460px, 94vw)', padding: 20 }}>
+        <div style={{ fontWeight: 900, fontSize: 18, color: C.text }}>{isDe ? 'Rechnung bezahlen' : 'Pay invoice'}</div>
+        <div style={{ fontSize: 13, color: C.text2, marginTop: 2 }}>
+          {inv.invoice_number} · {isDe ? 'noch offen' : 'still open'} <b style={{ color: C.text }}>{fmtEur(open, isDe)}</b>
+        </div>
+        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8, marginTop: 14 }}>
+          {(['full', 'part'] as const).map((m) => (
+            <button
+              key={m}
+              type="button"
+              onClick={() => {
+                setMode(m);
+                if (m === 'full') setAmountText(toInput(open));
+              }}
+              style={{
+                padding: '10px 12px',
+                borderRadius: 12,
+                cursor: 'pointer',
+                fontFamily: 'inherit',
+                textAlign: 'left',
+                border: `1.5px solid ${mode === m ? C.primary : C.border}`,
+                background: mode === m ? '#e9f3f3' : '#fff',
+              }}
+            >
+              <div style={{ fontWeight: 800, fontSize: 14, color: mode === m ? C.primary : C.text }}>{m === 'full' ? (isDe ? 'Ganzer Betrag' : 'Full amount') : isDe ? 'Teilzahlung' : 'Part payment'}</div>
+              <div style={{ fontSize: 12, color: C.text2 }}>{m === 'full' ? fmtEur(open, isDe) : isDe ? 'Betrag selbst wählen' : 'Choose the amount'}</div>
+            </button>
+          ))}
+        </div>
+        {mode === 'part' && (
+          <div style={{ marginTop: 12 }}>
+            <div style={{ fontSize: 12.5, fontWeight: 700, color: C.text2, marginBottom: 5 }}>{isDe ? 'Betrag (€)' : 'Amount (€)'}</div>
+            <input autoFocus value={amountText} onChange={(e) => setAmountText(e.target.value)} inputMode="decimal" placeholder="0,00" style={{ ...UI.input, fontSize: 18, fontWeight: 800 }} />
+            {amountText.trim() && !valid && (
+              <div style={{ color: C.red, fontSize: 12.5, marginTop: 4 }}>
+                {isDe ? `Betrag zwischen 0,01 und ${fmtEur(open, true)}` : `Amount between €0.01 and ${fmtEur(open, false)}`}
+              </div>
+            )}
+          </div>
+        )}
+        <div style={{ marginTop: 12, background: '#f8fafc', border: `1px solid ${C.border}`, borderRadius: 12, padding: '10px 12px', fontSize: 13, display: 'grid', gridTemplateColumns: '1fr auto', rowGap: 4 }}>
+          <span style={{ color: C.text2 }}>{isDe ? 'Sie zahlen' : 'You pay'}</span>
+          <b style={{ color: C.green }}>{valid ? fmtEur(amount, isDe) : '—'}</b>
+          <span style={{ color: C.text2 }}>{isDe ? 'Danach noch offen' : 'Still open afterwards'}</span>
+          <b style={{ color: restAfter > 0 ? C.red : C.green }}>{fmtEur(restAfter, isDe)}</b>
+        </div>
+        <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end', marginTop: 16 }}>
+          <button type="button" style={btnSmall} onClick={onClose}>
+            {isDe ? 'Abbrechen' : 'Cancel'}
+          </button>
+          <button type="button" disabled={!valid || sending} onClick={pay} style={{ ...btnPrimary, background: 'linear-gradient(135deg,#10b981,#047857)', opacity: !valid || sending ? 0.5 : 1 }}>
+            {sending ? '…' : `${isDe ? 'Bezahlen' : 'Pay'} ${valid ? fmtEur(amount, isDe) : ''}`}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function InvoicesScreen({ isDe, clientId, onChanged }: { isDe: boolean; clientId: string; onChanged?: () => void }) {
   const { error } = useSnackbar();
   const [data, setData] = useState<any>(null);
   const [tab, setTab] = useState<'OPEN' | 'OVERDUE' | 'REMINDER' | 'PAID' | 'OTHER'>('OPEN');
-  useEffect(() => {
+  const [paying, setPaying] = useState<any>(null);
+  // fields read from the invoice file (OCR / PDF text) per invoice id; 'loading' while reading
+  const [ocr, setOcr] = useState<Record<string, any>>({});
+  const reading = useRef<Set<string>>(new Set());
+
+  const load = useCallback(() => {
     apiGet(`/fintax-invoices?client_id=${encodeURIComponent(clientId)}`).then(setData);
   }, [clientId]);
+  useEffect(() => {
+    load();
+  }, [load]);
+
+  const invoices: any[] = Array.isArray(data?.invoices) ? data.invoices : [];
+  const shown = invoices.filter((i) => (i.computed_status || 'OPEN') === tab);
+
+  // read the invoices of the open tab (two at a time)
+  useEffect(() => {
+    const todo = shown.filter((i) => !(i.id in ocr) && !reading.current.has(i.id)).map((i) => String(i.id));
+    if (todo.length === 0) return;
+    let cancelled = false;
+    const run = async () => {
+      const queue = [...todo];
+      const worker = async () => {
+        while (queue.length && !cancelled) {
+          const id = queue.shift()!;
+          reading.current.add(id);
+          setOcr((o) => ({ ...o, [id]: 'loading' }));
+          const res = await apiGet<any>(`/fintax-invoices/${encodeURIComponent(id)}/read`);
+          setOcr((o) => ({ ...o, [id]: res?.fields || null }));
+        }
+      };
+      await Promise.all([worker(), worker()]);
+    };
+    run();
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tab, data]);
+
   if (!data) return <div style={{ ...card, color: C.text2, textAlign: 'center' }}>{isDe ? 'Lade…' : 'Loading…'}</div>;
-  const invoices: any[] = Array.isArray(data.invoices) ? data.invoices : [];
   const tabs: Array<{ key: typeof tab; label: string }> = [
     { key: 'OPEN', label: isDe ? 'Offen' : 'Open' },
     { key: 'OVERDUE', label: isDe ? 'Überfällig' : 'Overdue' },
@@ -83,16 +210,25 @@ function InvoicesScreen({ isDe, clientId }: { isDe: boolean; clientId: string })
     { key: 'PAID', label: isDe ? 'Bezahlt' : 'Paid' },
     { key: 'OTHER', label: isDe ? 'Sonstige' : 'Other' },
   ];
-  const shown = invoices.filter((i) => (i.computed_status || 'OPEN') === tab);
   const note = isDe ? data.top_notification?.text_de : data.top_notification?.text_en;
+  const totalPaid = invoices.reduce((s, i) => s + (Number(i.paid_amount) || 0), 0);
+
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-      <div style={{ ...card, background: C.primary, color: '#fff', border: 'none' }}>
-        <div style={{ fontSize: 13, opacity: 0.85 }}>{isDe ? 'Noch zu zahlen' : 'Still to pay'}</div>
-        <div style={{ fontSize: 28, fontWeight: 900 }}>{fmtEur(data.still_to_pay, isDe)}</div>
-        <div style={{ fontSize: 13, opacity: 0.85 }}>
-          {data.open_count || 0} {isDe ? 'offen' : 'open'} · {data.overdue_count || 0} {isDe ? 'überfällig' : 'overdue'} · {data.reminder_count || 0} {isDe ? 'Mahnung' : 'reminder'}
+      <div style={{ ...card, background: `linear-gradient(135deg, ${C.primary}, ${C.primaryDark})`, color: '#fff', border: 'none', display: 'flex', gap: 20, flexWrap: 'wrap', alignItems: 'center' }}>
+        <div style={{ flex: '1 1 220px' }}>
+          <div style={{ fontSize: 13, opacity: 0.85 }}>{isDe ? 'Noch zu zahlen' : 'Still to pay'}</div>
+          <div style={{ fontSize: 28, fontWeight: 900, fontVariantNumeric: 'tabular-nums' }}>{fmtEur(data.still_to_pay, isDe)}</div>
+          <div style={{ fontSize: 13, opacity: 0.85 }}>
+            {data.open_count || 0} {isDe ? 'offen' : 'open'} · {data.overdue_count || 0} {isDe ? 'überfällig' : 'overdue'} · {data.reminder_count || 0} {isDe ? 'Mahnung' : 'reminder'}
+          </div>
         </div>
+        {totalPaid > 0 && (
+          <div style={{ background: 'rgba(255,255,255,0.12)', border: '1px solid rgba(255,255,255,0.2)', borderRadius: 14, padding: '10px 14px' }}>
+            <div style={{ fontSize: 12, opacity: 0.85 }}>{isDe ? 'Bereits bezahlt' : 'Already paid'}</div>
+            <div style={{ fontSize: 18, fontWeight: 900 }}>{fmtEur(totalPaid, isDe)}</div>
+          </div>
+        )}
       </div>
       {note && <div style={{ ...card, background: C.amberBg, borderColor: C.amberBorder, color: C.amber, fontWeight: 700, fontSize: 14 }}>{note}</div>}
       <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
@@ -103,46 +239,137 @@ function InvoicesScreen({ isDe, clientId }: { isDe: boolean; clientId: string })
         ))}
       </div>
       {shown.length === 0 && <div style={{ ...card, color: C.text2, textAlign: 'center' }}>{isDe ? 'Keine Rechnungen.' : 'No invoices.'}</div>}
-      {shown.map((inv) => (
-        <div key={inv.id} style={{ ...card, display: 'flex', flexDirection: 'column', gap: 6 }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-            <div style={{ flex: 1 }}>
-              <div style={{ fontWeight: 800, fontSize: 15 }}>{inv.invoice_number}</div>
-              <div style={{ fontSize: 13, color: C.text2 }}>{inv.title}</div>
-            </div>
-            <div style={{ fontWeight: 900, fontSize: 16 }}>{fmtEur(inv.amount, isDe)}</div>
-          </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-            <span style={{ background: inv.badge_bg_color || '#f1f5f9', color: inv.badge_text_color || C.text2, borderRadius: 999, padding: '3px 10px', fontSize: 12, fontWeight: 800 }}>
-              {isDe ? inv.badge_label_de : inv.badge_label_en}
-            </span>
-            <span style={{ fontSize: 12.5, color: C.text2 }}>
-              {isDe ? 'Datum' : 'Date'} {fmtDmy(inv.invoice_date)} · {isDe ? 'Fällig' : 'Due'} {fmtDmy(inv.due_date)}
-            </span>
-          </div>
-          {(isDe ? inv.alert_banner_de : inv.alert_banner_en) && (
-            <div style={{ fontSize: 13, fontWeight: 700, color: inv.alert_banner_type === 'red' ? C.red : inv.alert_banner_type === 'green' ? C.green : C.amber }}>
-              {isDe ? inv.alert_banner_de : inv.alert_banner_en}
-            </div>
-          )}
-          {inv.computed_status !== 'PAID' && inv.computed_status !== 'OTHER' && inv.payment?.iban && (
-            <div style={{ background: '#f8fafc', borderRadius: 10, padding: 10, fontSize: 13 }}>
-              <div style={{ fontWeight: 800, marginBottom: 2 }}>{isDe ? 'Bitte überweisen an' : 'Please transfer to'}</div>
-              <div>{inv.payment.recipient}</div>
-              <div>IBAN: {inv.payment.iban}</div>
-              {inv.payment.bic && <div>BIC: {inv.payment.bic}</div>}
-              <div>
-                {isDe ? 'Verwendungszweck' : 'Reference'}: {inv.invoice_number}
+      {shown.map((inv) => {
+        const total = Number(inv.amount) || 0;
+        const paid = Number(inv.paid_amount) || 0;
+        const rest = Number(inv.remaining_amount ?? Math.max(total - paid, 0)) || 0;
+        const pct = total > 0 ? Math.min(100, Math.round((paid / total) * 100)) : 0;
+        const canPay = rest > 0.004 && inv.computed_status !== 'PAID' && inv.computed_status !== 'OTHER';
+        const f = ocr[inv.id];
+        const rows: Array<[string, string]> =
+          f && f !== 'loading'
+            ? ([
+                [isDe ? 'Rechnungsnummer' : 'Invoice number', f.invoice_number],
+                [isDe ? 'Name' : 'Name', f.name],
+                [isDe ? 'Absender' : 'Issuer', f.issuer],
+                [isDe ? 'Betrag' : 'Amount', f.amount != null ? fmtEur(Number(f.amount), isDe) : ''],
+                [isDe ? 'Fällig am' : 'Due date', f.due_date ? fmtDmy(f.due_date) : ''],
+                [f.iban_valid === false ? 'IBAN ⚠' : 'IBAN', f.iban],
+              ].filter(([, v]) => v && String(v).trim()) as Array<[string, string]>)
+            : [];
+        const banner = isDe ? inv.alert_banner_de : inv.alert_banner_en;
+        return (
+          <div key={inv.id} style={{ ...card, display: 'flex', flexDirection: 'column', gap: 10 }}>
+            <div style={{ display: 'flex', alignItems: 'flex-start', gap: 10 }}>
+              <div style={{ flex: 1, minWidth: 0 }}>
+                <div style={{ fontWeight: 900, fontSize: 16 }}>{inv.invoice_number}</div>
+                <div style={{ fontSize: 13, color: C.text2 }}>{inv.title}</div>
+              </div>
+              <div style={{ textAlign: 'right' }}>
+                <div style={{ fontWeight: 900, fontSize: 18, fontVariantNumeric: 'tabular-nums' }}>{fmtEur(total, isDe)}</div>
+                {paid > 0 && rest > 0 && <div style={{ fontSize: 12, color: C.red, fontWeight: 800 }}>{isDe ? 'offen' : 'open'} {fmtEur(rest, isDe)}</div>}
               </div>
             </div>
-          )}
-          <div>
-            <button type="button" style={btnSmall} onClick={() => openFile(`${API_BASE}/fintax-invoices/${encodeURIComponent(inv.id)}/pdf`, error)}>
-              PDF
-            </button>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+              <span style={{ background: inv.badge_bg_color || '#f1f5f9', color: inv.badge_text_color || C.text2, borderRadius: 999, padding: '3px 10px', fontSize: 12, fontWeight: 800 }}>
+                {isDe ? inv.badge_label_de : inv.badge_label_en}
+              </span>
+              <span style={{ fontSize: 12.5, color: C.text2 }}>
+                {isDe ? 'Datum' : 'Date'} {fmtDmy(inv.invoice_date)} · {isDe ? 'Fällig' : 'Due'} {fmtDmy(inv.due_date)}
+              </span>
+            </div>
+            {banner && (
+              <div style={{ fontSize: 13, fontWeight: 700, color: inv.alert_banner_type === 'red' ? C.red : inv.alert_banner_type === 'green' ? C.green : C.amber }}>{banner}</div>
+            )}
+
+            {/* Read from the invoice file */}
+            <div style={{ background: '#f8fafc', border: `1px solid ${C.border}`, borderRadius: 12, padding: '10px 12px' }}>
+              <div style={{ fontSize: 11.5, fontWeight: 800, letterSpacing: 0.6, textTransform: 'uppercase', color: '#94a3b8', marginBottom: 6 }}>{isDe ? 'Aus der Rechnung gelesen' : 'Read from the invoice'}</div>
+              {f === 'loading' || f === undefined ? (
+                <div style={{ fontSize: 13, color: C.text2 }}>{isDe ? 'Rechnung wird gelesen …' : 'Reading invoice …'}</div>
+              ) : rows.length === 0 ? (
+                <div style={{ fontSize: 13, color: C.text2 }}>{isDe ? 'Keine Angaben gelesen.' : 'Nothing could be read.'}</div>
+              ) : (
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(190px, 1fr))', gap: '6px 16px' }}>
+                  {rows.map(([k, v]) => (
+                    <div key={k} style={{ minWidth: 0 }}>
+                      <div style={{ fontSize: 11.5, color: C.text2 }}>{k}</div>
+                      <div style={{ fontSize: 13.5, fontWeight: 700, color: C.text, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={v}>
+                        {v}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* Payments: invoice / paid / still open */}
+            <div style={{ border: `1px solid ${C.border}`, borderRadius: 12, padding: '10px 12px' }}>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 8 }}>
+                {[
+                  { l: isDe ? 'Rechnung' : 'Invoice', v: total, c: C.text },
+                  { l: isDe ? 'Bezahlt' : 'Paid', v: paid, c: C.green },
+                  { l: isDe ? 'Noch offen' : 'Still open', v: rest, c: rest > 0 ? C.red : C.green },
+                ].map((x) => (
+                  <div key={x.l}>
+                    <div style={{ fontSize: 11.5, color: C.text2, fontWeight: 600 }}>{x.l}</div>
+                    <div style={{ fontSize: 15.5, fontWeight: 900, color: x.c, fontVariantNumeric: 'tabular-nums' }}>{fmtEur(x.v, isDe)}</div>
+                  </div>
+                ))}
+              </div>
+              <div style={{ height: 8, borderRadius: 999, background: '#fee2e2', overflow: 'hidden', marginTop: 8 }}>
+                <div style={{ width: `${pct}%`, height: '100%', background: 'linear-gradient(90deg,#10b981,#047857)', borderRadius: 999 }} />
+              </div>
+              {Array.isArray(inv.payments) && inv.payments.length > 0 && (
+                <div style={{ marginTop: 8, display: 'flex', flexDirection: 'column', gap: 4 }}>
+                  {inv.payments.map((pm: any) => (
+                    <div key={pm.id || `${pm.paid_on}-${pm.amount}`} style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12.5 }}>
+                      <span style={{ color: C.green }}>✓</span>
+                      <span style={{ fontWeight: 700, color: C.text }}>{fmtDmy(pm.paid_on)}</span>
+                      {pm.note && <span style={{ color: C.text2, flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{pm.note}</span>}
+                      <span style={{ marginLeft: 'auto', fontWeight: 800, color: C.green }}>{fmtEur(Number(pm.amount), isDe)}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {canPay && inv.payment?.iban && (
+              <div style={{ background: '#f8fafc', borderRadius: 10, padding: 10, fontSize: 13 }}>
+                <div style={{ fontWeight: 800, marginBottom: 2 }}>{isDe ? 'Bitte überweisen an' : 'Please transfer to'}</div>
+                <div>{inv.payment.recipient}</div>
+                <div>IBAN: {inv.payment.iban}</div>
+                {inv.payment.bic && <div>BIC: {inv.payment.bic}</div>}
+                <div>
+                  {isDe ? 'Verwendungszweck' : 'Reference'}: {inv.invoice_number}
+                </div>
+              </div>
+            )}
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+              <button type="button" style={btnSmall} onClick={() => openFile(`${API_BASE}/fintax-invoices/${encodeURIComponent(inv.id)}/pdf`, error)}>
+                PDF
+              </button>
+              {canPay && (
+                <button type="button" onClick={() => setPaying(inv)} style={{ ...btnPrimary, padding: '7px 16px', fontSize: 13, background: 'linear-gradient(135deg,#10b981,#047857)' }}>
+                  {isDe ? 'Jetzt bezahlen' : 'Pay now'}
+                </button>
+              )}
+            </div>
           </div>
-        </div>
-      ))}
+        );
+      })}
+      {paying && (
+        <PayDialog
+          isDe={isDe}
+          inv={paying}
+          onClose={() => setPaying(null)}
+          onPaid={() => {
+            setPaying(null);
+            load();
+            onChanged?.();
+          }}
+        />
+      )}
     </div>
   );
 }
@@ -1150,7 +1377,7 @@ export function ClientAppPortal({ lang, renderLegacy }: ClientAppPortalProps) {
   } else if (screen.id === 'correspondence') {
     body = <ClientCorrespondenceModule isDe={isDe} clientId={clientId} onTitleChange={onBankTitle} />;
   } else if (screen.id === 'invoices') {
-    body = <InvoicesScreen isDe={isDe} clientId={clientId} />;
+    body = <InvoicesScreen isDe={isDe} clientId={clientId} onChanged={loadHome} />;
   } else if (screen.id === 'contracts') {
     body = <ContractsScreen isDe={isDe} clientId={clientId} />;
   } else if (screen.id === 'appointments') {
