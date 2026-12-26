@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:path_provider/path_provider.dart';
 import '../models/user_session.dart';
+import 'push_service.dart';
 
 class AuthService {
   AuthService._();
@@ -28,6 +29,8 @@ class AuthService {
     _currentUser = user;
     _token = user.token;
     _persistSession(user);
+    // after login: register this phone for push notifications
+    PushService.instance.registerForCurrentUser();
   }
 
   Future<void> _persistSession(UserSession user) async {
@@ -82,6 +85,7 @@ class AuthService {
       _currentUser = restored;
       _token = restored.token;
       debugPrint('[AuthService] Session restored for ${restored.email} (${restored.role})');
+      PushService.instance.registerForCurrentUser();
       return restored;
     } catch (e) {
       debugPrint('[AuthService] Session restore error: $e');
@@ -90,6 +94,8 @@ class AuthService {
   }
 
   void logout() {
+    // stop pushes to this phone for this user (uses the login token before it is cleared)
+    PushService.instance.unregister(_token);
     _currentUser = null;
     _token = null;
     _clearPersistedSession();

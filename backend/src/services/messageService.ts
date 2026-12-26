@@ -21,6 +21,7 @@ import type { AuthenticatedRequest } from './authService.js';
 import multer from 'multer';
 import { getStorageDir, getTempDir } from './envConfig.js';
 import { pool } from './pgClient.js';
+import { pushService } from './pushService.js';
 
 export type ChatSender = 'client' | 'fintax';
 
@@ -137,6 +138,13 @@ export const messageService = {
       ...(attachment ? { attachment } : {}),
     };
     save([...load(), msg]);
+    // FinTax wrote to the client -> push to the client's phone
+    if (sender === 'fintax') {
+      pushService.notifyClient(clientId, 'message', {
+        body: String(text || '').trim() || (attachment?.name ? `📎 ${attachment.name}` : ''),
+        screen: 'messages',
+      });
+    }
     return msg;
   },
 

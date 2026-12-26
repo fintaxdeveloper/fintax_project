@@ -5,6 +5,8 @@
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
     <!-- Uploading documents to the FinTax backend (also needed in release builds) -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Push notifications from FinTax (Android 13+ asks the user) -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- Camera is optional so the app can still be installed on devices without one -->
     <uses-feature android:name="android.hardware.camera" android:required="false" />
 

@@ -25,6 +25,7 @@ import { ocrService } from './services/ocrService.js';
 import { readInvoicePdf } from './services/invoicePdfReader.js';
 import { registerMessageRoutes } from './services/messageService.js';
 import { ollamaClient } from './services/ollamaClient.js';
+import { pushService } from './services/pushService.js';
 import { readCashReceiptPdf, type CashReadProgress, type CashReadResult } from './services/cashReceiptReader.js';
 import { companyMasterDataService } from './services/companyMasterDataService.js';
 import { clientOverviewService } from './services/clientOverviewService.js';
@@ -1747,6 +1748,21 @@ app.put('/api/cash-entries/opening-balance', async (req: AuthenticatedRequest, r
     console.error('Set opening balance error:', err);
     return res.status(500).json({ success: false, error: err.message });
   }
+});
+
+// Push notifications: the mobile app registers its FCM device token after login
+app.post('/api/push/register', (req: AuthenticatedRequest, res) => {
+  const clientId = String(req.user?.id || '').trim();
+  if (!clientId) return res.status(401).json({ success: false, error: 'Not logged in.' });
+  if (req.user?.role !== 'CLIENT') return res.json({ success: true, push_enabled: false });
+  const token = String(req.body?.token || '').trim();
+  if (token.length < 20) return res.status(400).json({ success: false, error: 'token is required.' });
+  pushService.register(clientId, token, String(req.body?.platform || 'android'), String(req.body?.lang || 'de'));
+  return res.json({ success: true, push_enabled: pushService.isEnabled() });
+});
+app.post('/api/push/unregister', (req: AuthenticatedRequest, res) => {
+  pushService.unregister(String(req.body?.token || ''));
+  return res.json({ success: true });
 });
 
 // POST /api/assistant/chat - client portal AI assistant (local Ollama, data stays on the server)
@@ -7474,6 +7490,12 @@ app.patch('/api/admin/contracts-queue/:id', async (req, res) => {
   try {
     const result = await adminContractsQueueService.updateItem(String(req.params.id || ''), req.body || {});
     if (!result.ok) return res.status(400).json(result);
+    if (req.body?.action === 'ask_client' && result.item?.client_id) {
+      pushService.notifyClient(String(result.item.client_id), 'question', {
+        body: String(req.body?.query_message || '').trim() || undefined,
+        screen: 'contracts',
+      });
+    }
     return res.json(result);
   } catch (err: any) {
     console.error('[PATCH /api/admin/contracts-queue/:id] Error:', err);
@@ -7584,6 +7606,14 @@ app.post('/api/admin/bookkeeping/:clientId/:monthKey/send-paperwork-questions', 
       adminBookkeepingHelpers
     );
     if (!result.ok) return res.status(400).json(result);
+    const created = Number((result as any).created) || 0;
+    if (created > 0) {
+      pushService.notifyClient(clientId, 'document_missing', {
+        body: `${created} Beleg(e) fehlen für ${monthKey.split('-').reverse().join('/')} – bitte in der App hochladen. / ${created} receipt(s) missing.`,
+        screen: 'bank',
+        data: { month: monthKey },
+      });
+    }
     return res.json(result);
   } catch (err: any) {
     console.error('[POST /api/admin/bookkeeping/:clientId/:monthKey/send-paperwork-questions] Error:', err);
@@ -7605,6 +7635,16 @@ app.post('/api/admin/bookkeeping/:clientId/row-action', async (req: Authenticate
       req.body || {}
     );
     if (!result.ok) return res.status(400).json(result);
+    const act = String(req.body?.action || '');
+    if (act === 'request' || act === 'ask_client' || act === 'ask_all_open') {
+      const mk = String(req.body?.month_key || '');
+      const q = String(req.body?.query_text || '').trim();
+      pushService.notifyClient(clientId, act === 'ask_client' && q ? 'question' : 'document_missing', {
+        ...(q ? { body: q } : {}),
+        screen: 'bank',
+        data: { month: mk },
+      });
+    }
     return res.json(result);
   } catch (err: any) {
     console.error('[POST /api/admin/bookkeeping/:clientId/row-action] Error:', err);
@@ -8213,6 +8253,10 @@ app.patch('/api/admin/company-details/:clientId', async (req, res) => {
     const result = await companyMasterDataService.updateAdminSubmission(clientId, req.body || {});
     if (!result.ok) {
       return res.status(400).json(result);
+    }
+    if (req.body?.action === 'ask_client') {
+      const q = String(req.body?.query_message || req.body?.query || req.body?.message || '').trim();
+      pushService.notifyClient(clientId, 'question', { ...(q ? { body: q } : {}), screen: 'master' });
     }
     const items = await companyMasterDataService.listAdminSubmissions({ status: 'all', clientId });
     return res.json({ ok: true, item: items[0] || null });

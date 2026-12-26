@@ -5,9 +5,12 @@ import 'package:toastification/toastification.dart';
 import 'core/theme/app_theme.dart';
 import 'features/client/splash/presentation/screens/splash_screen.dart';
 import 'localization.dart';
+import 'services/push_service.dart';
 
-void main() {
+Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  // Firebase push (messages, questions, missing receipts from FinTax); app runs on without it
+  await PushService.instance.init();
   SystemChrome.setSystemUIOverlayStyle(
     const SystemUiOverlayStyle(
       statusBarColor: Colors.transparent,

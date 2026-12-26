@@ -3728,6 +3728,40 @@ class ApiService {
     }
   }
 
+  // ---------------------------------------------------------------------------
+  // PUSH NOTIFICATIONS (device token for FinTax messages, questions, missing receipts)
+  // ---------------------------------------------------------------------------
+  static Future<bool> registerPushToken(String token, String platform, String lang) async {
+    try {
+      final res = await _post(
+        Uri.parse('$baseUrl/push/register'),
+        headers: _authHeaders(),
+        body: jsonEncode({'token': token, 'platform': platform, 'lang': lang}),
+      );
+      return res.statusCode == 200;
+    } catch (e) {
+      debugPrint('[Push] register token error: $e');
+      return false;
+    }
+  }
+
+  /// [authToken]: the login token, passed in because logout clears it right away.
+  static Future<bool> unregisterPushToken(String token, String? authToken) async {
+    try {
+      final headers = <String, String>{'Content-Type': 'application/json'};
+      if (authToken != null && authToken.isNotEmpty) headers['Authorization'] = 'Bearer $authToken';
+      final res = await _post(
+        Uri.parse('$baseUrl/push/unregister'),
+        headers: headers,
+        body: jsonEncode({'token': token}),
+      );
+      return res.statusCode == 200;
+    } catch (e) {
+      debugPrint('[Push] unregister token error: $e');
+      return false;
+    }
+  }
+
   static List<TodoTask> getDemoTodos() => [];
   static List<MissingDocumentAlert> getDemoMissingDocs() => [];
   static List<PayrollEmployee> getDemoEmployees() => [];
