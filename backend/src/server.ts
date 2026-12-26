@@ -25,6 +25,7 @@ import { ocrService } from './services/ocrService.js';
 import { readInvoicePdf } from './services/invoicePdfReader.js';
 import { registerMessageRoutes } from './services/messageService.js';
 import { ollamaClient } from './services/ollamaClient.js';
+import { readCashReceiptPdf, type CashReadProgress, type CashReadResult } from './services/cashReceiptReader.js';
 import { companyMasterDataService } from './services/companyMasterDataService.js';
 import { clientOverviewService } from './services/clientOverviewService.js';
 import { clientImportService } from './services/clientImportService.js';
@@ -1748,6 +1749,34 @@ app.put('/api/cash-entries/opening-balance', async (req: AuthenticatedRequest, r
   }
 });
 
+// Cash receipt scan jobs (in memory; a job is kept 1 hour after it finished)
+type CashScanJob = {
+  clientId: string;
+  status: 'running' | 'done' | 'error';
+  stage: string;
+  done: number;
+  total: number;
+  startedAt: number;
+  finishedAt?: number;
+  result?: any;
+  error?: string;
+};
+const cashScanJobs = new Map<string, CashScanJob>();
+setInterval(() => {
+  const cutoff = Date.now() - 60 * 60 * 1000;
+  for (const [id, j] of cashScanJobs) if ((j.finishedAt || j.startedAt + 6 * 60 * 60 * 1000) < cutoff) cashScanJobs.delete(id);
+}, 10 * 60 * 1000).unref();
+
+// GET /api/cash-entries/scan-job/:id - progress / result of an async receipt scan
+app.get('/api/cash-entries/scan-job/:id', (req: AuthenticatedRequest, res) => {
+  const job = cashScanJobs.get(String(req.params.id || ''));
+  if (!job) return res.status(404).json({ success: false, error: 'Scan job not found.' });
+  if (!canAccessClient(req, job.clientId)) return res.status(403).json({ success: false, error: 'Zugriff verweigert (Access denied).' });
+  if (job.status === 'done') return res.json({ status: 'done', ...job.result });
+  if (job.status === 'error') return res.json({ status: 'error', success: false, error: job.error });
+  return res.json({ status: 'running', stage: job.stage, done: job.done, total: job.total, seconds: Math.round((Date.now() - job.startedAt) / 1000) });
+});
+
 // POST /api/cash-entries/scan-receipt - OCR scan cash receipt or cash book page & store in 01_FiBu
 app.post('/api/cash-entries/scan-receipt', upload.single('file'), async (req: AuthenticatedRequest, res) => {
   try {
@@ -1790,84 +1819,26 @@ app.post('/api/cash-entries/scan-receipt', upload.single('file'), async (req: Au
       tempFilePath,
       effectiveOriginalName
     );
-    // A PDF with one receipt per page (e.g. "Kassebelege 02/2026", 38 pages): read every page as its own
-    // receipt with the Beleg index (OCR per page, duplicates such as the card slip of the same purchase removed).
-    // Preview only: nothing is booked here, the client checks the rows and saves them.
-    let receiptRows: Array<{ date: string; is_income: boolean; amount: number; category: string; description: string; vat_rate: string; paid_by?: string; page?: number; check_date?: boolean }> = [];
+    const work = async (onProgress: (p: CashReadProgress) => void) => {
+    // A PDF with one receipt per page (e.g. "Kassebelege 02/2026", 38 pages): OCR reads every page, Ollama
+    // re-reads the pages OCR missed or read unsure and checks the sums (cashReceiptReader). Preview only.
+    let pdfRead: CashReadResult | null = null;
     if (isPdfUpload) {
       try {
-        const recs = await belegIndexService.indexDocumentFile(
+        pdfRead = await readCashReceiptPdf(
           storedPath,
-          'application/pdf',
-          {
-            clientId,
-            year: yyNum,
-            month: Number(mmPad),
-            filename: effectiveOriginalName,
-            checksum: validationService.calculateChecksum(storedPath),
-          },
-          { force: true }
+          { clientId, year: yyNum, month: Number(mmPad), filename: effectiveOriginalName, checksum: validationService.calculateChecksum(storedPath) },
+          onProgress
         );
-        const cashCatFor = (txt: string, isIncome: boolean): string => {
-          const l = txt.toLowerCase();
-          if (isIncome) {
-            if (/abhebung|geldtransit/.test(l)) return 'cash_from_bank';
-            if (/privateinlage|einlage/.test(l)) return 'private_money_in';
-            return 'daily_takings';
-          }
-          if (/aral|shell|esso|jet\b|avia|tankstelle|diesel|benzin|super\s*95|kraftstoff|waschkarte|waschanlage/.test(l)) return 'fuel_car';
-          if (/deutsche\s*post|dhl|porto|dpd|hermes|briefmarke/.test(l)) return 'postage';
-          if (/bewirtung|restaurant|caf[eé]|bistro|imbiss/.test(l)) return 'meal_business';
-          if (/hotel|übernachtung|motel|pension/.test(l)) return 'hotel_overnight';
-          if (/deutsche\s*bahn|\bdb\b|flug|taxi|uber|fahrkarte|ticket/.test(l)) return 'travel';
-          if (/bußgeld|bussgeld|verwarnung|ordnungswidrig/.test(l)) return 'fines_penalties';
-          return 'other_expense_unknown';
-        };
-        const incomeTypes = new Set(['QA24_SALE', 'FINANZBERICHT']);
-        receiptRows = (recs || [])
-          .filter((r) => Number(r.amount) > 0 && /^\d{4}-\d{2}-\d{2}$/.test(String(r.date || '')))
-          .sort((x, y) => (x.pages?.[0] || 0) - (y.pages?.[0] || 0))
-          .map((r) => {
-            const isInc = incomeTypes.has(String(r.type));
-            const raw = String(r.rawText || '');
-            const vr = Number(r.vatRate);
-            return {
-              date: String(r.date),
-              is_income: isInc,
-              amount: Math.round(Number(r.amount) * 100) / 100,
-              category: cashCatFor(`${r.partner || ''} ${raw.slice(0, 600)}`, isInc),
-              description: String(r.partner || '').trim().slice(0, 120) || 'Beleg',
-              vat_rate: vr === 7 ? '7 %' : vr === 19 ? '19 %' : '',
-              paid_by: r.paidBy || (/kartenzahlung|girocard|contactless|ec[-\s]?karte|visa|mastercard/i.test(raw) ? 'karte' : r.paidCash ? 'bar' : ''),
-              page: r.pages?.[0],
-            };
-          });
-        // Card slip of the same purchase on the next page (same amount) -> one row, not two
-        const merged: typeof receiptRows = [];
-        for (const row of receiptRows) {
-          const prev = merged[merged.length - 1];
-          if (prev && prev.page && row.page && row.page - prev.page === 1 && Math.abs(prev.amount - row.amount) < 0.005 && !(prev as any)._merged) {
-            (prev as any)._merged = true;
-            if (!prev.paid_by && row.paid_by) prev.paid_by = row.paid_by;
-            if (prev.date.slice(0, 7) !== row.date.slice(0, 7) && row.date.slice(0, 7) === `${yyNum}-${mmPad}`) prev.date = row.date;
-            continue;
-          }
-          merged.push(row);
-        }
-        // Month most receipts are from: a date outside it is probably misread -> the client checks it
-        const monthCount = new Map<string, number>();
-        for (const r of merged) monthCount.set(r.date.slice(0, 7), (monthCount.get(r.date.slice(0, 7)) || 0) + 1);
-        const mainMonth = [...monthCount.entries()].sort((x, y) => y[1] - x[1])[0]?.[0] || '';
-        receiptRows = merged.map(({ _merged, ...r }: any) => ({ ...r, check_date: merged.length > 2 && r.date.slice(0, 7) !== mainMonth }));
-        console.log(`[Cash scan] ${effectiveOriginalName}: ${receiptRows.length} receipt(s) read from the PDF pages`);
-      } catch (idxErr: any) {
-        console.warn('[Cash scan] per-page receipt reading warning:', idxErr?.message || idxErr);
+        console.log(`[Cash scan] ${effectiveOriginalName}: ${pdfRead.rows.length} receipt(s) from ${pdfRead.pages} page(s), ${pdfRead.ai_pages} read by AI`);
+      } catch (readErr: any) {
+        console.warn('[Cash scan] per-page receipt reading warning:', readErr?.message || readErr);
       }
     }
 
-    const scanResult =
-      receiptRows.length > 0
-        ? { rows: receiptRows, rawText: '' }
+    const scanResult: { rows: any[]; rawText: string } =
+      pdfRead && pdfRead.rows.length > 0
+        ? { rows: pdfRead.rows, rawText: '' }
         : await cashEntryService.scanCashPageOrReceipt(storedPath, mimetype || 'image/jpeg');
 
     // Nothing read by OCR (photo of a receipt, unusual layout): second pass with the receipt reader
@@ -1934,14 +1905,35 @@ app.post('/api/cash-entries/scan-receipt', upload.single('file'), async (req: Au
       },
     });
 
-    return res.status(201).json({
+    return {
       success: true,
       documentId: docId,
       filename: effectiveOriginalName,
       rows: scanResult.rows,
-      read_by: readBy,
+      read_by: pdfRead && pdfRead.ai_pages > 0 ? 'ai' : readBy,
+      pages: pdfRead?.pages,
+      ai_pages: pdfRead?.ai_pages ?? 0,
+      ai_available: pdfRead ? pdfRead.ai_available : undefined,
+      total_expense: pdfRead?.total_expense,
+      total_income: pdfRead?.total_income,
       rawText: scanResult.rawText,
-    });
+    };
+    };
+
+    // Long PDFs (OCR + AI per page take minutes): run as a job the page polls, so no proxy timeout cuts it off
+    if (String(req.body?.async || '') === '1') {
+      const jobId = uuidv4();
+      const job: CashScanJob = { clientId, status: 'running', stage: 'ocr', done: 0, total: 0, startedAt: Date.now() };
+      cashScanJobs.set(jobId, job);
+      work((p) => Object.assign(job, { stage: p.stage, done: p.done, total: p.total }))
+        .then((body) => Object.assign(job, { status: 'done', result: body, finishedAt: Date.now() }))
+        .catch((jobErr: any) => {
+          console.error('Cash receipt scan job error:', jobErr);
+          Object.assign(job, { status: 'error', error: jobErr?.message || String(jobErr), finishedAt: Date.now() });
+        });
+      return res.status(202).json({ success: true, job_id: jobId });
+    }
+    return res.status(201).json(await work(() => undefined));
   } catch (err: any) {
     console.error('Cash receipt scan error:', err);
     return res.status(500).json({ success: false, error: err.message });

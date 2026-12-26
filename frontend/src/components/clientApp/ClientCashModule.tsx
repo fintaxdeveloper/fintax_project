@@ -61,6 +61,7 @@ type Row = {
   paidByCard?: boolean;
   page?: number;
   checkDate?: boolean;
+  checkAmount?: boolean;
   error?: string;
 };
 
@@ -118,6 +119,8 @@ export function ClientCashModule({ isDe, clientId }: { isDe: boolean; clientId: 
   const [loading, setLoading] = useState(true);
   const [rows, setRows] = useState<Row[]>([]);
   const [scanning, setScanning] = useState(false);
+  const [scanInfo, setScanInfo] = useState('');
+  const [aiNote, setAiNote] = useState('');
   const [saving, setSaving] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [drag, setDrag] = useState(false);
@@ -180,8 +183,50 @@ export function ClientCashModule({ isDe, clientId }: { isDe: boolean; clientId: 
     form.append('month', String(ym.m));
     form.append('year', String(ym.y));
     form.append('file', file);
-    const res = await apiUpload<any>('/cash-entries/scan-receipt', form);
+    form.append('async', '1');
+    setScanInfo('');
+    setAiNote('');
+    let res = await apiUpload<any>('/cash-entries/scan-receipt', form);
+    // Long PDFs run as a job on the server: poll until OCR + AI are done
+    if (res.ok && res.data?.job_id) {
+      const jobId = String(res.data.job_id);
+      const until = Date.now() + 60 * 60 * 1000;
+      let final: any = null;
+      while (Date.now() < until) {
+        await new Promise((ok) => setTimeout(ok, 3000));
+        const st = await apiGet<any>(`/cash-entries/scan-job/${encodeURIComponent(jobId)}`);
+        if (!st) continue;
+        if (st.status === 'running') {
+          setScanInfo(
+            st.stage === 'ai' && st.total > 0
+              ? isDe
+                ? `KI (Ollama) liest unsichere Seiten: ${st.done} von ${st.total}`
+                : `AI (Ollama) reading unsure pages: ${st.done} of ${st.total}`
+              : isDe
+              ? `OCR liest alle Seiten … ${st.seconds || 0} s`
+              : `OCR reading all pages … ${st.seconds || 0} s`
+          );
+          continue;
+        }
+        final = st;
+        break;
+      }
+      res = { ok: Boolean(final), data: final || { success: false, error: isDe ? 'Zeitüberschreitung beim Lesen' : 'Reading timed out' } } as any;
+    }
     setScanning(false);
+    setScanInfo('');
+    if (res.ok && res.data?.success && res.data.pages) {
+      const d = res.data;
+      setAiNote(
+        d.ai_available === false
+          ? isDe
+            ? `${d.pages} Seiten per OCR gelesen. KI (Ollama) ist nicht erreichbar – rot markierte Werte bitte prüfen.`
+            : `${d.pages} pages read by OCR. AI (Ollama) is not reachable – please check the values marked red.`
+          : isDe
+          ? `${d.pages} Seiten gelesen, davon ${d.ai_pages} von der KI (Ollama) nachgelesen und nachgerechnet.`
+          : `${d.pages} pages read, ${d.ai_pages} of them re-read and re-calculated by AI (Ollama).`
+      );
+    }
     if (!res.ok || !res.data?.success) {
       error(res.data?.error || (isDe ? 'Lesen fehlgeschlagen' : 'Reading failed'));
       return;
@@ -211,8 +256,9 @@ export function ClientCashModule({ isDe, clientId }: { isDe: boolean; clientId: 
         receiptDocumentId: docId,
         receiptFilename: fname,
         fromOcr: true,
-        byAi: res.data.read_by === 'ai',
         paidByCard: it.paid_by === 'karte' || it.paid_by === 'überweisung',
+        checkAmount: it.check_amount === true,
+        byAi: it.read_by ? it.read_by === 'ai' : res.data.read_by === 'ai',
         page: Number(it.page) || undefined,
         checkDate: it.check_date === true,
       };
@@ -397,7 +443,7 @@ export function ClientCashModule({ isDe, clientId }: { isDe: boolean; clientId: 
             <IconTile icon={scanning ? <Sparkles size={24} /> : <Upload size={24} />} from="#3b82f6" to="#1d4ed8" size={58} hover={drag || scanning} />
           </div>
           <div style={{ fontWeight: 900, fontSize: 17, color: C.text, marginTop: 12 }}>
-            {scanning ? (isDe ? 'Belege werden gelesen … (PDF mit vielen Seiten: ca. 1 Minute)' : 'Reading the receipts … (PDF with many pages: about 1 minute)') : isDe ? 'Beleg oder Kassenbuchseite hochladen' : 'Upload a receipt or cash-book page'}
+            {scanning ? scanInfo || (isDe ? 'Belege werden gelesen … (PDF mit vielen Seiten: einige Minuten)' : 'Reading the receipts … (PDF with many pages: a few minutes)') : isDe ? 'Beleg oder Kassenbuchseite hochladen' : 'Upload a receipt or cash-book page'}
           </div>
           <div style={{ fontSize: 13.5, color: C.text2, marginTop: 4 }}>{isDe ? 'Bild oder PDF hierher ziehen oder klicken' : 'Drag & drop an image or PDF here, or click'}</div>
           <div style={{ fontSize: 12.5, color: C.text2, marginTop: 8, display: 'inline-flex', alignItems: 'center', gap: 5 }}>
@@ -418,9 +464,23 @@ export function ClientCashModule({ isDe, clientId }: { isDe: boolean; clientId: 
             <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8, flexWrap: 'wrap' }}>
               <div style={{ fontWeight: 900, fontSize: 15, color: C.text }}>{isDe ? 'Prüfen & speichern' : 'Check & save'}</div>
               <span style={{ fontSize: 12.5, color: C.text2 }}>
-                {rows.length} {isDe ? 'Zeile(n)' : 'row(s)'} · {isDe ? 'Saldo' : 'net'} <b style={{ color: pendingTotal < 0 ? C.red : C.green }}>{fmtEur(pendingTotal, isDe)}</b>
+                {rows.length} {isDe ? 'Zeile(n)' : 'row(s)'} · {isDe ? 'Einnahmen' : 'Income'}{' '}
+                <b style={{ color: C.green }}>{fmtEur(rows.filter((x) => x.isIncome).reduce((t, x) => t + parseAmount(x.amount), 0), isDe)}</b> · {isDe ? 'Ausgaben' : 'Expenses'}{' '}
+                <b style={{ color: C.red }}>{fmtEur(rows.filter((x) => !x.isIncome).reduce((t, x) => t + parseAmount(x.amount), 0), isDe)}</b>
+                {rows.some((x) => x.paidByCard) && (
+                  <>
+                    {' '}· {isDe ? 'davon mit Karte' : 'of it by card'}{' '}
+                    <b style={{ color: '#b45309' }}>{fmtEur(rows.filter((x) => x.paidByCard && !x.isIncome).reduce((t, x) => t + parseAmount(x.amount), 0), isDe)}</b>
+                  </>
+                )}
+                {' '}· {isDe ? 'Saldo' : 'net'} <b style={{ color: pendingTotal < 0 ? C.red : C.green }}>{fmtEur(pendingTotal, isDe)}</b>
               </span>
             </div>
+            {aiNote && (
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12.5, fontWeight: 700, color: '#1d4ed8', background: '#eff6ff', border: '1px solid #bfdbfe', borderRadius: 10, padding: '7px 10px', marginBottom: 8 }}>
+                <Sparkles size={14} /> {aiNote}
+              </div>
+            )}
             <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
               {rows.map((r) => (
                 <div key={r.uid} style={{ border: `1px solid ${r.error ? C.redBorder : C.border}`, background: r.error ? C.redBg : r.fromOcr ? '#f5f9ff' : '#fff', borderRadius: 12, padding: 10 }}>
@@ -477,6 +537,7 @@ export function ClientCashModule({ isDe, clientId }: { isDe: boolean; clientId: 
                           {isDe ? 'Mit Karte bezahlt – läuft normalerweise über die Bank, nicht über die Kasse' : 'Paid by card – normally booked via the bank, not the cash book'}
                         </span>
                       )}
+                      {r.checkAmount && <span style={{ color: C.red, fontWeight: 700 }}>{isDe ? 'Betrag bitte prüfen' : 'Please check the amount'}</span>}
                       {r.checkDate && <span style={{ color: C.red, fontWeight: 700 }}>{isDe ? 'Datum bitte prüfen' : 'Please check the date'}</span>}
                       {r.receiptFilename && (
                         <span style={{ color: C.text2, display: 'inline-flex', alignItems: 'center', gap: 4 }}>
