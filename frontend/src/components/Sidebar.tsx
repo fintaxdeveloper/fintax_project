@@ -150,6 +150,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   return (
     <aside
       className={`fintax-sidebar ${mobileOpen ? 'mobile-open' : ''}`}
+      data-fx-nav="1"
       style={{
         width: collapsed ? '80px' : '260px',
         backgroundColor: '#ffffff',
@@ -166,6 +167,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         flexShrink: 0,
       }}
     >
+      <style>{FX_NAV_CSS}</style>
       {/* ── Top Header / Brand Logo ── */}
       <div
         style={{
@@ -639,6 +641,20 @@ export const Sidebar: React.FC<SidebarProps> = ({
   );
 };
 
+/** Hover / focus look of the admin sidebar items (soft tint, slide, icon pop) */
+const FX_NAV_CSS = `
+.fx-nav-item { transition: background-color .18s ease, color .18s ease, transform .18s ease, box-shadow .18s ease; }
+.fx-nav-item .fx-nav-icon { display: inline-flex; align-items: center; justify-content: center; width: 30px; height: 30px; margin: -5px 0; border-radius: 9px; transition: background-color .18s ease, color .18s ease, transform .18s ease; }
+.fx-nav-item .fx-nav-label { transition: transform .18s ease; }
+.fx-nav-item:not(.is-active):hover { background: linear-gradient(90deg, #eef4ff 0%, #f8fafc 100%) !important; color: #0f172a !important; border-left-color: #93c5fd !important; box-shadow: 0 1px 2px rgba(15,23,42,.05); }
+.fx-nav-item:not(.is-active):hover .fx-nav-icon { background: #dbeafe; color: #1d4ed8 !important; transform: scale(1.08); }
+.fx-nav-item:not(.is-active):hover .fx-nav-label { transform: translateX(3px); }
+.fx-nav-item.is-active .fx-nav-icon { background: #dbeafe; }
+.fx-nav-item.is-active:hover { box-shadow: 0 4px 12px -6px rgba(37,99,235,.45); }
+.fx-nav-item:active { transform: scale(.98); }
+.fx-nav-item:focus-visible { outline: 2px solid #93c5fd; outline-offset: 2px; }
+`;
+
 interface NavItemProps {
   icon: React.ReactNode;
   label: string;
@@ -662,42 +678,30 @@ const NavItem: React.FC<NavItemProps> = ({
     <button
       type="button"
       onClick={onClick}
+      className={`fx-nav-item${active ? ' is-active' : ''}`}
       style={{
         display: 'flex',
         alignItems: 'center',
         justifyContent: collapsed ? 'center' : 'space-between',
         width: '100%',
         padding: collapsed ? '10px 0' : '9px 12px',
-        borderRadius: '8px',
+        borderRadius: '10px',
         border: 'none',
         backgroundColor: active ? '#eff6ff' : 'transparent',
         color: active ? '#1d4ed8' : '#475569',
         fontWeight: active ? 700 : 500,
         fontSize: '0.875rem',
         cursor: 'pointer',
-        transition: 'all 0.15s ease',
         position: 'relative',
         borderLeft: active ? '3px solid #2563eb' : '3px solid transparent',
-      }}
-      onMouseEnter={(e) => {
-        if (!active) {
-          e.currentTarget.style.backgroundColor = '#f8fafc';
-          e.currentTarget.style.color = '#0f172a';
-        }
-      }}
-      onMouseLeave={(e) => {
-        if (!active) {
-          e.currentTarget.style.backgroundColor = 'transparent';
-          e.currentTarget.style.color = '#475569';
-        }
       }}
       title={collapsed ? label : undefined}
     >
       <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-        <span style={{ color: active ? '#2563eb' : '#64748b', display: 'flex', alignItems: 'center' }}>
+        <span className="fx-nav-icon" style={{ color: active ? '#2563eb' : '#64748b' }}>
           {icon}
         </span>
-        {!collapsed && <span>{label}</span>}
+        {!collapsed && <span className="fx-nav-label">{label}</span>}
       </div>
 
       {!collapsed && badge !== undefined && (typeof badge === 'string' ? badge.length > 0 : badge > 0) && (

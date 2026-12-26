@@ -1,0 +1,39 @@
+{
+  "project_info": {
+    "project_number": "981852538201",
+    "project_id": "fintax-6ef17",
+    "storage_bucket": "fintax-6ef17.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:981852538201:android:d27fab252fb18bdd193848",
+        "android_client_info": {
+          "package_name": "com.tlfc.fintax.fintex_app"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "981852538201-1upnok6llnhugbb0lfignia66bk3mksd.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyCWSs3YOtz7n6IZD2n0yl2uc75wjgyS8S8"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "981852538201-1upnok6llnhugbb0lfignia66bk3mksd.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
