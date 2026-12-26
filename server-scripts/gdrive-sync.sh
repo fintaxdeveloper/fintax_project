@@ -150,6 +150,6 @@ VAULT_EXTRA=()
 [ -f "$DIR/gdrive-exclude-vault.txt" ] && VAULT_EXTRA=(--exclude-from "$DIR/gdrive-exclude-vault.txt")
 mkdir -p "$VAULT"
 "$RCLONE" copy "$LOCAL" "$VAULT" --create-empty-src-dirs --update \
-  --filters-file "$FILTERS" "${VAULT_EXTRA[@]}"
+  --filter-from "$FILTERS" "${VAULT_EXTRA[@]}"
 
 rm -f "$NOW" "$BIN" "$BEFORE_F" "$BEFORE_D" "$AFTER_F" "$AFTER_D" "$GONE_F" "$GONE_D"

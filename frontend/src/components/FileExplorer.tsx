@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import type { Language } from '../translations';
+import { openAuthenticatedFileInNewTab } from '../utils/authFile';
 
 const API_BASE =
   typeof window !== 'undefined' &&
@@ -128,6 +129,17 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
     return `${API_BASE}/storage/download?relPath=${encodeURIComponent(node.relativePath)}`;
   };
 
+  // The download API needs the login (Authorization header) – a plain link cannot send it,
+  // so the file is fetched with the login and opened as a blob in a new tab.
+  const openFile = (e: React.MouseEvent, node: FolderNode) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (!node.relativePath) return;
+    openAuthenticatedFileInNewTab(getFileDownloadUrl(node)).catch((err: any) => {
+      window.alert((lang === 'de' ? 'Datei konnte nicht geöffnet werden: ' : 'File could not be opened: ') + (err?.message || err));
+    });
+  };
+
   const openFolderInDriveView = (node: FolderNode) => {
     if (node.type !== 'directory') return;
     setBreadcrumbNodes((prev) => [...prev, node]);
@@ -246,6 +258,7 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
           href={getFileDownloadUrl(node)}
           target="_blank"
           rel="noreferrer"
+          onClick={(e) => openFile(e, node)}
           style={{
             display: 'flex',
             alignItems: 'center',
@@ -639,7 +652,7 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
                           href={getFileDownloadUrl(item)}
                           target="_blank"
                           rel="noreferrer"
-                          onClick={(e) => e.stopPropagation()}
+                          onClick={(e) => openFile(e, item)}
                           style={{
                             display: 'inline-block',
                             background: '#0284c7',
