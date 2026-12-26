@@ -4,7 +4,7 @@ import { useSnackbar } from '../../context/SnackbarContext';
 import { openAuthenticatedFileInNewTab } from '../../utils/authFile';
 import { API_BASE, C, apiGet, apiUpload, fmtDmy, fmtEur } from './clientApi';
 import { UI } from './clientApi';
-import { CardGrid, ModuleCard } from './clientUi';
+import { CardGrid, ModuleCard, UploadDropZone } from './clientUi';
 
 /* Same flow as the app: correspondence_screen -> upload_letter_screen / letter_detail_screen */
 
@@ -102,11 +102,16 @@ function UploadLetter({ isDe, clientId, onDone, onCancel }: { isDe: boolean; cli
 
   return (
     <div style={{ ...card, display: 'flex', flexDirection: 'column', gap: 14 }}>
-      <div style={{ fontWeight: 800, fontSize: 18 }}>{isDe ? 'Brief hochladen' : 'Upload letter'}</div>
-      <label style={{ ...btnSmall, borderStyle: 'dashed', textAlign: 'center', padding: 18, borderRadius: 14, color: C.primary }}>
-        📷 {file ? file.name : isDe ? 'Foto oder Datei auswählen (PDF, JPG, PNG)' : 'Take photo or choose file (PDF, JPG, PNG)'}
-        <input type="file" accept=".pdf,.jpg,.jpeg,.png,image/*" capture="environment" style={{ display: 'none' }} onChange={(e) => setFile(e.target.files?.[0] || null)} />
-      </label>
+      <UploadDropZone
+        title={isDe ? 'Brief hochladen' : 'Upload the letter'}
+        subtitle={file ? (isDe ? 'Klicken, um eine andere Datei zu wählen' : 'Click to choose another file') : isDe ? 'Foto oder PDF hierher ziehen oder klicken' : 'Drag & drop a photo or PDF here, or click'}
+        hint={isDe ? 'OCR und KI lesen Absender, Datum und Fristen – FinTax prüft den Brief.' : 'OCR and AI read sender, date and deadlines – FinTax checks the letter.'}
+        formats="PDF, JPG, PNG · max. 20 MB"
+        fileName={file?.name || null}
+        busy={busy}
+        busyText={isDe ? 'Brief wird gelesen und gesendet …' : 'Reading and sending the letter …'}
+        onFile={(f) => setFile(f)}
+      />
       <div>
         <div style={{ fontWeight: 700, fontSize: 13.5, marginBottom: 6 }}>{isDe ? 'Wann haben Sie den Brief erhalten?' : 'When did you receive the letter?'}</div>
         <input type="date" value={received} max={new Date().toISOString().slice(0, 10)} onChange={(e) => setReceived(e.target.value)} style={inputStyle} />

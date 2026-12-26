@@ -89,6 +89,9 @@ export function fmtEur(n: number | null | undefined, isDe: boolean): string {
 
 export function fmtDmy(raw: string | null | undefined): string {
   if (!raw) return '';
+  // day-first dates (31/12/2028, 02.05.2027) – new Date() would read them month-first
+  const dm = String(raw).trim().match(/^(\d{1,2})[./](\d{1,2})[./](\d{4})$/);
+  if (dm) return `${dm[1].padStart(2, '0')}.${dm[2].padStart(2, '0')}.${dm[3]}`;
   const d = new Date(raw);
   if (isNaN(d.getTime())) return String(raw).slice(0, 10);
   return `${String(d.getDate()).padStart(2, '0')}.${String(d.getMonth() + 1).padStart(2, '0')}.${d.getFullYear()}`;

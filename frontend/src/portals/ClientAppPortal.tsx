@@ -11,8 +11,8 @@ import { ClientPayrollModule } from '../components/clientApp/ClientPayrollModule
 import { ClientMasterModule } from '../components/clientApp/ClientMasterModule';
 import { ClientCashModule } from '../components/clientApp/ClientCashModule';
 import { ClientAssistantModule } from '../components/clientApp/ClientAssistantModule';
-import { API_BASE, C, UI, apiGet, apiPost, fmtDmy, fmtEur } from '../components/clientApp/clientApi';
-import { CardGrid, IconTile, ModuleCard, SectionCard, StatBox, StatRow } from '../components/clientApp/clientUi';
+import { API_BASE, C, UI, apiGet, apiPost, apiUpload, fmtDmy, fmtEur } from '../components/clientApp/clientApi';
+import { CardGrid, IconTile, ModuleCard, SectionCard, StatBox, StatRow, UploadDropZone } from '../components/clientApp/clientUi';
 import {
   AlarmClock,
   Bot,
@@ -379,28 +379,212 @@ function InvoicesScreen({ isDe, clientId, onChanged }: { isDe: boolean; clientId
 /* ------------------------------------------------------------------ */
 /* Contracts (read view)                                               */
 /* ------------------------------------------------------------------ */
+const CONTRACT_CATEGORIES: Array<{ key: string; de: string }> = [
+  { key: 'Rent', de: 'Miete' },
+  { key: 'Leasing', de: 'Leasing' },
+  { key: 'Insurance', de: 'Versicherung' },
+  { key: 'Phone / internet', de: 'Telefon / Internet' },
+  { key: 'Software / subscription', de: 'Software / Abo' },
+  { key: 'Other', de: 'Sonstiges' },
+];
+
+/** "31.12.2028" / "2028-12-31" / ISO -> "2028-12-31" for <input type="date"> */
+function toIsoDay(v: any): string {
+  const t = String(v || '').trim();
+  let m = t.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (m) return `${m[1]}-${m[2]}-${m[3]}`;
+  m = t.match(/^(\d{1,2})[./](\d{1,2})[./](\d{4})/);
+  if (m) return `${m[3]}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}`;
+  return '';
+}
+
+function isoToDmy(v: string): string {
+  const m = String(v || '').match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  return m ? `${m[3]}/${m[2]}/${m[1]}` : '';
+}
+
+/** Upload a contract -> OCR + AI read it -> client checks the fields -> saved to the contract list */
+function ContractUpload({ isDe, clientId, onSaved }: { isDe: boolean; clientId: string; onSaved: () => void }) {
+  const { success, error } = useSnackbar();
+  const [reading, setReading] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [draft, setDraft] = useState<any>(null);
+
+  const read = async (f: File) => {
+    if (!/\.(pdf|jpe?g|png|webp)$/i.test(f.name)) {
+      error(isDe ? 'Nur PDF, JPG, PNG oder WEBP' : 'Only PDF, JPG, PNG or WEBP');
+      return;
+    }
+    setReading(true);
+    setDraft(null);
+    const fd = new FormData();
+    fd.append('client_id', clientId);
+    fd.append('contract_file', f, f.name);
+    const r = await apiUpload<any>('/contracts/upload-read', fd);
+    setReading(false);
+    if (!r.ok || !r.data?.success) {
+      error(r.data?.error || (isDe ? 'Vertrag konnte nicht gelesen werden' : 'The contract could not be read'));
+      return;
+    }
+    const x = r.data.extracted || {};
+    const cat = CONTRACT_CATEGORIES.some((c) => c.key === x.category) ? x.category : 'Other';
+    setDraft({
+      title: String(x.title || f.name.replace(/\.[^.]+$/, '')),
+      category: cat,
+      amount: Number(x.amount) > 0 ? String(Number(x.amount).toFixed(2)) : '',
+      rhythm: ['monthly', 'quarterly', 'yearly'].includes(x.rhythm) ? x.rhythm : 'monthly',
+      start_date: toIsoDay(x.start_date),
+      runs_until: toIsoDay(x.runs_until),
+      notice_period: String(x.notice_period || ''),
+      cancel_by_date: toIsoDay(x.cancel_by_date),
+      document_filename: r.data.uploaded_file?.originalname || f.name,
+      document_path: r.data.uploaded_file?.path || null,
+      read_by: x.details?.read_by || (x.scan_ok ? 'OCR' : ''),
+      scan_ok: Boolean(x.scan_ok),
+      contract_number: x.details?.contract_number || '',
+      partner: x.details?.contract_partner || x.title || '',
+    });
+  };
+
+  const save = async () => {
+    if (!draft) return;
+    const amount = Number(String(draft.amount).replace(',', '.'));
+    if (!String(draft.title).trim()) {
+      error(isDe ? 'Bitte einen Namen eintragen' : 'Please enter a name');
+      return;
+    }
+    setSaving(true);
+    const r = await apiPost<any>('/contracts', {
+      client_id: clientId,
+      title: String(draft.title).trim(),
+      category: draft.category,
+      amount: Number.isFinite(amount) && amount > 0 ? Math.round(amount * 100) / 100 : 0,
+      currency: 'EUR',
+      rhythm: draft.rhythm,
+      // the server keeps contract dates as DD/MM/YYYY
+      start_date: isoToDmy(draft.start_date),
+      runs_until: isoToDmy(draft.runs_until),
+      notice_period: draft.notice_period || '',
+      cancel_by_date: isoToDmy(draft.cancel_by_date),
+      document_filename: draft.document_filename,
+      document_path: draft.document_path,
+    });
+    setSaving(false);
+    if (!r.ok || !r.data?.success) {
+      error(r.data?.error || (isDe ? 'Speichern fehlgeschlagen' : 'Saving failed'));
+      return;
+    }
+    success(isDe ? 'Vertrag gespeichert' : 'Contract saved');
+    setDraft(null);
+    onSaved();
+  };
+
+  const set = (k: string, v: any) => setDraft((d: any) => ({ ...d, [k]: v }));
+  const field = (label: string, el: ReactNode) => (
+    <label style={{ display: 'flex', flexDirection: 'column', gap: 5, minWidth: 0 }}>
+      <span style={{ fontSize: 12.5, fontWeight: 700, color: C.text2 }}>{label}</span>
+      {el}
+    </label>
+  );
+  const inp: CSSProperties = { ...UI.input, padding: '9px 11px', fontSize: 14 };
+
+  return (
+    <div style={{ ...card, padding: 16, display: 'flex', flexDirection: 'column', gap: 12 }}>
+      <UploadDropZone
+        title={isDe ? 'Vertrag hochladen' : 'Upload a contract'}
+        subtitle={isDe ? 'PDF oder Foto hierher ziehen oder klicken' : 'Drag & drop a PDF or photo here, or click'}
+        hint={isDe ? 'OCR und KI lesen Vertragspartner, Betrag, Laufzeit und Kündigungsfrist – Sie prüfen und speichern.' : 'OCR and AI read partner, amount, term and notice period – you check and save.'}
+        formats="PDF, JPG, PNG, WEBP · max. 20 MB"
+        busy={reading}
+        busyText={isDe ? 'Vertrag wird gelesen …' : 'Reading the contract …'}
+        onFile={read}
+      />
+      {draft && (
+        <div style={{ border: `1px solid ${C.border}`, background: '#f5f9ff', borderRadius: 14, padding: 14, display: 'flex', flexDirection: 'column', gap: 12 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+            <div style={{ fontWeight: 900, fontSize: 15 }}>{isDe ? 'Prüfen & speichern' : 'Check & save'}</div>
+            <span style={{ fontSize: 12, fontWeight: 700, color: draft.scan_ok ? '#1d4ed8' : C.amber }}>
+              {draft.scan_ok ? `✦ ${isDe ? 'gelesen von' : 'read by'} ${draft.read_by}` : isDe ? 'Konnte nicht automatisch gelesen werden – bitte ausfüllen' : 'Could not be read automatically – please fill in'}
+            </span>
+            {draft.contract_number && <span style={{ fontSize: 12, color: C.text2 }}>· {isDe ? 'Vertrags-Nr.' : 'Contract no.'} {draft.contract_number}</span>}
+            <span style={{ fontSize: 12, color: C.text2 }}>· 📎 {draft.document_filename}</span>
+          </div>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))', gap: 10 }}>
+            {field(isDe ? 'Vertragspartner / Name' : 'Partner / name', <input value={draft.title} onChange={(e) => set('title', e.target.value)} style={inp} />)}
+            {field(
+              isDe ? 'Art' : 'Category',
+              <select value={draft.category} onChange={(e) => set('category', e.target.value)} style={inp}>
+                {CONTRACT_CATEGORIES.map((c) => (
+                  <option key={c.key} value={c.key}>
+                    {isDe ? c.de : c.key}
+                  </option>
+                ))}
+              </select>
+            )}
+            {field(isDe ? 'Betrag (€)' : 'Amount (€)', <input value={draft.amount} inputMode="decimal" onChange={(e) => set('amount', e.target.value)} style={{ ...inp, textAlign: 'right' }} />)}
+            {field(
+              isDe ? 'Rhythmus' : 'Rhythm',
+              <select value={draft.rhythm} onChange={(e) => set('rhythm', e.target.value)} style={inp}>
+                <option value="monthly">{isDe ? 'monatlich' : 'monthly'}</option>
+                <option value="quarterly">{isDe ? 'vierteljährlich' : 'quarterly'}</option>
+                <option value="yearly">{isDe ? 'jährlich' : 'yearly'}</option>
+              </select>
+            )}
+            {field(isDe ? 'Beginn' : 'Start', <input type="date" value={draft.start_date} onChange={(e) => set('start_date', e.target.value)} style={inp} />)}
+            {field(isDe ? 'Läuft bis' : 'Runs until', <input type="date" value={draft.runs_until} onChange={(e) => set('runs_until', e.target.value)} style={inp} />)}
+            {field(isDe ? 'Kündigungsfrist' : 'Notice period', <input value={draft.notice_period} placeholder={isDe ? 'z. B. 3 Monate' : 'e.g. 3 months'} onChange={(e) => set('notice_period', e.target.value)} style={inp} />)}
+            {field(isDe ? 'Kündigen bis' : 'Cancel by', <input type="date" value={draft.cancel_by_date} onChange={(e) => set('cancel_by_date', e.target.value)} style={inp} />)}
+          </div>
+          <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
+            <button type="button" onClick={() => setDraft(null)} disabled={saving} style={btnSmall}>
+              {isDe ? 'Verwerfen' : 'Discard'}
+            </button>
+            <button type="button" onClick={save} disabled={saving} style={{ ...btnPrimary, opacity: saving ? 0.6 : 1 }}>
+              {saving ? (isDe ? 'Speichert …' : 'Saving …') : isDe ? 'Vertrag speichern' : 'Save contract'}
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
 function ContractsScreen({ isDe, clientId }: { isDe: boolean; clientId: string }) {
   const { error } = useSnackbar();
   const [data, setData] = useState<any>(null);
-  useEffect(() => {
+  const loadContracts = useCallback(() => {
     apiGet(`/contracts?client_id=${encodeURIComponent(clientId)}`).then(setData);
   }, [clientId]);
+  useEffect(() => {
+    loadContracts();
+  }, [loadContracts]);
   if (!data) return <div style={{ ...card, color: C.text2, textAlign: 'center' }}>{isDe ? 'Lade…' : 'Loading…'}</div>;
   const row = (c: any) => (
     <div key={c.id} style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '10px 6px', borderBottom: `1px solid ${C.border}` }}>
       <div style={{ flex: 1 }}>
-        <div style={{ fontWeight: 800, fontSize: 15 }}>{c.title}</div>
+        <div style={{ fontWeight: 800, fontSize: 15, display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+          {c.title}
+          {c.extracted_data?.read_by && (
+            <span style={{ fontSize: 11, fontWeight: 800, color: '#1d4ed8', background: '#eff6ff', border: '1px solid #bfdbfe', borderRadius: 999, padding: '1px 8px' }}>
+              ✦ {String(c.extracted_data.read_by).includes('AI') ? (isDe ? 'KI gelesen' : 'read by AI') : isDe ? 'OCR gelesen' : 'read by OCR'}
+            </span>
+          )}
+        </div>
         <div style={{ fontSize: 13, color: C.text2 }}>
           {c.category} · {fmtEur(c.amount, isDe)} / {c.rhythm}
           {c.runs_until ? ` · ${isDe ? 'bis' : 'until'} ${fmtDmy(c.runs_until)}` : ''}
+          {c.extracted_data?.contract_number ? ` · ${isDe ? 'Nr.' : 'No.'} ${c.extracted_data.contract_number}` : ''}
+          {c.notice_period ? ` · ${isDe ? 'Kündigungsfrist' : 'notice'} ${c.notice_period}` : ''}
         </div>
         {(isDe ? c.cancel_badge_label_de : c.cancel_badge_label_en) && (
           <div style={{ fontSize: 12.5, color: c.is_urgent_cancel ? C.red : C.amber, fontWeight: 700 }}>{isDe ? c.cancel_badge_label_de : c.cancel_badge_label_en}</div>
         )}
       </div>
-      <button type="button" style={btnSmall} onClick={() => openFile(`${API_BASE}/contracts/${encodeURIComponent(c.id)}/document`, error)}>
-        {isDe ? 'Ansehen' : 'View'}
-      </button>
+      {c.document_filename && (
+        <button type="button" style={btnSmall} onClick={() => openFile(`${API_BASE}/contracts/${encodeURIComponent(c.id)}/document`, error)}>
+          {isDe ? 'Ansehen' : 'View'}
+        </button>
+      )}
     </div>
   );
   const active: any[] = data.active_contracts || [];
@@ -414,6 +598,7 @@ function ContractsScreen({ isDe, clientId }: { isDe: boolean; clientId: string }
         <StatBox icon={<TriangleAlert size={19} />} from="#f43f5e" to="#be123c" label={isDe ? 'Handlung nötig' : 'Action needed'} value={String(action.length)} valueColor={action.length > 0 ? C.red : undefined} sub={isDe ? 'z. B. Kündigungsfrist' : 'e.g. notice period'} />
         <StatBox icon={<Clock size={19} />} from="#64748b" to="#334155" label={isDe ? 'Beendet' : 'Ended'} value={String(ended.length)} />
       </StatRow>
+      <ContractUpload isDe={isDe} clientId={clientId} onSaved={loadContracts} />
       {action.length > 0 && (
         <SectionCard title={<span style={{ color: C.red }}>{isDe ? 'Handlung nötig' : 'Action needed'}</span>} sub={`${action.length}`}>
           {action.map(row)}

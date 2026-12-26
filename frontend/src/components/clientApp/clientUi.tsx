@@ -1,4 +1,5 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
+import { CheckCircle, Sparkles, Upload } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { C } from './clientApi';
 
@@ -264,6 +265,82 @@ export function SegmentTabs<T extends string>({ value, onChange, items, full }: 
           </button>
         );
       })}
+    </div>
+  );
+}
+
+/** Drag & drop upload box (same look as the Cash page). Calls onFile with the chosen / dropped file. */
+export function UploadDropZone(props: {
+  title: ReactNode;
+  subtitle?: ReactNode;
+  hint?: ReactNode;
+  formats?: string;
+  accept?: string;
+  capture?: boolean;
+  busy?: boolean;
+  busyText?: ReactNode;
+  fileName?: string | null;
+  onFile: (f: File) => void;
+}) {
+  const { title, subtitle, hint, formats, accept, capture, busy, busyText, fileName, onFile } = props;
+  const ref = useRef<HTMLInputElement | null>(null);
+  const [drag, setDrag] = useState(false);
+  const open = () => !busy && ref.current?.click();
+  return (
+    <div
+      role="button"
+      tabIndex={0}
+      onClick={open}
+      onKeyDown={(e) => (e.key === 'Enter' || e.key === ' ') && open()}
+      onDragOver={(e) => {
+        e.preventDefault();
+        setDrag(true);
+      }}
+      onDragLeave={() => setDrag(false)}
+      onDrop={(e) => {
+        e.preventDefault();
+        setDrag(false);
+        const f = e.dataTransfer.files?.[0];
+        if (f && !busy) onFile(f);
+      }}
+      style={{
+        border: `2px dashed ${drag ? C.primary : fileName ? '#86efac' : '#93c5fd'}`,
+        background: drag ? '#ecfeff' : fileName ? '#f0fdf4' : '#f8fbff',
+        borderRadius: 16,
+        padding: '26px 16px',
+        textAlign: 'center',
+        cursor: busy ? 'wait' : 'pointer',
+        transition: 'background .15s ease, border-color .15s ease',
+      }}
+    >
+      <input
+        ref={ref}
+        type="file"
+        accept={accept || '.pdf,.jpg,.jpeg,.png,image/*'}
+        {...(capture ? { capture: 'environment' as const } : {})}
+        style={{ display: 'none' }}
+        onChange={(e) => {
+          const f = e.target.files?.[0];
+          if (ref.current) ref.current.value = '';
+          if (f) onFile(f);
+        }}
+      />
+      <div style={{ display: 'flex', justifyContent: 'center' }}>
+        {fileName && !busy ? (
+          <IconTile icon={<CheckCircle size={24} />} from="#10b981" to="#047857" size={58} hover={drag} />
+        ) : (
+          <IconTile icon={busy ? <Sparkles size={24} /> : <Upload size={24} />} from="#3b82f6" to="#1d4ed8" size={58} hover={drag || busy} />
+        )}
+      </div>
+      <div style={{ fontWeight: 900, fontSize: 17, color: C.text, marginTop: 12, wordBreak: 'break-word' }}>{busy ? busyText || title : fileName || title}</div>
+      {subtitle && <div style={{ fontSize: 13.5, color: C.text2, marginTop: 4 }}>{subtitle}</div>}
+      {hint && (
+        <div style={{ fontSize: 12.5, color: C.text2, marginTop: 8, display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+          <Sparkles size={13} color="#3b82f6" />
+          {hint}
+        </div>
+      )}
+      {formats && <div style={{ fontSize: 12, color: '#94a3b8', marginTop: 4 }}>{formats}</div>}
     </div>
   );
 }
