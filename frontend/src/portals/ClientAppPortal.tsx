@@ -10,10 +10,12 @@ import { ClientCorrespondenceModule } from '../components/clientApp/ClientCorres
 import { ClientPayrollModule } from '../components/clientApp/ClientPayrollModule';
 import { ClientMasterModule } from '../components/clientApp/ClientMasterModule';
 import { ClientCashModule } from '../components/clientApp/ClientCashModule';
+import { ClientAssistantModule } from '../components/clientApp/ClientAssistantModule';
 import { API_BASE, C, UI, apiGet, apiPost, fmtDmy, fmtEur } from '../components/clientApp/clientApi';
 import { CardGrid, IconTile, ModuleCard, SectionCard, StatBox, StatRow } from '../components/clientApp/clientUi';
 import {
   AlarmClock,
+  Bot,
   Banknote,
   Building,
   CircleCheck,
@@ -56,6 +58,7 @@ type Screen =
   | { id: 'documents' }
   | { id: 'master' }
   | { id: 'cash' }
+  | { id: 'assistant' }
   | { id: 'legacy'; tab: ClientTabType; title: string };
 
 interface ClientAppPortalProps {
@@ -642,6 +645,7 @@ const SCREEN_SLUG: Record<string, string> = {
   contracts: 'contracts',
   appointments: 'appointments',
   documents: 'documents',
+  assistant: 'assistant',
 };
 
 /** "2026-11" -> "November 2026" / "November 2026" (de) */
@@ -678,6 +682,8 @@ function screenFromPath(pathname: string, _isDe: boolean): Screen {
       return { id: 'contracts' };
     case 'appointments':
       return { id: 'appointments' };
+    case 'assistant':
+      return { id: 'assistant' };
     case 'documents':
     case 'vault':
       return { id: 'documents' };
@@ -689,7 +695,7 @@ function screenFromPath(pathname: string, _isDe: boolean): Screen {
 /* ------------------------------------------------------------------ */
 /* Portal shell: sidebar + dashboard                                   */
 /* ------------------------------------------------------------------ */
-type NavKey = 'home' | 'fibu' | 'bank' | 'cash' | 'payroll' | 'correspondence' | 'master' | 'invoices' | 'contracts' | 'appointments' | 'documents';
+type NavKey = 'home' | 'fibu' | 'bank' | 'cash' | 'payroll' | 'correspondence' | 'master' | 'invoices' | 'contracts' | 'appointments' | 'documents' | 'assistant';
 
 function useIsWide(minWidth = 960): boolean {
   const get = () => (typeof window !== 'undefined' ? window.innerWidth >= minWidth : true);
@@ -738,6 +744,7 @@ function SideNav(props: {
       items: [
         { key: 'invoices', icon: ic(Receipt), color: '#2563eb', label: isDe ? 'Rechnungen von FinTax' : 'Invoices from FinTax' },
         { key: 'appointments', icon: ic(CalendarDays), color: '#047857', label: isDe ? 'Termine' : 'Appointments' },
+        { key: 'assistant', icon: ic(Bot), color: '#7c3aed', label: isDe ? 'KI-Assistent' : 'AI assistant' },
       ],
     },
   ];
@@ -993,6 +1000,7 @@ export function ClientAppPortal({ lang, renderLegacy }: ClientAppPortalProps) {
       invoices: { t: isDe ? 'Rechnungen von FinTax' : 'Invoices from FinTax' },
       contracts: { t: isDe ? 'Verträge' : 'Contracts' },
       appointments: { t: isDe ? 'Termine' : 'Appointments', s: isDe ? 'Im Büro, per Video oder Telefon' : 'At the office, by video or phone' },
+      assistant: { t: isDe ? 'KI-Assistent' : 'AI assistant', s: isDe ? 'Fragen zu Portal, Belegen und Buchhaltung' : 'Questions about the portal, receipts and bookkeeping' },
       documents: { t: isDe ? 'Alle Dokumente' : 'All documents' },
       cash: { t: isDe ? 'Kasse' : 'Cash', s: isDe ? 'Kassenbuch & Kassenbelege' : 'Cash book & cash receipts' },
       master: { t: isDe ? 'Stammdaten' : 'Master records', s: isDe ? 'Unternehmensdaten & Gründungsunterlagen' : 'Company details & formation documents' },
@@ -1416,6 +1424,8 @@ export function ClientAppPortal({ lang, renderLegacy }: ClientAppPortalProps) {
     body = <InvoicesScreen isDe={isDe} clientId={clientId} onChanged={loadHome} />;
   } else if (screen.id === 'contracts') {
     body = <ContractsScreen isDe={isDe} clientId={clientId} />;
+  } else if (screen.id === 'assistant') {
+    body = <ClientAssistantModule isDe={isDe} clientId={clientId} lang={lang} userName={displayName} />;
   } else if (screen.id === 'appointments') {
     body = <AppointmentsScreen isDe={isDe} clientId={clientId} />;
   } else if (screen.id === 'documents') {

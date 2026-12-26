@@ -1749,6 +1749,55 @@ app.put('/api/cash-entries/opening-balance', async (req: AuthenticatedRequest, r
   }
 });
 
+// POST /api/assistant/chat - client portal AI assistant (local Ollama, data stays on the server)
+// body: { client_id, messages: [{ role: 'user' | 'assistant', content }], lang }
+const assistantBusy = new Set<string>();
+app.post('/api/assistant/chat', async (req: AuthenticatedRequest, res) => {
+  const clientId = String(req.body?.client_id || req.user?.id || '').trim();
+  if (!clientId) return res.status(400).json({ success: false, error: 'client_id is required.' });
+  if (!canAccessClient(req, clientId)) return res.status(403).json({ success: false, error: 'Zugriff verweigert (Access denied).' });
+  const raw: any[] = Array.isArray(req.body?.messages) ? req.body.messages : [];
+  const msgs = raw
+    .filter((m) => m && (m.role === 'user' || m.role === 'assistant') && String(m.content || '').trim())
+    .slice(-12)
+    .map((m) => ({ role: m.role as 'user' | 'assistant', content: String(m.content).slice(0, 2000) }));
+  if (msgs.length === 0 || msgs[msgs.length - 1].role !== 'user') {
+    return res.status(400).json({ success: false, error: 'A user message is required.' });
+  }
+  if (!ollamaClient.isEnabled() || !(await ollamaClient.isAvailable())) {
+    return res.status(503).json({ success: false, error: 'AI assistant is not available right now (Ollama not reachable).' });
+  }
+  if (assistantBusy.has(clientId)) {
+    return res.status(429).json({ success: false, error: 'Please wait for the previous answer.' });
+  }
+  assistantBusy.add(clientId);
+  try {
+    const lang = String(req.body?.lang || '').toLowerCase();
+    const langName = lang === 'de' ? 'German' : lang === 'fa' ? 'Persian (Farsi)' : lang === 'ar' ? 'Arabic' : 'the language the user writes in';
+    const clientName = String((req.user as any)?.name || '').trim();
+    const system =
+      'You are the FinTax assistant in the client portal of FinTax Consulting, a German tax and bookkeeping office. ' +
+      `You talk with a client${clientName ? ` named ${clientName}` : ''}. Answer in ${langName}, short and friendly (a few sentences or a short list). ` +
+      'You help with: how the portal works (upload bank statements and receipts per month, cash book, payroll timesheets, correspondence, master records, contracts, FinTax invoices, booking appointments), ' +
+      'and general questions about German bookkeeping, receipts (Belege), VAT (USt), deadlines and documents. ' +
+      'Rules: never invent figures, amounts, deadlines or facts about this client - you cannot see their data; say so and point to the right page in the portal. ' +
+      'Give general information, not binding tax or legal advice; for decisions about their case, suggest booking an appointment with FinTax. ' +
+      'Never ask for passwords, IBANs or other secrets.';
+    const transcript =
+      msgs.map((m) => `${m.role === 'user' ? 'Client' : 'Assistant'}: ${m.content}`).join('\n\n') + '\n\nAssistant:';
+    const answer = String(await ollamaClient.generate({ system, prompt: transcript, temperature: 0.3 }))
+      .replace(/^\s*Assistant:\s*/i, '')
+      .trim();
+    if (!answer) return res.status(502).json({ success: false, error: 'No answer from the AI.' });
+    return res.json({ success: true, answer });
+  } catch (err: any) {
+    console.error('[Assistant] chat error:', err?.message || err);
+    return res.status(500).json({ success: false, error: 'The AI could not answer. Please try again.' });
+  } finally {
+    assistantBusy.delete(clientId);
+  }
+});
+
 // Cash receipt scan jobs (in memory; a job is kept 1 hour after it finished)
 type CashScanJob = {
   clientId: string;
