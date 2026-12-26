@@ -1795,6 +1795,31 @@ app.post('/api/cash-entries/scan-receipt', upload.single('file'), async (req: Au
       mimetype || 'image/jpeg'
     );
 
+    // Nothing read by OCR (photo of a receipt, unusual layout): second pass with the receipt reader
+    // (AI when enabled, otherwise its own text rules) -> one expense row the client checks before saving.
+    let readBy: 'ocr' | 'ai' | 'none' = scanResult.rows.length > 0 ? 'ocr' : 'none';
+    if (scanResult.rows.length === 0) {
+      try {
+        const ex = await aiService.processInvoice(storedPath, mimetype || 'image/jpeg', clientId);
+        const amt = Math.round((Number(ex?.total_amount) || 0) * 100) / 100;
+        if (amt > 0 && amt <= 100000) {
+          const d = /^\d{4}-\d{2}-\d{2}/.test(String(ex?.invoice_date || '')) ? String(ex.invoice_date).slice(0, 10) : new Date().toISOString().slice(0, 10);
+          const vat = Number(ex?.vat_rate_percent);
+          scanResult.rows.push({
+            date: d,
+            is_income: false,
+            amount: amt,
+            category: 'other_expense_unknown',
+            description: String(ex?.supplier_name || '').trim().slice(0, 120) || 'Kassenbeleg',
+            vat_rate: vat === 7 ? '7 %' : vat === 19 ? '19 %' : '',
+          });
+          readBy = 'ai';
+        }
+      } catch (aiErr: any) {
+        console.warn('[Cash scan] receipt reader fallback warning:', aiErr?.message || aiErr);
+      }
+    }
+
     const docId = uuidv4();
     const scannedTotal = scanResult.rows.reduce((s, r) => s + (Number(r.amount) || 0), 0);
     const firstRow = scanResult.rows[0];
@@ -1839,6 +1864,7 @@ app.post('/api/cash-entries/scan-receipt', upload.single('file'), async (req: Au
       documentId: docId,
       filename: effectiveOriginalName,
       rows: scanResult.rows,
+      read_by: readBy,
       rawText: scanResult.rawText,
     });
   } catch (err: any) {

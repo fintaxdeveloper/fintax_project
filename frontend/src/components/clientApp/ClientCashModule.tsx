@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { CSSProperties } from 'react';
+import type { CSSProperties, ReactNode } from 'react';
 import {
   ArrowDownLeft,
   ArrowUpRight,
   ChevronLeft,
   ChevronRight,
+  RefreshCw,
+  Receipt,
   Eye,
   Plus,
   Send,
@@ -18,7 +20,7 @@ import {
 import { useSnackbar } from '../../context/SnackbarContext';
 import { openAuthenticatedFileInNewTab } from '../../utils/authFile';
 import { API_BASE, C, MONTHS_DE, MONTHS_EN, UI, apiDelete, apiGet, apiPost, apiUpload, fmtDmy, fmtEur } from './clientApi';
-import { IconTile, KpiCard } from './clientUi';
+import { IconTile } from './clientUi';
 
 /**
  * Cash book ("Kasse") – same flow as the app (fintex_app cash_screen / add_cash_entry_screen):
@@ -55,6 +57,7 @@ type Row = {
   receiptDocumentId?: string | null;
   receiptFilename?: string | null;
   fromOcr?: boolean;
+  byAi?: boolean;
   error?: string;
 };
 
@@ -71,6 +74,36 @@ function parseAmount(raw: string): number {
 }
 
 const cell: CSSProperties = { ...UI.input, padding: '8px 10px', fontSize: 13.5 };
+
+/** Compact key figure: icon left, small caps label, big value (Receipts page look) */
+function StatBox({ icon, from, to, label, value, sub, valueColor }: { icon: ReactNode; from: string; to: string; label: string; value: string; sub?: string; valueColor?: string }) {
+  const [hover, setHover] = useState(false);
+  return (
+    <div
+      onMouseEnter={() => setHover(true)}
+      onMouseLeave={() => setHover(false)}
+      style={{
+        display: 'flex',
+        alignItems: 'center',
+        gap: 14,
+        padding: '16px 18px',
+        borderRadius: 16,
+        border: `1px solid ${hover ? `${from}55` : C.border}`,
+        background: `radial-gradient(140% 140% at 100% 0%, ${from}10 0%, #ffffff 60%)`,
+        boxShadow: hover ? `0 10px 22px -14px ${from}88` : '0 1px 2px rgba(15,23,42,0.04)',
+        transition: 'box-shadow .2s ease, border-color .2s ease',
+        minWidth: 0,
+      }}
+    >
+      <IconTile icon={icon} from={from} to={to} size={42} hover={hover} />
+      <div style={{ minWidth: 0 }}>
+        <div style={{ fontSize: 11.5, fontWeight: 800, letterSpacing: 0.7, textTransform: 'uppercase', color: '#64748b', whiteSpace: 'nowrap' }}>{label}</div>
+        <div style={{ fontSize: 21, fontWeight: 900, color: valueColor || C.text, fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' }}>{value}</div>
+        {sub && <div style={{ fontSize: 12.5, color: C.text2, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{sub}</div>}
+      </div>
+    </div>
+  );
+}
 
 export function ClientCashModule({ isDe, clientId }: { isDe: boolean; clientId: string }) {
   const { success, error, warning } = useSnackbar();
@@ -176,6 +209,7 @@ export function ClientCashModule({ isDe, clientId }: { isDe: boolean; clientId: 
         receiptDocumentId: docId,
         receiptFilename: fname,
         fromOcr: true,
+        byAi: res.data.read_by === 'ai',
       };
     });
     setRows((r) => [...r.filter((x) => x.amount.trim() || x.text.trim() || x.receiptDocumentId), ...added]);
@@ -260,7 +294,7 @@ export function ClientCashModule({ isDe, clientId }: { isDe: boolean; clientId: 
   const allExported = entries.length > 0 && entries.every((e) => e.exported_at);
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
       <input ref={fileRef} type="file" accept=".pdf,.jpg,.jpeg,.png,.webp,.heic,application/pdf,image/*" style={{ display: 'none' }} onChange={(e) => scan(e.target.files?.[0] || null)} />
 
       {/* Month */}
@@ -276,25 +310,32 @@ export function ClientCashModule({ isDe, clientId }: { isDe: boolean; clientId: 
         </div>
         {allExported && <span style={{ background: C.greenBg, color: C.green, borderRadius: 999, padding: '4px 10px', fontSize: 12, fontWeight: 800 }}>{isDe ? 'An FinTax gesendet' : 'Sent to FinTax'}</span>}
         <div style={{ flex: 1 }} />
+        <button type="button" onClick={load} style={{ ...UI.btnSmall, display: 'inline-flex', alignItems: 'center', gap: 6, padding: '9px 14px', color: C.text }}>
+          <RefreshCw size={15} /> {isDe ? 'Aktualisieren' : 'Update'}
+        </button>
+        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, border: `1px solid ${C.greenBorder}`, background: C.greenBg, color: C.green, borderRadius: 12, padding: '8px 12px', fontSize: 13, fontWeight: 800 }}>
+          <Sparkles size={14} /> {isDe ? 'OCR & KI aktiv' : 'OCR & AI scan active'}
+        </span>
         <button type="button" disabled={submitting} onClick={submitMonth} style={{ ...UI.btnPrimary, display: 'inline-flex', alignItems: 'center', gap: 6, padding: '9px 16px', opacity: submitting ? 0.6 : 1 }}>
           <Send size={15} /> {submitting ? '…' : isDe ? 'Monat an FinTax senden' : 'Submit month to FinTax'}
         </button>
       </div>
 
       {/* Key figures */}
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: 12 }}>
-        <KpiCard icon={<Wallet size={19} />} from="#64748b" to="#334155" value={summary ? fmtEur(summary.openingBalance, isDe) : '…'} label={isDe ? 'Anfangsbestand' : 'Opening balance'} hint={monthName} />
-        <KpiCard icon={<ArrowDownLeft size={19} />} from="#10b981" to="#047857" value={summary ? fmtEur(summary.totalIncome, isDe) : '…'} label={isDe ? 'Einnahmen' : 'Income'} />
-        <KpiCard icon={<ArrowUpRight size={19} />} from="#f43f5e" to="#be123c" value={summary ? fmtEur(summary.totalExpense, isDe) : '…'} label={isDe ? 'Ausgaben' : 'Expenses'} />
-        <KpiCard
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: 12 }}>
+        <StatBox icon={<Wallet size={19} />} from="#64748b" to="#334155" label={isDe ? 'Anfangsbestand' : 'Opening balance'} value={summary ? fmtEur(summary.openingBalance, isDe) : '…'} sub={monthName} />
+        <StatBox icon={<ArrowDownLeft size={19} />} from="#10b981" to="#047857" label={isDe ? 'Einnahmen' : 'Income'} value={summary ? fmtEur(summary.totalIncome, isDe) : '…'} valueColor={C.green} sub={`${entries.filter((e) => e.is_income).length} ${isDe ? 'Einträge' : 'entries'}`} />
+        <StatBox icon={<ArrowUpRight size={19} />} from="#f43f5e" to="#be123c" label={isDe ? 'Ausgaben' : 'Expenses'} value={summary ? fmtEur(summary.totalExpense, isDe) : '…'} valueColor={C.red} sub={`${entries.filter((e) => !e.is_income).length} ${isDe ? 'Einträge' : 'entries'}`} />
+        <StatBox
           icon={<Wallet size={19} />}
           from={summary && summary.closingBalance < 0 ? '#f43f5e' : '#0ea5e9'}
           to={summary && summary.closingBalance < 0 ? '#be123c' : '#0369a1'}
+          label={isDe ? 'Kassenbestand' : 'Cash balance'}
           value={summary ? fmtEur(summary.closingBalance, isDe) : '…'}
           valueColor={summary && summary.closingBalance < 0 ? C.red : undefined}
-          label={isDe ? 'Kassenbestand' : 'Cash balance'}
-          hint={summary ? `${summary.entriesCount} ${isDe ? 'Einträge' : 'entries'}` : undefined}
+          sub={isDe ? 'Ende des Monats' : 'end of month'}
         />
+        <StatBox icon={<Receipt size={19} />} from="#8b5cf6" to="#6d28d9" label={isDe ? 'Belege' : 'Receipts'} value={String(entries.filter((e) => e.receipt_document_id).length)} sub={`${entries.length} ${isDe ? 'Einträge gesamt' : 'entries in total'}`} />
       </div>
 
       {summary?.hasNegativeCash && (
@@ -342,7 +383,7 @@ export function ClientCashModule({ isDe, clientId }: { isDe: boolean; clientId: 
           <div style={{ fontSize: 13.5, color: C.text2, marginTop: 4 }}>{isDe ? 'Bild oder PDF hierher ziehen oder klicken' : 'Drag & drop an image or PDF here, or click'}</div>
           <div style={{ fontSize: 12.5, color: C.text2, marginTop: 8, display: 'inline-flex', alignItems: 'center', gap: 5 }}>
             <Sparkles size={13} color="#3b82f6" />
-            {isDe ? 'OCR liest Datum, Betrag und Text – Sie prüfen und speichern.' : 'OCR reads date, amount and text – you check and save.'}
+            {isDe ? 'OCR und KI lesen Datum, Betrag und Text und füllen die Einträge aus – Sie prüfen und speichern.' : 'OCR and AI read date, amount and text and fill in the entries – you check and save.'}
           </div>
           <div style={{ fontSize: 12, color: '#94a3b8', marginTop: 4 }}>PDF, JPG, PNG, WEBP, HEIC · max. 20 MB</div>
         </div>
@@ -408,7 +449,7 @@ export function ClientCashModule({ isDe, clientId }: { isDe: boolean; clientId: 
                     <div style={{ display: 'flex', gap: 10, alignItems: 'center', marginTop: 6, fontSize: 12, flexWrap: 'wrap' }}>
                       {r.fromOcr && (
                         <span style={{ color: '#1d4ed8', fontWeight: 700, display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                          <Sparkles size={12} /> {isDe ? 'per OCR gelesen' : 'read by OCR'}
+                          <Sparkles size={12} /> {r.byAi ? (isDe ? 'per KI gelesen' : 'read by AI') : isDe ? 'per OCR gelesen' : 'read by OCR'}
                         </span>
                       )}
                       {r.receiptFilename && (

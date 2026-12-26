@@ -1405,7 +1405,7 @@ export function ClientAppPortal({ lang, renderLegacy }: ClientAppPortalProps) {
     />
   );
 
-  const maxW = screen.id === 'legacy' ? 1400 : 1100;
+  const maxW = screen.id === 'legacy' || screen.id === 'cash' ? 1400 : 1100;
 
   return (
     <div style={{ display: 'flex', flex: '1 0 auto', minHeight: '100%', background: C.bg }}>
