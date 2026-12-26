@@ -4,7 +4,8 @@ import { useSnackbar } from '../../context/SnackbarContext';
 import { openAuthenticatedFileInNewTab } from '../../utils/authFile';
 import { API_BASE, C, MONTHS_DE, MONTHS_EN, apiGet, apiPost, apiUpload } from './clientApi';
 import { UI } from './clientApi';
-import { CardGrid, ModuleCard } from './clientUi';
+import { CardGrid, ModuleCard, SegmentTabs } from './clientUi';
+import { FileText, Receipt } from 'lucide-react';
 
 /* Same flow as the app: bank_screen -> bank_account_months_screen -> bank_month_accordion_widget */
 
@@ -212,18 +213,15 @@ function UploadDialog({ isDe, clientId, account, initialMonth, initialYear, forc
           />
         </label>
         {(!forcedType || notice) && (
-          <div style={{ display: 'flex', gap: 8 }}>
-            {(['statement', 'receipt'] as const).map((t) => (
-              <button
-                key={t}
-                type="button"
-                onClick={() => setType(t)}
-                style={{ ...(type === t ? btnPrimary : btnSmall), flex: 1, borderRadius: 10 }}
-              >
-                {t === 'statement' ? (isDe ? 'Kontoauszug' : 'Statement') : isDe ? 'Beleg' : 'Receipt'}
-              </button>
-            ))}
-          </div>
+          <SegmentTabs
+            full
+            value={type}
+            onChange={setType}
+            items={[
+              { key: 'statement', label: isDe ? 'Kontoauszug' : 'Statement', icon: <FileText size={16} /> },
+              { key: 'receipt', label: isDe ? 'Beleg' : 'Receipt', icon: <Receipt size={16} /> },
+            ]}
+          />
         )}
         {classifying && <div style={{ fontSize: 12, color: C.text2 }}>{isDe ? 'Erkenne Dokumenttyp…' : 'Detecting document type…'}</div>}
         {notice && (
@@ -382,7 +380,7 @@ function MonthCard({ isDe, month: m, open, onToggle, onUpload, onAnswer, onSendQ
     if (e.status === 'no_receipt_needed') return <span style={{ color: '#94a3b8', fontWeight: 900 }}>⊖</span>;
     if (isAnsweredEntry(e)) return <span style={{ color: C.green, fontWeight: 900 }}>↩</span>;
     if (isRequestedEntry(e) || e.status === 'problem') return <span style={{ color: C.amber, fontWeight: 900 }}>!</span>;
-    return <span style={{ color: C.red, fontWeight: 900 }}>✕</span>;
+    return null;
   };
 
   return (
@@ -486,27 +484,14 @@ function MonthCard({ isDe, month: m, open, onToggle, onUpload, onAnswer, onSendQ
           )}
 
           {/* Statement | Receipts tabs */}
-          <div style={{ display: 'flex', background: '#f1f5f9', borderRadius: 12, padding: 4 }}>
-            {(['statement', 'receipts'] as const).map((t) => (
-              <button
-                key={t}
-                type="button"
-                onClick={() => setTab(t)}
-                style={{
-                  flex: 1,
-                  border: 'none',
-                  borderRadius: 10,
-                  padding: '10px 0',
-                  fontWeight: 700,
-                  cursor: 'pointer',
-                  background: tab === t ? C.primary : 'transparent',
-                  color: tab === t ? '#fff' : C.text2,
-                }}
-              >
-                {t === 'statement' ? (isDe ? 'Kontoauszug' : 'Statement') : `${isDe ? 'Belege' : 'Receipts'} (${m.receipts.length})`}
-              </button>
-            ))}
-          </div>
+          <SegmentTabs
+            value={tab}
+            onChange={setTab}
+            items={[
+              { key: 'statement', label: isDe ? 'Kontoauszug' : 'Bank statement', icon: <FileText size={17} /> },
+              { key: 'receipts', label: `${isDe ? 'Belege' : 'Receipts'} (${m.receipts.length})`, icon: <Receipt size={17} /> },
+            ]}
+          />
 
           {tab === 'statement' ? (
             <div>
@@ -531,7 +516,7 @@ function MonthCard({ isDe, month: m, open, onToggle, onUpload, onAnswer, onSendQ
               )}
               {m.entries.map((e) => (
                 <div key={e.id} style={{ display: 'flex', gap: 10, padding: '8px 2px', borderBottom: `1px solid ${C.border}`, opacity: e.status === 'no_receipt_needed' ? 0.6 : 1 }}>
-                  <div style={{ width: 18, textAlign: 'center' }}>{entryIcon(e)}</div>
+                  {entryIcon(e) && <div style={{ width: 18, textAlign: 'center' }}>{entryIcon(e)}</div>}
                   <div style={{ flex: 1, fontSize: 13.5, color: C.text }}>
                     {e.date} · {e.text}
                     {e.status === 'no_receipt_needed' && <div style={{ fontSize: 11.5, color: C.text2 }}>{isDe ? 'Von FinTax bestätigt (kein Beleg nötig)' : 'confirmed by FinTax'}</div>}

@@ -226,3 +226,44 @@ export function SectionCard({ title, sub, right, children, pad = true }: { title
     </div>
   );
 }
+
+/** Pill tabs (grey track, white active pill with icon) – used for Statement | Receipts etc. */
+export function SegmentTabs<T extends string>({ value, onChange, items, full }: { value: T; onChange: (v: T) => void; items: Array<{ key: T; label: ReactNode; icon?: ReactNode }>; full?: boolean }) {
+  return (
+    <div role="tablist" style={{ display: full ? 'flex' : 'inline-flex', gap: 4, background: '#f1f5f9', border: `1px solid ${C.border}`, borderRadius: 14, padding: 5, maxWidth: '100%', overflowX: 'auto' }}>
+      {items.map((it) => {
+        const active = it.key === value;
+        return (
+          <button
+            key={it.key}
+            type="button"
+            role="tab"
+            aria-selected={active}
+            onClick={() => onChange(it.key)}
+            style={{
+              flex: full ? 1 : undefined,
+              display: 'inline-flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              gap: 8,
+              padding: '9px 18px',
+              borderRadius: 11,
+              border: `1px solid ${active ? C.border : 'transparent'}`,
+              background: active ? '#ffffff' : 'transparent',
+              boxShadow: active ? '0 1px 3px rgba(15,23,42,0.08)' : 'none',
+              color: active ? C.text : '#64748b',
+              fontWeight: 800,
+              fontSize: 14.5,
+              cursor: 'pointer',
+              whiteSpace: 'nowrap',
+              transition: 'background .15s ease, color .15s ease',
+            }}
+          >
+            {it.icon}
+            {it.label}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
