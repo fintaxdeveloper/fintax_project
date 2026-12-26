@@ -58,6 +58,9 @@ type Row = {
   receiptFilename?: string | null;
   fromOcr?: boolean;
   byAi?: boolean;
+  paidByCard?: boolean;
+  page?: number;
+  checkDate?: boolean;
   error?: string;
 };
 
@@ -209,6 +212,9 @@ export function ClientCashModule({ isDe, clientId }: { isDe: boolean; clientId: 
         receiptFilename: fname,
         fromOcr: true,
         byAi: res.data.read_by === 'ai',
+        paidByCard: it.paid_by === 'karte' || it.paid_by === 'überweisung',
+        page: Number(it.page) || undefined,
+        checkDate: it.check_date === true,
       };
     });
     setRows((r) => [...r.filter((x) => x.amount.trim() || x.text.trim() || x.receiptDocumentId), ...added]);
@@ -391,7 +397,7 @@ export function ClientCashModule({ isDe, clientId }: { isDe: boolean; clientId: 
             <IconTile icon={scanning ? <Sparkles size={24} /> : <Upload size={24} />} from="#3b82f6" to="#1d4ed8" size={58} hover={drag || scanning} />
           </div>
           <div style={{ fontWeight: 900, fontSize: 17, color: C.text, marginTop: 12 }}>
-            {scanning ? (isDe ? 'Beleg wird gelesen …' : 'Reading the receipt …') : isDe ? 'Beleg oder Kassenbuchseite hochladen' : 'Upload a receipt or cash-book page'}
+            {scanning ? (isDe ? 'Belege werden gelesen … (PDF mit vielen Seiten: ca. 1 Minute)' : 'Reading the receipts … (PDF with many pages: about 1 minute)') : isDe ? 'Beleg oder Kassenbuchseite hochladen' : 'Upload a receipt or cash-book page'}
           </div>
           <div style={{ fontSize: 13.5, color: C.text2, marginTop: 4 }}>{isDe ? 'Bild oder PDF hierher ziehen oder klicken' : 'Drag & drop an image or PDF here, or click'}</div>
           <div style={{ fontSize: 12.5, color: C.text2, marginTop: 8, display: 'inline-flex', alignItems: 'center', gap: 5 }}>
@@ -465,6 +471,13 @@ export function ClientCashModule({ isDe, clientId }: { isDe: boolean; clientId: 
                           <Sparkles size={12} /> {r.byAi ? (isDe ? 'per KI gelesen' : 'read by AI') : isDe ? 'per OCR gelesen' : 'read by OCR'}
                         </span>
                       )}
+                      {r.page && <span style={{ color: C.text2, fontWeight: 700 }}>{isDe ? 'Seite' : 'Page'} {r.page}</span>}
+                      {r.paidByCard && (
+                        <span style={{ color: '#b45309', fontWeight: 700 }}>
+                          {isDe ? 'Mit Karte bezahlt – läuft normalerweise über die Bank, nicht über die Kasse' : 'Paid by card – normally booked via the bank, not the cash book'}
+                        </span>
+                      )}
+                      {r.checkDate && <span style={{ color: C.red, fontWeight: 700 }}>{isDe ? 'Datum bitte prüfen' : 'Please check the date'}</span>}
                       {r.receiptFilename && (
                         <span style={{ color: C.text2, display: 'inline-flex', alignItems: 'center', gap: 4 }}>
                           📎 {r.receiptFilename}

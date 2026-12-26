@@ -1790,10 +1790,85 @@ app.post('/api/cash-entries/scan-receipt', upload.single('file'), async (req: Au
       tempFilePath,
       effectiveOriginalName
     );
-    const scanResult = await cashEntryService.scanCashPageOrReceipt(
-      storedPath,
-      mimetype || 'image/jpeg'
-    );
+    // A PDF with one receipt per page (e.g. "Kassebelege 02/2026", 38 pages): read every page as its own
+    // receipt with the Beleg index (OCR per page, duplicates such as the card slip of the same purchase removed).
+    // Preview only: nothing is booked here, the client checks the rows and saves them.
+    let receiptRows: Array<{ date: string; is_income: boolean; amount: number; category: string; description: string; vat_rate: string; paid_by?: string; page?: number; check_date?: boolean }> = [];
+    if (isPdfUpload) {
+      try {
+        const recs = await belegIndexService.indexDocumentFile(
+          storedPath,
+          'application/pdf',
+          {
+            clientId,
+            year: yyNum,
+            month: Number(mmPad),
+            filename: effectiveOriginalName,
+            checksum: validationService.calculateChecksum(storedPath),
+          },
+          { force: true }
+        );
+        const cashCatFor = (txt: string, isIncome: boolean): string => {
+          const l = txt.toLowerCase();
+          if (isIncome) {
+            if (/abhebung|geldtransit/.test(l)) return 'cash_from_bank';
+            if (/privateinlage|einlage/.test(l)) return 'private_money_in';
+            return 'daily_takings';
+          }
+          if (/aral|shell|esso|jet\b|avia|tankstelle|diesel|benzin|super\s*95|kraftstoff|waschkarte|waschanlage/.test(l)) return 'fuel_car';
+          if (/deutsche\s*post|dhl|porto|dpd|hermes|briefmarke/.test(l)) return 'postage';
+          if (/bewirtung|restaurant|caf[eé]|bistro|imbiss/.test(l)) return 'meal_business';
+          if (/hotel|übernachtung|motel|pension/.test(l)) return 'hotel_overnight';
+          if (/deutsche\s*bahn|\bdb\b|flug|taxi|uber|fahrkarte|ticket/.test(l)) return 'travel';
+          if (/bußgeld|bussgeld|verwarnung|ordnungswidrig/.test(l)) return 'fines_penalties';
+          return 'other_expense_unknown';
+        };
+        const incomeTypes = new Set(['QA24_SALE', 'FINANZBERICHT']);
+        receiptRows = (recs || [])
+          .filter((r) => Number(r.amount) > 0 && /^\d{4}-\d{2}-\d{2}$/.test(String(r.date || '')))
+          .sort((x, y) => (x.pages?.[0] || 0) - (y.pages?.[0] || 0))
+          .map((r) => {
+            const isInc = incomeTypes.has(String(r.type));
+            const raw = String(r.rawText || '');
+            const vr = Number(r.vatRate);
+            return {
+              date: String(r.date),
+              is_income: isInc,
+              amount: Math.round(Number(r.amount) * 100) / 100,
+              category: cashCatFor(`${r.partner || ''} ${raw.slice(0, 600)}`, isInc),
+              description: String(r.partner || '').trim().slice(0, 120) || 'Beleg',
+              vat_rate: vr === 7 ? '7 %' : vr === 19 ? '19 %' : '',
+              paid_by: r.paidBy || (/kartenzahlung|girocard|contactless|ec[-\s]?karte|visa|mastercard/i.test(raw) ? 'karte' : r.paidCash ? 'bar' : ''),
+              page: r.pages?.[0],
+            };
+          });
+        // Card slip of the same purchase on the next page (same amount) -> one row, not two
+        const merged: typeof receiptRows = [];
+        for (const row of receiptRows) {
+          const prev = merged[merged.length - 1];
+          if (prev && prev.page && row.page && row.page - prev.page === 1 && Math.abs(prev.amount - row.amount) < 0.005 && !(prev as any)._merged) {
+            (prev as any)._merged = true;
+            if (!prev.paid_by && row.paid_by) prev.paid_by = row.paid_by;
+            if (prev.date.slice(0, 7) !== row.date.slice(0, 7) && row.date.slice(0, 7) === `${yyNum}-${mmPad}`) prev.date = row.date;
+            continue;
+          }
+          merged.push(row);
+        }
+        // Month most receipts are from: a date outside it is probably misread -> the client checks it
+        const monthCount = new Map<string, number>();
+        for (const r of merged) monthCount.set(r.date.slice(0, 7), (monthCount.get(r.date.slice(0, 7)) || 0) + 1);
+        const mainMonth = [...monthCount.entries()].sort((x, y) => y[1] - x[1])[0]?.[0] || '';
+        receiptRows = merged.map(({ _merged, ...r }: any) => ({ ...r, check_date: merged.length > 2 && r.date.slice(0, 7) !== mainMonth }));
+        console.log(`[Cash scan] ${effectiveOriginalName}: ${receiptRows.length} receipt(s) read from the PDF pages`);
+      } catch (idxErr: any) {
+        console.warn('[Cash scan] per-page receipt reading warning:', idxErr?.message || idxErr);
+      }
+    }
+
+    const scanResult =
+      receiptRows.length > 0
+        ? { rows: receiptRows, rawText: '' }
+        : await cashEntryService.scanCashPageOrReceipt(storedPath, mimetype || 'image/jpeg');
 
     // Nothing read by OCR (photo of a receipt, unusual layout): second pass with the receipt reader
     // (AI when enabled, otherwise its own text rules) -> one expense row the client checks before saving.
