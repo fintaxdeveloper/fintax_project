@@ -9,7 +9,26 @@ import { ClientBankModule } from '../components/clientApp/ClientBankModule';
 import { ClientCorrespondenceModule } from '../components/clientApp/ClientCorrespondenceModule';
 import { ClientPayrollModule } from '../components/clientApp/ClientPayrollModule';
 import { API_BASE, C, UI, apiGet, apiPost, fmtDmy, fmtEur } from '../components/clientApp/clientApi';
-import { CardGrid, ModuleCard } from '../components/clientApp/clientUi';
+import { CardGrid, IconTile, KpiCard, ModuleCard } from '../components/clientApp/clientUi';
+import {
+  Building,
+  CalendarDays,
+  ChartColumn,
+  FileText,
+  FolderOpen,
+  LayoutDashboard,
+  LogOut,
+  Mail,
+  Phone,
+  Plus,
+  Receipt,
+  RefreshCw,
+  TrendingDown,
+  TrendingUp,
+  Users,
+  Video,
+  Wallet,
+} from 'lucide-react';
 
 /**
  * Client web portal with the same flow as the mobile app (fintex_app):
@@ -394,6 +413,13 @@ const SCREEN_SLUG: Record<string, string> = {
   documents: 'documents',
 };
 
+/** "2026-11" -> "November 2026" / "November 2026" (de) */
+function monthLabel(monthKey: string, isDe: boolean): string {
+  const [y, m] = String(monthKey || '').split('-').map(Number);
+  if (!y || !m) return monthKey;
+  return new Date(y, m - 1, 1).toLocaleDateString(isDe ? 'de-DE' : 'en-GB', { month: 'long', year: 'numeric' });
+}
+
 function pathForScreen(s: Screen): string {
   if (s.id === 'legacy') return `/mandant/${s.tab === 'FORMATION' ? SCREEN_SLUG.master : SCREEN_SLUG.cash}`;
   return `/mandant/${SCREEN_SLUG[s.id] || SCREEN_SLUG.home}`;
@@ -457,36 +483,49 @@ function SideNav(props: {
   onLogout: () => void;
 }) {
   const { isDe, active, onNavigate, badges } = props;
-  const groups: Array<{ label: string; items: Array<{ key: NavKey; icon: string; label: string; indent?: boolean }> }> = [
-    { label: '', items: [{ key: 'home', icon: '🏠', label: isDe ? 'Übersicht' : 'Dashboard' }] },
+  const ic = (Icon: typeof Mail) => <Icon size={17} strokeWidth={2.2} />;
+  const groups: Array<{ label: string; items: Array<{ key: NavKey; icon: ReactNode; color: string; label: string }> }> = [
+    { label: '', items: [{ key: 'home', icon: ic(LayoutDashboard), color: C.primary, label: isDe ? 'Übersicht' : 'Dashboard' }] },
     {
       label: isDe ? 'Buchhaltung' : 'Accounting',
       items: [
-        { key: 'fibu', icon: '📊', label: isDe ? 'Finanzbuchhaltung' : 'Financial accounting' },
-        { key: 'payroll', icon: '👥', label: isDe ? 'Lohn & Team' : 'Payroll & team' },
-        { key: 'correspondence', icon: '✉️', label: isDe ? 'Schriftverkehr' : 'Correspondence' },
+        { key: 'fibu', icon: ic(ChartColumn), color: '#059669', label: isDe ? 'Finanzbuchhaltung' : 'Financial accounting' },
+        { key: 'payroll', icon: ic(Users), color: '#7c3aed', label: isDe ? 'Lohn & Team' : 'Payroll & team' },
+        { key: 'correspondence', icon: ic(Mail), color: '#ea580c', label: isDe ? 'Schriftverkehr' : 'Correspondence' },
       ],
     },
     {
       label: isDe ? 'Unternehmen' : 'Company',
       items: [
-        { key: 'master', icon: '🏢', label: isDe ? 'Stammdaten' : 'Master records' },
-        { key: 'contracts', icon: '📄', label: isDe ? 'Verträge' : 'Contracts' },
-        { key: 'documents', icon: '🗂️', label: isDe ? 'Alle Dokumente' : 'All documents' },
+        { key: 'master', icon: ic(Building), color: '#4f46e5', label: isDe ? 'Stammdaten' : 'Master records' },
+        { key: 'contracts', icon: ic(FileText), color: '#db2777', label: isDe ? 'Verträge' : 'Contracts' },
+        { key: 'documents', icon: ic(FolderOpen), color: '#0284c7', label: isDe ? 'Alle Dokumente' : 'All documents' },
       ],
     },
     {
       label: 'FinTax',
       items: [
-        { key: 'invoices', icon: '🧾', label: isDe ? 'Rechnungen von FinTax' : 'Invoices from FinTax' },
-        { key: 'appointments', icon: '📅', label: isDe ? 'Termine' : 'Appointments' },
+        { key: 'invoices', icon: ic(Receipt), color: '#2563eb', label: isDe ? 'Rechnungen von FinTax' : 'Invoices from FinTax' },
+        { key: 'appointments', icon: ic(CalendarDays), color: '#047857', label: isDe ? 'Termine' : 'Appointments' },
       ],
     },
   ];
   return (
-    <nav style={{ display: 'flex', flexDirection: 'column', height: '100%', padding: '16px 12px', boxSizing: 'border-box', gap: 4 }}>
-      <div style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '8px 10px 16px' }}>
-        <div style={{ width: 40, height: 40, borderRadius: 12, background: `linear-gradient(135deg, ${C.primary}, ${C.primaryDark})`, color: '#fff', display: 'flex', alignItems: 'center', justifyContent: 'center', fontWeight: 900, fontSize: 15, flexShrink: 0 }}>
+    <nav style={{ display: 'flex', flexDirection: 'column', height: '100%', padding: '16px 12px', boxSizing: 'border-box', gap: 4, background: 'linear-gradient(180deg, #ffffff 0%, #f8fbfb 100%)' }}>
+      <style>{`
+        .ct-nav-item { width: 100%; display: flex; align-items: center; gap: 11px; padding: 7px 10px; border-radius: 12px; border: none; cursor: pointer; text-align: left; font-size: 14px; font-weight: 600; color: #334155; background: transparent; font-family: inherit; position: relative; transition: background .18s ease, color .18s ease, transform .18s ease; }
+        .ct-nav-item:hover { background: #f1f5f9; color: #0f172a; transform: translateX(2px); }
+        .ct-nav-item:focus-visible { outline: 2px solid ${C.primary}; outline-offset: 1px; }
+        .ct-nav-item .ct-nav-ic { width: 32px; height: 32px; border-radius: 10px; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; background: color-mix(in srgb, var(--ic) 12%, white); color: var(--ic); transition: background .18s ease, color .18s ease, box-shadow .18s ease, transform .18s ease; }
+        .ct-nav-item:hover .ct-nav-ic { background: color-mix(in srgb, var(--ic) 20%, white); transform: scale(1.06); }
+        .ct-nav-item.on { background: linear-gradient(90deg, #e3f0f0 0%, #f2f8f8 100%); color: ${C.primary}; font-weight: 800; }
+        .ct-nav-item.on::before { content: ''; position: absolute; left: -12px; top: 8px; bottom: 8px; width: 4px; border-radius: 0 4px 4px 0; background: ${C.primary}; }
+        .ct-nav-item.on .ct-nav-ic { background: linear-gradient(135deg, var(--ic), color-mix(in srgb, var(--ic) 70%, black)); color: #fff; box-shadow: 0 6px 14px -6px var(--ic); }
+        .ct-nav-out { display: flex; align-items: center; gap: 10px; width: 100%; background: none; border: none; text-align: left; padding: 9px 12px; color: ${C.red}; font-size: 13.5px; font-weight: 700; cursor: pointer; border-radius: 10px; font-family: inherit; transition: background .18s ease; }
+        .ct-nav-out:hover { background: ${C.redBg}; }
+      `}</style>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 11, padding: '10px 10px 14px', margin: '0 0 8px', borderRadius: 16, background: `linear-gradient(135deg, ${C.primary}0f, ${C.primary}05)`, border: `1px solid ${C.primary}1a` }}>
+        <div style={{ width: 42, height: 42, borderRadius: 13, background: `linear-gradient(135deg, ${C.primary}, ${C.primaryDark})`, color: '#fff', display: 'flex', alignItems: 'center', justifyContent: 'center', fontWeight: 900, fontSize: 15, flexShrink: 0, boxShadow: '0 6px 14px -6px rgba(11,63,67,0.6)' }}>
           {props.initials || 'C'}
         </div>
         <div style={{ minWidth: 0 }}>
@@ -494,11 +533,11 @@ function SideNav(props: {
           {props.clientNumber && <div style={{ fontSize: 12, color: C.text2 }}>{isDe ? 'Mandanten-Nr.' : 'Client no.'} {props.clientNumber}</div>}
         </div>
       </div>
-      <div style={{ flex: 1, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 2 }}>
+      <div style={{ flex: 1, overflowY: 'auto', overflowX: 'hidden', display: 'flex', flexDirection: 'column', gap: 2, padding: '0 0 0 0' }}>
         {groups.map((g, gi) => (
-          <div key={gi} style={{ marginBottom: 8 }}>
+          <div key={gi} style={{ marginBottom: 10, display: 'flex', flexDirection: 'column', gap: 2 }}>
             {g.label && (
-              <div style={{ fontSize: 11, fontWeight: 800, letterSpacing: 0.6, textTransform: 'uppercase', color: '#94a3b8', padding: '8px 12px 4px' }}>{g.label}</div>
+              <div style={{ fontSize: 11, fontWeight: 800, letterSpacing: 0.7, textTransform: 'uppercase', color: '#94a3b8', padding: '8px 12px 4px' }}>{g.label}</div>
             )}
             {g.items.map((it) => {
               const on = active === it.key;
@@ -507,28 +546,15 @@ function SideNav(props: {
                 <button
                   key={it.key}
                   type="button"
+                  className={`ct-nav-item${on ? ' on' : ''}`}
                   onClick={() => onNavigate(it.key)}
-                  style={{
-                    width: '100%',
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: 10,
-                    padding: it.indent ? '8px 12px 8px 30px' : '9px 12px',
-                    borderRadius: 10,
-                    border: 'none',
-                    cursor: 'pointer',
-                    textAlign: 'left',
-                    fontSize: it.indent ? 13.5 : 14,
-                    fontWeight: on ? 800 : 600,
-                    background: on ? '#e6f1f1' : 'transparent',
-                    color: on ? C.primary : '#334155',
-                    boxShadow: on ? `inset 3px 0 0 ${C.primary}` : 'none',
-                  }}
+                  aria-current={on ? 'page' : undefined}
+                  style={{ ['--ic' as any]: it.color }}
                 >
-                  <span style={{ width: 20, textAlign: 'center', fontSize: it.indent ? 14 : 16 }}>{it.icon}</span>
-                  <span style={{ flex: 1 }}>{it.label}</span>
+                  <span className="ct-nav-ic">{it.icon}</span>
+                  <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{it.label}</span>
                   {badge > 0 && (
-                    <span style={{ minWidth: 20, height: 20, borderRadius: 999, background: C.red, color: '#fff', fontSize: 11, fontWeight: 800, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', padding: '0 6px' }}>{badge}</span>
+                    <span style={{ minWidth: 20, height: 20, borderRadius: 999, background: C.red, color: '#fff', fontSize: 11, fontWeight: 800, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', padding: '0 6px', boxShadow: '0 4px 10px -4px rgba(185,28,28,0.7)' }}>{badge}</span>
                   )}
                 </button>
               );
@@ -536,9 +562,10 @@ function SideNav(props: {
           </div>
         ))}
       </div>
-      <div style={{ borderTop: `1px solid ${C.border}`, paddingTop: 10, display: 'flex', flexDirection: 'column', gap: 2 }}>
-        <button type="button" onClick={props.onLogout} style={{ background: 'none', border: 'none', textAlign: 'left', padding: '8px 12px', color: C.red, fontSize: 13, fontWeight: 700, cursor: 'pointer', borderRadius: 8 }}>
-          ⎋ {isDe ? 'Abmelden' : 'Sign out'}
+      <div style={{ borderTop: `1px solid ${C.border}`, paddingTop: 10 }}>
+        <button type="button" className="ct-nav-out" onClick={props.onLogout}>
+          <LogOut size={16} strokeWidth={2.2} />
+          {isDe ? 'Abmelden' : 'Sign out'}
         </button>
       </div>
     </nav>
@@ -546,17 +573,33 @@ function SideNav(props: {
 }
 
 
-function StatCard(props: { icon: string; tint: string; label: string; value: string; hint?: string; onClick?: () => void }) {
+function StatCard(props: { icon: ReactNode; from: string; to: string; label: string; value: string; hint?: string; onClick?: () => void }) {
+  const [hover, setHover] = useState(false);
   return (
     <button
       type="button"
       onClick={props.onClick}
-      style={{ ...card, display: 'flex', alignItems: 'center', gap: 14, textAlign: 'left', cursor: props.onClick ? 'pointer' : 'default', padding: '16px 18px', boxShadow: '0 1px 2px rgba(15,23,42,0.04)' }}
+      onMouseEnter={() => setHover(true)}
+      onMouseLeave={() => setHover(false)}
+      style={{
+        ...card,
+        display: 'flex',
+        alignItems: 'center',
+        gap: 14,
+        textAlign: 'left',
+        cursor: props.onClick ? 'pointer' : 'default',
+        padding: '16px 18px',
+        fontFamily: 'inherit',
+        border: `1px solid ${hover ? `${props.from}66` : C.border}`,
+        boxShadow: hover ? `0 14px 28px -14px ${props.from}80, 0 2px 6px rgba(15,23,42,0.06)` : '0 4px 14px -6px rgba(15,23,42,0.12)',
+        transform: hover ? 'translateY(-2px)' : 'none',
+        transition: 'box-shadow .2s ease, border-color .2s ease, transform .2s ease',
+      }}
     >
-      <div style={{ width: 44, height: 44, borderRadius: 12, background: props.tint, display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 20, flexShrink: 0 }}>{props.icon}</div>
+      <IconTile icon={props.icon} from={props.from} to={props.to} hover={hover} size={44} />
       <div style={{ minWidth: 0 }}>
         <div style={{ fontSize: 12.5, color: C.text2, fontWeight: 600 }}>{props.label}</div>
-        <div style={{ fontSize: 20, fontWeight: 900, color: C.text, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{props.value}</div>
+        <div style={{ fontSize: 20, fontWeight: 900, color: C.text, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', fontVariantNumeric: 'tabular-nums' }}>{props.value}</div>
         {props.hint && <div style={{ fontSize: 12, color: C.text2, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{props.hint}</div>}
       </div>
     </button>
@@ -578,8 +621,45 @@ export function ClientAppPortal({ lang, renderLegacy }: ClientAppPortalProps) {
   const [contracts, setContracts] = useState<any>(null);
   const [appointments, setAppointments] = useState<any>(null);
   const [loading, setLoading] = useState(true);
+  // money in / out of the newest month with a read bank statement
+  const [money, setMoney] = useState<{ monthKey: string; income: number; expenses: number } | null | 'loading'>('loading');
+
+  const loadMoney = useCallback(async () => {
+    if (!clientId) return;
+    setMoney('loading');
+    const q = `client_id=${encodeURIComponent(clientId)}`;
+    const now = new Date();
+    const ov = await apiGet<any>(`/bank/overview?${q}&month=${now.getMonth() + 1}&year=${now.getFullYear()}`);
+    const accIds: string[] = Array.isArray(ov?.accounts) && ov.accounts.length > 0 ? ov.accounts.map((a: any) => String(a.id || a.last4 || '')) : [''];
+    const perAccount = await Promise.all(
+      accIds.map((id) => apiGet<any>(`/bank/account-months?${q}&account_id=${encodeURIComponent(id)}`))
+    );
+    const byMonth = new Map<string, { income: number; expenses: number }>();
+    for (const res of perAccount) {
+      for (const m of Array.isArray(res?.months) ? res.months : []) {
+        const entries = Array.isArray(m?.entries) ? m.entries : [];
+        if (!m?.month_key || entries.length === 0) continue;
+        const cur = byMonth.get(m.month_key) || { income: 0, expenses: 0 };
+        for (const e of entries) {
+          const amt = Number(e?.amount) || 0;
+          if (amt > 0) cur.income += amt;
+          else cur.expenses += -amt;
+        }
+        byMonth.set(m.month_key, cur);
+      }
+    }
+    const newest = [...byMonth.keys()].sort().pop();
+    if (!newest) {
+      setMoney(null);
+      return;
+    }
+    const totals = byMonth.get(newest)!;
+    // bank only: cash deposits/withdrawals are already on the statement, adding the cash book would count them twice
+    setMoney({ monthKey: newest, income: Math.round(totals.income * 100) / 100, expenses: Math.round(totals.expenses * 100) / 100 });
+  }, [clientId]);
 
   const loadHome = useCallback(async () => {
+    loadMoney();
     if (!clientId) return;
     setLoading(true);
     const q = `client_id=${encodeURIComponent(clientId)}`;
@@ -596,7 +676,7 @@ export function ClientAppPortal({ lang, renderLegacy }: ClientAppPortalProps) {
     setContracts(con);
     setAppointments(ap);
     setLoading(false);
-  }, [clientId]);
+  }, [clientId, loadMoney]);
 
   // dashboard data: on the dashboard, and once when the portal opens on another screen (direct link / refresh)
   const loadedOnce = useRef(false);
@@ -783,11 +863,11 @@ export function ClientAppPortal({ lang, renderLegacy }: ClientAppPortalProps) {
               </div>
             </div>
             <div style={{ display: 'flex', gap: 8 }}>
-              <button type="button" onClick={loadHome} title={isDe ? 'Aktualisieren' : 'Refresh'} style={{ background: 'rgba(255,255,255,0.14)', border: '1px solid rgba(255,255,255,0.3)', color: '#fff', borderRadius: 12, padding: '10px 14px', cursor: 'pointer', fontSize: 15 }}>
-                ⟳
+              <button type="button" onClick={loadHome} title={isDe ? 'Aktualisieren' : 'Refresh'} style={{ background: 'rgba(255,255,255,0.14)', border: '1px solid rgba(255,255,255,0.3)', color: '#fff', borderRadius: 12, padding: '10px 12px', cursor: 'pointer', display: 'inline-flex', alignItems: 'center' }}>
+                <RefreshCw size={17} strokeWidth={2.4} />
               </button>
-              <button type="button" onClick={() => navigate('bank')} style={{ background: '#fff', color: C.primaryDark, border: 'none', borderRadius: 12, padding: '10px 18px', fontWeight: 800, fontSize: 14, cursor: 'pointer' }}>
-                ＋ {isDe ? 'Dokument hochladen' : 'Upload document'}
+              <button type="button" onClick={() => navigate('bank')} style={{ background: '#fff', color: C.primaryDark, border: 'none', borderRadius: 12, padding: '10px 18px', fontWeight: 800, fontSize: 14, cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                <Plus size={17} strokeWidth={2.6} /> {isDe ? 'Dokument hochladen' : 'Upload document'}
               </button>
             </div>
           </div>
@@ -795,17 +875,66 @@ export function ClientAppPortal({ lang, renderLegacy }: ClientAppPortalProps) {
 
         {/* Key figures */}
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(220px, 1fr))', gap: 12, marginTop: -64, padding: '0 14px', position: 'relative' }}>
-          <StatCard icon="🗂️" tint="#e0f2fe" label={isDe ? 'Dokumente' : 'Documents'} value={loading ? '…' : String(docs.length)} hint={reviewDocs > 0 ? `${reviewDocs} ${isDe ? 'in Prüfung' : 'in review'}` : isDe ? 'alle bearbeitet' : 'all processed'} onClick={() => navigate('documents')} />
-          <StatCard icon="🧾" tint="#dbeafe" label={isDe ? 'Offen bei FinTax' : 'Open with FinTax'} value={invoices ? fmtEur(invoices.still_to_pay, isDe) : '…'} hint={`${openInvoices} ${isDe ? 'offene Rechnung(en)' : 'open invoice(s)'}`} onClick={() => navigate('invoices')} />
-          <StatCard icon="📄" tint="#fce7f3" label={isDe ? 'Laufende Kosten' : 'Running costs'} value={contracts ? `${fmtEur(contracts.running_costs_per_month, isDe)}` : '…'} hint={`${contracts?.active_contracts_count || 0} ${isDe ? 'Verträge / Monat' : 'contracts / month'}`} onClick={() => navigate('contracts')} />
+          <StatCard icon={<FolderOpen size={20} strokeWidth={2.2} />} from="#0ea5e9" to="#0369a1" label={isDe ? 'Dokumente' : 'Documents'} value={loading ? '…' : String(docs.length)} hint={reviewDocs > 0 ? `${reviewDocs} ${isDe ? 'in Prüfung' : 'in review'}` : isDe ? 'alle bearbeitet' : 'all processed'} onClick={() => navigate('documents')} />
+          <StatCard icon={<Receipt size={20} strokeWidth={2.2} />} from="#3b82f6" to="#1d4ed8" label={isDe ? 'Offen bei FinTax' : 'Open with FinTax'} value={invoices ? fmtEur(invoices.still_to_pay, isDe) : '…'} hint={`${openInvoices} ${isDe ? 'offene Rechnung(en)' : 'open invoice(s)'}`} onClick={() => navigate('invoices')} />
+          <StatCard icon={<FileText size={20} strokeWidth={2.2} />} from="#ec4899" to="#be185d" label={isDe ? 'Laufende Kosten' : 'Running costs'} value={contracts ? `${fmtEur(contracts.running_costs_per_month, isDe)}` : '…'} hint={`${contracts?.active_contracts_count || 0} ${isDe ? 'Verträge / Monat' : 'contracts / month'}`} onClick={() => navigate('contracts')} />
           <StatCard
-            icon="📅"
-            tint="#d1fae5"
+            icon={<CalendarDays size={20} strokeWidth={2.2} />}
+            from="#10b981"
+            to="#047857"
             label={isDe ? 'Nächster Termin' : 'Next appointment'}
             value={nextAppt ? `${fmtDmy(String(nextAppt.start_berlin || '').slice(0, 10))} ${String(nextAppt.start_berlin || '').slice(11, 16)}` : '—'}
             hint={nextAppt ? String(nextAppt.title || '') : isDe ? 'Jetzt Termin buchen' : 'Book an appointment'}
             onClick={() => navigate('appointments')}
           />
+        </div>
+
+        {/* Money in / out */}
+        <div>
+          <div style={{ display: 'flex', alignItems: 'baseline', gap: 10, margin: '6px 0 12px', flexWrap: 'wrap' }}>
+            <div style={{ fontWeight: 900, fontSize: 20, color: C.text }}>{isDe ? 'Einnahmen & Ausgaben' : 'Income & expenses'}</div>
+            <div style={{ fontSize: 13, color: C.text2 }}>
+              {money && money !== 'loading'
+                ? `${monthLabel(money.monthKey, isDe)} · ${isDe ? 'laut Kontoauszug' : 'from your bank statement'}`
+                : isDe ? 'aus Ihrem letzten Kontoauszug' : 'from your latest bank statement'}
+            </div>
+          </div>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 12 }}>
+            <KpiCard
+              icon={<TrendingUp size={21} strokeWidth={2.3} />}
+              from="#10b981"
+              to="#047857"
+              value={money === 'loading' ? '…' : money ? fmtEur(money.income, isDe) : '—'}
+              label={isDe ? 'Monatliche Einnahmen' : 'Monthly income'}
+              hint={money === 'loading' ? undefined : money ? monthLabel(money.monthKey, isDe) : isDe ? 'Noch kein Kontoauszug gelesen' : 'No bank statement read yet'}
+              onClick={() => navigate('bank')}
+            />
+            <KpiCard
+              icon={<TrendingDown size={21} strokeWidth={2.3} />}
+              from="#f43f5e"
+              to="#be123c"
+              value={money === 'loading' ? '…' : money ? fmtEur(money.expenses, isDe) : '—'}
+              label={isDe ? 'Monatliche Ausgaben' : 'Monthly expenses'}
+              hint={money === 'loading' ? undefined : money ? monthLabel(money.monthKey, isDe) : isDe ? 'Noch kein Kontoauszug gelesen' : 'No bank statement read yet'}
+              onClick={() => navigate('bank')}
+            />
+            {(() => {
+              const net = money && money !== 'loading' ? Math.round((money.income - money.expenses) * 100) / 100 : null;
+              const positive = net === null || net >= 0;
+              return (
+                <KpiCard
+                  icon={<Wallet size={21} strokeWidth={2.3} />}
+                  from={positive ? '#0ea5e9' : '#f59e0b'}
+                  to={positive ? '#0369a1' : '#b45309'}
+                  value={money === 'loading' ? '…' : net === null ? '—' : `${net > 0 ? '+' : ''}${fmtEur(net, isDe)}`}
+                  valueColor={net === null ? undefined : positive ? '#047857' : C.red}
+                  label={isDe ? 'Ergebnis (Einnahmen − Ausgaben)' : 'Result (income − expenses)'}
+                  hint={money && money !== 'loading' ? monthLabel(money.monthKey, isDe) : undefined}
+                  onClick={() => navigate('bank')}
+                />
+              );
+            })()}
+          </div>
         </div>
 
         {/* Modules */}
@@ -816,7 +945,7 @@ export function ClientAppPortal({ lang, renderLegacy }: ClientAppPortalProps) {
           </div>
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(260px, 1fr))', gap: 12 }}>
             <ModuleCard
-              icon="📊" from="#10b981" to="#047857"
+              icon={<ChartColumn size={22} strokeWidth={2.2} />} from="#10b981" to="#047857"
               title={isDe ? 'Finanzbuchhaltung' : 'Financial accounting'}
               description={isDe ? 'Kontoauszüge, Belege und Kasse für Ihre monatliche Buchhaltung.' : 'Bank statements, receipts and cash for your monthly bookkeeping.'}
               meta={[
@@ -829,7 +958,7 @@ export function ClientAppPortal({ lang, renderLegacy }: ClientAppPortalProps) {
               onClick={() => navigate('fibu')}
             />
             <ModuleCard
-              icon="👥" from="#8b5cf6" to="#6d28d9"
+              icon={<Users size={22} strokeWidth={2.2} />} from="#8b5cf6" to="#6d28d9"
               title={isDe ? 'Lohn & Team' : 'Payroll & team'}
               description={isDe ? 'Mitarbeiter anmelden, Stundenzettel einreichen, Lohnabrechnungen ansehen.' : 'Register employees, submit timesheets, view payslips.'}
               meta={[
@@ -840,7 +969,7 @@ export function ClientAppPortal({ lang, renderLegacy }: ClientAppPortalProps) {
               onClick={() => navigate('payroll')}
             />
             <ModuleCard
-              icon="✉️" from="#f97316" to="#c2410c"
+              icon={<Mail size={22} strokeWidth={2.2} />} from="#f97316" to="#c2410c"
               title={isDe ? 'Schriftverkehr' : 'Correspondence'}
               description={isDe ? 'Briefe vom Finanzamt und von Behörden – mit Fristen und Antworten.' : 'Letters from the tax office and authorities – with deadlines and answers.'}
               meta={[{ label: isDe ? 'Briefe' : 'Letters', value: String(letterDocs) }]}
@@ -850,7 +979,7 @@ export function ClientAppPortal({ lang, renderLegacy }: ClientAppPortalProps) {
               onClick={() => navigate('correspondence')}
             />
             <ModuleCard
-              icon="🏢" from="#6366f1" to="#4338ca"
+              icon={<Building size={22} strokeWidth={2.2} />} from="#6366f1" to="#4338ca"
               title={isDe ? 'Stammdaten' : 'Master records'}
               description={isDe ? 'Handelsregister, Gewerbeanmeldung, Satzung und Unternehmensdaten.' : 'Commercial register, business registration, bylaws and company data.'}
               meta={[{ label: isDe ? 'Gespeichert' : 'Saved', value: String(masterCount) }]}
@@ -858,7 +987,7 @@ export function ClientAppPortal({ lang, renderLegacy }: ClientAppPortalProps) {
               onClick={() => navigate('master')}
             />
             <ModuleCard
-              icon="🧾" from="#3b82f6" to="#1d4ed8"
+              icon={<Receipt size={22} strokeWidth={2.2} />} from="#3b82f6" to="#1d4ed8"
               title={isDe ? 'Rechnungen von FinTax' : 'Invoices from FinTax'}
               description={isDe ? 'Unsere Rechnungen an Sie – offen, überfällig und bezahlt.' : 'Our invoices to you – open, overdue and paid.'}
               meta={[
@@ -871,7 +1000,7 @@ export function ClientAppPortal({ lang, renderLegacy }: ClientAppPortalProps) {
               onClick={() => navigate('invoices')}
             />
             <ModuleCard
-              icon="📄" from="#ec4899" to="#be185d"
+              icon={<FileText size={22} strokeWidth={2.2} />} from="#ec4899" to="#be185d"
               title={isDe ? 'Verträge' : 'Contracts'}
               description={isDe ? 'Miete, Leasing, Versicherungen – Laufzeiten und Kosten im Blick.' : 'Rent, leasing, insurance – terms and costs at a glance.'}
               meta={[
@@ -894,14 +1023,13 @@ export function ClientAppPortal({ lang, renderLegacy }: ClientAppPortalProps) {
               gap: 16,
               flexWrap: 'wrap',
               border: `1px solid ${C.border}`,
-              borderTop: '3px solid #047857',
-              borderRadius: 16,
+              borderRadius: 20,
               padding: '16px 18px',
               background: 'linear-gradient(90deg, #ffffff 0%, #ffffff 55%, #ecfdf5 100%)',
               boxShadow: '0 1px 2px rgba(15,23,42,0.04)',
             }}
           >
-            <div style={{ width: 48, height: 48, borderRadius: 14, background: '#0596691f', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 24, flexShrink: 0 }}>📅</div>
+            <IconTile icon={<CalendarDays size={22} strokeWidth={2.2} />} from="#10b981" to="#047857" />
             <div style={{ flex: 1, minWidth: 220 }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                 <span style={{ fontWeight: 800, fontSize: 16, color: C.text }}>{isDe ? 'Termine' : 'Appointments'}</span>
@@ -916,9 +1044,9 @@ export function ClientAppPortal({ lang, renderLegacy }: ClientAppPortalProps) {
               </div>
               <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 8 }}>
                 {[
-                  { i: '🏢', t: isDe ? 'Im Büro' : 'At the office' },
-                  { i: '🎥', t: isDe ? 'Per Video' : 'By video' },
-                  { i: '📞', t: isDe ? 'Telefon' : 'Phone' },
+                  { i: <Building size={14} strokeWidth={2.3} />, t: isDe ? 'Im Büro' : 'At the office' },
+                  { i: <Video size={14} strokeWidth={2.3} />, t: isDe ? 'Per Video' : 'By video' },
+                  { i: <Phone size={14} strokeWidth={2.3} />, t: isDe ? 'Telefon' : 'Phone' },
                 ].map((o) => (
                   <button
                     key={o.t}
@@ -926,7 +1054,7 @@ export function ClientAppPortal({ lang, renderLegacy }: ClientAppPortalProps) {
                     onClick={() => navigate('appointments')}
                     style={{ display: 'inline-flex', alignItems: 'center', gap: 6, background: '#fff', border: `1px solid ${C.border}`, borderRadius: 999, padding: '5px 11px', fontSize: 12.5, fontWeight: 700, color: C.text, cursor: 'pointer' }}
                   >
-                    <span>{o.i}</span>
+                    <span style={{ display: 'inline-flex', color: '#047857' }}>{o.i}</span>
                     {o.t}
                   </button>
                 ))}
@@ -1048,7 +1176,7 @@ export function ClientAppPortal({ lang, renderLegacy }: ClientAppPortalProps) {
   return (
     <div style={{ display: 'flex', flex: 1, minHeight: '100%', background: C.bg }}>
       {isWide && (
-        <aside style={{ width: 256, flexShrink: 0, background: C.surface, borderRight: `1px solid ${C.border}`, position: 'sticky', top: 64, alignSelf: 'flex-start', height: 'calc(100vh - 64px)' }}>
+        <aside style={{ width: 272, flexShrink: 0, background: C.surface, borderRight: `1px solid ${C.border}`, position: 'sticky', top: 64, alignSelf: 'flex-start', height: 'calc(100vh - 64px)' }}>
           {sideNav}
         </aside>
       )}

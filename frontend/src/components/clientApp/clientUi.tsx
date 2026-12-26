@@ -4,7 +4,7 @@ import { C } from './clientApi';
 
 /**
  * Card used on the client dashboard ("Your modules") and inside every module,
- * so all screens look the same: white card, coloured top line, icon box,
+ * so all screens look the same: white card with a soft tint, icon box,
  * title + badge, description, meta line, CTA at the bottom.
  */
 export function ModuleCard(props: {
@@ -32,7 +32,11 @@ export function ModuleCard(props: {
       onClick={props.onClick}
       onMouseEnter={() => setHover(true)}
       onMouseLeave={() => setHover(false)}
+      onFocus={() => setHover(true)}
+      onBlur={() => setHover(false)}
       style={{
+        position: 'relative',
+        overflow: 'hidden',
         display: 'flex',
         flexDirection: 'column',
         gap: 10,
@@ -40,31 +44,29 @@ export function ModuleCard(props: {
         boxSizing: 'border-box',
         textAlign: 'left',
         cursor: 'pointer',
-        padding: 18,
-        borderRadius: 16,
-        border: `1px solid ${hover ? props.from : C.border}`,
-        borderTop: `3px solid ${props.to}`,
-        background: C.surface,
-        minHeight: props.minHeight ?? 160,
+        padding: 20,
+        borderRadius: 20,
+        border: `1px solid ${hover ? `${props.from}66` : C.border}`,
+        background: `radial-gradient(130% 120% at 100% 0%, ${props.from}${hover ? '26' : '12'} 0%, #ffffff 58%)`,
+        minHeight: props.minHeight ?? 168,
         fontFamily: 'inherit',
-        boxShadow: hover ? '0 8px 20px rgba(15,23,42,0.08)' : '0 1px 2px rgba(15,23,42,0.04)',
-        transform: hover ? 'translateY(-2px)' : 'none',
-        transition: 'box-shadow .15s ease, border-color .15s ease, transform .15s ease',
+        boxShadow: hover ? `0 16px 32px -14px ${props.from}66, 0 2px 6px rgba(15,23,42,0.05)` : '0 1px 2px rgba(15,23,42,0.04)',
+        transform: hover ? 'translateY(-3px)' : 'none',
+        transition: 'box-shadow .2s ease, border-color .2s ease, transform .2s ease, background .2s ease',
       }}
     >
       <div style={{ display: 'flex', alignItems: 'center', gap: 12, width: '100%' }}>
-        <div style={{ width: 44, height: 44, borderRadius: 12, background: `${props.from}1f`, color: props.to, display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 22, fontWeight: 900, flexShrink: 0 }}>{props.icon}</div>
+        <IconTile icon={props.icon} from={props.from} to={props.to} hover={hover} />
         <div style={{ flex: 1, minWidth: 0, fontWeight: 800, fontSize: 16, color: props.titleColor || C.text, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{props.title}</div>
         {props.badge && (
           <span style={{ background: badgeBg, color: badgeFg, borderRadius: 999, padding: '3px 9px', fontSize: 12, fontWeight: 800, whiteSpace: 'nowrap' }}>{props.badge}</span>
         )}
       </div>
-      {props.description && <div style={{ fontSize: 13.5, color: C.text2, lineHeight: 1.45 }}>{props.description}</div>}
+      {props.description && <div style={{ fontSize: 13.5, color: C.text2, lineHeight: 1.5 }}>{props.description}</div>}
       {meta.length > 0 && (
-        <div style={{ fontSize: 13, color: C.text, fontWeight: 600 }}>
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
           {meta.map((m, i) => (
-            <span key={i}>
-              {i > 0 && <span style={{ color: '#cbd5e1' }}> · </span>}
+            <span key={i} style={{ background: hover ? '#ffffff' : '#f8fafc', border: `1px solid ${C.border}`, borderRadius: 999, padding: '3px 10px', fontSize: 12.5, color: C.text, fontWeight: 700, transition: 'background .2s ease' }}>
               <span style={{ color: C.text2, fontWeight: 500 }}>{m.label}: </span>
               {m.value}
             </span>
@@ -72,9 +74,88 @@ export function ModuleCard(props: {
         </div>
       )}
       {props.cta && (
-        <div style={{ marginTop: 'auto', fontWeight: 800, fontSize: 14, color: props.to }}>
-          {props.cta} {hover ? '→' : '›'}
+        <div style={{ marginTop: 'auto', display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 800, fontSize: 14, color: props.to }}>
+          {props.cta}
+          <span style={{ display: 'inline-block', transform: hover ? 'translateX(4px)' : 'none', transition: 'transform .2s ease' }}>→</span>
         </div>
+      )}
+    </button>
+  );
+}
+
+/** Rounded square with the card's icon (line icon or emoji) */
+export function IconTile({ icon, from, to, hover, size = 48 }: { icon: ReactNode; from: string; to: string; hover?: boolean; size?: number }) {
+  return (
+    <div
+      style={{
+        width: size,
+        height: size,
+        borderRadius: 14,
+        background: hover ? `linear-gradient(135deg, ${from}, ${to})` : `${from}1c`,
+        color: hover ? '#ffffff' : to,
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        fontSize: 22,
+        fontWeight: 900,
+        flexShrink: 0,
+        boxShadow: hover ? `0 8px 18px -8px ${to}` : 'none',
+        transform: hover ? 'scale(1.05)' : 'none',
+        transition: 'background .2s ease, color .2s ease, box-shadow .2s ease, transform .2s ease',
+      }}
+    >
+      {icon}
+    </div>
+  );
+}
+
+/** Key figure card (big amount + label), e.g. monthly income / expenses */
+export function KpiCard(props: {
+  icon: ReactNode;
+  from: string;
+  to: string;
+  value: string;
+  label: string;
+  hint?: string;
+  valueColor?: string;
+  onClick?: () => void;
+}) {
+  const [hover, setHover] = useState(false);
+  const clickable = !!props.onClick;
+  return (
+    <button
+      type="button"
+      onClick={props.onClick}
+      onMouseEnter={() => setHover(true)}
+      onMouseLeave={() => setHover(false)}
+      onFocus={() => setHover(true)}
+      onBlur={() => setHover(false)}
+      style={{
+        position: 'relative',
+        display: 'flex',
+        flexDirection: 'column',
+        gap: 4,
+        width: '100%',
+        boxSizing: 'border-box',
+        textAlign: 'left',
+        cursor: clickable ? 'pointer' : 'default',
+        padding: 20,
+        borderRadius: 20,
+        border: `1px solid ${hover ? `${props.from}66` : C.border}`,
+        background: `radial-gradient(130% 130% at 100% 0%, ${props.from}${hover ? '2a' : '14'} 0%, #ffffff 60%)`,
+        minHeight: 150,
+        fontFamily: 'inherit',
+        boxShadow: hover ? `0 16px 32px -14px ${props.from}66, 0 2px 6px rgba(15,23,42,0.05)` : '0 1px 2px rgba(15,23,42,0.04)',
+        transform: hover ? 'translateY(-3px)' : 'none',
+        transition: 'box-shadow .2s ease, border-color .2s ease, transform .2s ease, background .2s ease',
+      }}
+    >
+      <IconTile icon={props.icon} from={props.from} to={props.to} hover={hover} size={44} />
+      <div style={{ marginTop: 14, fontSize: 28, fontWeight: 900, color: props.valueColor || C.text, letterSpacing: -0.5, fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', maxWidth: '100%' }}>{props.value}</div>
+      <div style={{ fontSize: 14, fontWeight: 700, color: C.text }}>{props.label}</div>
+      {props.hint && <div style={{ fontSize: 12.5, color: C.text2 }}>{props.hint}</div>}
+      {clickable && (
+        <span style={{ position: 'absolute', right: 18, bottom: 16, color: props.to, fontWeight: 800, opacity: hover ? 1 : 0.35, transform: hover ? 'translateX(3px)' : 'none', transition: 'opacity .2s ease, transform .2s ease' }}>→</span>
       )}
     </button>
   );
