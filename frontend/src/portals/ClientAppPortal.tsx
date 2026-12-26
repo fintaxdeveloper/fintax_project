@@ -511,12 +511,12 @@ function SideNav(props: {
     },
   ];
   return (
-    <nav style={{ display: 'flex', flexDirection: 'column', height: '100%', padding: '16px 12px', boxSizing: 'border-box', gap: 4, background: 'linear-gradient(180deg, #ffffff 0%, #f8fbfb 100%)' }}>
+    <nav style={{ display: 'flex', flexDirection: 'column', height: '100%', padding: '12px 12px', boxSizing: 'border-box', gap: 4, background: 'linear-gradient(180deg, #ffffff 0%, #f8fbfb 100%)' }}>
       <style>{`
-        .ct-nav-item { width: 100%; display: flex; align-items: center; gap: 11px; padding: 7px 10px; border-radius: 12px; border: none; cursor: pointer; text-align: left; font-size: 14px; font-weight: 600; color: #334155; background: transparent; font-family: inherit; position: relative; transition: background .18s ease, color .18s ease, transform .18s ease; }
+        .ct-nav-item { width: 100%; display: flex; align-items: center; gap: 11px; padding: 6px 10px; border-radius: 11px; border: none; cursor: pointer; text-align: left; font-size: 14px; font-weight: 600; color: #334155; background: transparent; font-family: inherit; position: relative; transition: background .18s ease, color .18s ease, transform .18s ease; }
         .ct-nav-item:hover { background: #f1f5f9; color: #0f172a; transform: translateX(2px); }
         .ct-nav-item:focus-visible { outline: 2px solid ${C.primary}; outline-offset: 1px; }
-        .ct-nav-item .ct-nav-ic { width: 32px; height: 32px; border-radius: 10px; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; background: color-mix(in srgb, var(--ic) 12%, white); color: var(--ic); transition: background .18s ease, color .18s ease, box-shadow .18s ease, transform .18s ease; }
+        .ct-nav-item .ct-nav-ic { width: 30px; height: 30px; border-radius: 9px; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; background: color-mix(in srgb, var(--ic) 12%, white); color: var(--ic); transition: background .18s ease, color .18s ease, box-shadow .18s ease, transform .18s ease; }
         .ct-nav-item:hover .ct-nav-ic { background: color-mix(in srgb, var(--ic) 20%, white); transform: scale(1.06); }
         .ct-nav-item.on { background: linear-gradient(90deg, #e3f0f0 0%, #f2f8f8 100%); color: ${C.primary}; font-weight: 800; }
         .ct-nav-item.on::before { content: ''; position: absolute; left: -12px; top: 8px; bottom: 8px; width: 4px; border-radius: 0 4px 4px 0; background: ${C.primary}; }
@@ -524,7 +524,7 @@ function SideNav(props: {
         .ct-nav-out { display: flex; align-items: center; gap: 10px; width: 100%; background: none; border: none; text-align: left; padding: 9px 12px; color: ${C.red}; font-size: 13.5px; font-weight: 700; cursor: pointer; border-radius: 10px; font-family: inherit; transition: background .18s ease; }
         .ct-nav-out:hover { background: ${C.redBg}; }
       `}</style>
-      <div style={{ display: 'flex', alignItems: 'center', gap: 11, padding: '10px 10px 14px', margin: '0 0 8px', borderRadius: 16, background: `linear-gradient(135deg, ${C.primary}0f, ${C.primary}05)`, border: `1px solid ${C.primary}1a` }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 11, padding: '10px', margin: '0 0 6px', borderRadius: 16, background: `linear-gradient(135deg, ${C.primary}0f, ${C.primary}05)`, border: `1px solid ${C.primary}1a` }}>
         <div style={{ width: 42, height: 42, borderRadius: 13, background: `linear-gradient(135deg, ${C.primary}, ${C.primaryDark})`, color: '#fff', display: 'flex', alignItems: 'center', justifyContent: 'center', fontWeight: 900, fontSize: 15, flexShrink: 0, boxShadow: '0 6px 14px -6px rgba(11,63,67,0.6)' }}>
           {props.initials || 'C'}
         </div>
@@ -535,9 +535,9 @@ function SideNav(props: {
       </div>
       <div style={{ flex: 1, overflowY: 'auto', overflowX: 'hidden', display: 'flex', flexDirection: 'column', gap: 2, padding: '0 0 0 0' }}>
         {groups.map((g, gi) => (
-          <div key={gi} style={{ marginBottom: 10, display: 'flex', flexDirection: 'column', gap: 2 }}>
+          <div key={gi} style={{ marginBottom: 6, display: 'flex', flexDirection: 'column', gap: 1 }}>
             {g.label && (
-              <div style={{ fontSize: 11, fontWeight: 800, letterSpacing: 0.7, textTransform: 'uppercase', color: '#94a3b8', padding: '8px 12px 4px' }}>{g.label}</div>
+              <div style={{ fontSize: 11, fontWeight: 800, letterSpacing: 0.7, textTransform: 'uppercase', color: '#94a3b8', padding: '6px 12px 3px' }}>{g.label}</div>
             )}
             {g.items.map((it) => {
               const on = active === it.key;
@@ -588,18 +588,18 @@ function StatCard(props: { icon: ReactNode; from: string; to: string; label: str
         gap: 14,
         textAlign: 'left',
         cursor: props.onClick ? 'pointer' : 'default',
-        padding: '16px 18px',
+        padding: '14px 16px',
         fontFamily: 'inherit',
         border: `1px solid ${hover ? `${props.from}66` : C.border}`,
-        boxShadow: hover ? `0 14px 28px -14px ${props.from}80, 0 2px 6px rgba(15,23,42,0.06)` : '0 4px 14px -6px rgba(15,23,42,0.12)',
+        boxShadow: hover ? `0 14px 28px -14px ${props.from}80, 0 2px 6px rgba(15,23,42,0.06)` : '0 1px 2px rgba(15,23,42,0.04)',
         transform: hover ? 'translateY(-2px)' : 'none',
         transition: 'box-shadow .2s ease, border-color .2s ease, transform .2s ease',
       }}
     >
-      <IconTile icon={props.icon} from={props.from} to={props.to} hover={hover} size={44} />
+      <IconTile icon={props.icon} from={props.from} to={props.to} hover={hover} size={40} />
       <div style={{ minWidth: 0 }}>
         <div style={{ fontSize: 12.5, color: C.text2, fontWeight: 600 }}>{props.label}</div>
-        <div style={{ fontSize: 20, fontWeight: 900, color: C.text, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', fontVariantNumeric: 'tabular-nums' }}>{props.value}</div>
+        <div style={{ fontSize: 18, fontWeight: 900, color: C.text, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', fontVariantNumeric: 'tabular-nums' }}>{props.value}</div>
         {props.hint && <div style={{ fontSize: 12, color: C.text2, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{props.hint}</div>}
       </div>
     </button>
@@ -830,51 +830,34 @@ export function ClientAppPortal({ lang, renderLegacy }: ClientAppPortalProps) {
 
     return (
       <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
-        {/* Header */}
-        <section
-          style={{
-            position: 'relative',
-            overflow: 'hidden',
-            borderRadius: 24,
-            padding: '26px 26px 64px',
-            background: `linear-gradient(135deg, ${C.primary} 0%, ${C.primaryDark} 60%, #082f32 100%)`,
-            color: '#fff',
-            boxShadow: '0 12px 32px rgba(11,63,67,0.25)',
-          }}
-        >
-          <div style={{ position: 'absolute', right: -70, top: -80, width: 260, height: 260, borderRadius: '50%', background: 'rgba(255,255,255,0.07)' }} />
-          <div style={{ position: 'absolute', right: 140, bottom: -110, width: 220, height: 220, borderRadius: '50%', background: 'rgba(255,255,255,0.05)' }} />
-          <div style={{ position: 'relative', display: 'flex', alignItems: 'center', gap: 16, flexWrap: 'wrap' }}>
-            <div style={{ width: 58, height: 58, borderRadius: 18, background: 'rgba(255,255,255,0.16)', border: '1px solid rgba(255,255,255,0.25)', display: 'flex', alignItems: 'center', justifyContent: 'center', fontWeight: 900, fontSize: 21, flexShrink: 0 }}>
-              {initials || 'C'}
+        {/* Greeting */}
+        <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+          <div style={{ flex: 1, minWidth: 220 }}>
+            <div style={{ fontSize: 24, fontWeight: 900, color: C.text, letterSpacing: -0.3 }}>
+              {greeting}, {firstName} 👋
             </div>
-            <div style={{ flex: 1, minWidth: 220 }}>
-              <div style={{ fontSize: 13, opacity: 0.8, textTransform: 'capitalize' }}>{today}</div>
-              <div style={{ fontSize: 26, fontWeight: 900, marginTop: 2, letterSpacing: -0.3 }}>
-                {greeting}, {firstName} 👋
-              </div>
-              <div style={{ fontSize: 14, opacity: 0.88, marginTop: 4 }}>
-                {isDe ? 'Hier ist der Stand Ihrer Buchhaltung bei FinTax.' : 'Here is where your bookkeeping with FinTax stands.'}
-                {user?.clientNumber && (
-                  <span style={{ marginLeft: 8, background: 'rgba(255,255,255,0.16)', borderRadius: 999, padding: '2px 10px', fontSize: 12, fontWeight: 800 }}>
-                    {isDe ? 'Mandanten-Nr.' : 'Client no.'} {user.clientNumber}
-                  </span>
-                )}
-              </div>
-            </div>
-            <div style={{ display: 'flex', gap: 8 }}>
-              <button type="button" onClick={loadHome} title={isDe ? 'Aktualisieren' : 'Refresh'} style={{ background: 'rgba(255,255,255,0.14)', border: '1px solid rgba(255,255,255,0.3)', color: '#fff', borderRadius: 12, padding: '10px 12px', cursor: 'pointer', display: 'inline-flex', alignItems: 'center' }}>
-                <RefreshCw size={17} strokeWidth={2.4} />
-              </button>
-              <button type="button" onClick={() => navigate('bank')} style={{ background: '#fff', color: C.primaryDark, border: 'none', borderRadius: 12, padding: '10px 18px', fontWeight: 800, fontSize: 14, cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                <Plus size={17} strokeWidth={2.6} /> {isDe ? 'Dokument hochladen' : 'Upload document'}
-              </button>
+            <div style={{ fontSize: 13.5, color: C.text2, marginTop: 3, textTransform: 'none' }}>
+              <span style={{ textTransform: 'capitalize' }}>{today}</span>
+              {user?.clientNumber && (
+                <>
+                  <span style={{ color: '#cbd5e1' }}> · </span>
+                  {isDe ? 'Mandanten-Nr.' : 'Client no.'} {user.clientNumber}
+                </>
+              )}
             </div>
           </div>
-        </section>
+          <div style={{ display: 'flex', gap: 8 }}>
+            <button type="button" onClick={loadHome} title={isDe ? 'Aktualisieren' : 'Refresh'} style={{ background: C.surface, border: `1px solid ${C.border}`, color: C.text, borderRadius: 12, padding: '9px 11px', cursor: 'pointer', display: 'inline-flex', alignItems: 'center' }}>
+              <RefreshCw size={16} strokeWidth={2.4} />
+            </button>
+            <button type="button" onClick={() => navigate('bank')} style={{ ...btnPrimary, display: 'inline-flex', alignItems: 'center', gap: 6, borderRadius: 12, padding: '9px 16px', fontSize: 14 }}>
+              <Plus size={16} strokeWidth={2.6} /> {isDe ? 'Dokument hochladen' : 'Upload document'}
+            </button>
+          </div>
+        </div>
 
         {/* Key figures */}
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(220px, 1fr))', gap: 12, marginTop: -64, padding: '0 14px', position: 'relative' }}>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: 12 }}>
           <StatCard icon={<FolderOpen size={20} strokeWidth={2.2} />} from="#0ea5e9" to="#0369a1" label={isDe ? 'Dokumente' : 'Documents'} value={loading ? '…' : String(docs.length)} hint={reviewDocs > 0 ? `${reviewDocs} ${isDe ? 'in Prüfung' : 'in review'}` : isDe ? 'alle bearbeitet' : 'all processed'} onClick={() => navigate('documents')} />
           <StatCard icon={<Receipt size={20} strokeWidth={2.2} />} from="#3b82f6" to="#1d4ed8" label={isDe ? 'Offen bei FinTax' : 'Open with FinTax'} value={invoices ? fmtEur(invoices.still_to_pay, isDe) : '…'} hint={`${openInvoices} ${isDe ? 'offene Rechnung(en)' : 'open invoice(s)'}`} onClick={() => navigate('invoices')} />
           <StatCard icon={<FileText size={20} strokeWidth={2.2} />} from="#ec4899" to="#be185d" label={isDe ? 'Laufende Kosten' : 'Running costs'} value={contracts ? `${fmtEur(contracts.running_costs_per_month, isDe)}` : '…'} hint={`${contracts?.active_contracts_count || 0} ${isDe ? 'Verträge / Monat' : 'contracts / month'}`} onClick={() => navigate('contracts')} />
@@ -943,9 +926,9 @@ export function ClientAppPortal({ lang, renderLegacy }: ClientAppPortalProps) {
             <div style={{ fontWeight: 900, fontSize: 20, color: C.text }}>{isDe ? 'Ihre Module' : 'Your modules'}</div>
             <div style={{ fontSize: 13, color: C.text2 }}>{isDe ? 'Alles für Ihre Buchhaltung an einem Ort' : 'Everything for your bookkeeping in one place'}</div>
           </div>
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(260px, 1fr))', gap: 12 }}>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(280px, 1fr))', gap: 12 }}>
             <ModuleCard
-              icon={<ChartColumn size={22} strokeWidth={2.2} />} from="#10b981" to="#047857"
+              icon={<ChartColumn size={20} strokeWidth={2.2} />} from="#10b981" to="#047857"
               title={isDe ? 'Finanzbuchhaltung' : 'Financial accounting'}
               description={isDe ? 'Kontoauszüge, Belege und Kasse für Ihre monatliche Buchhaltung.' : 'Bank statements, receipts and cash for your monthly bookkeeping.'}
               meta={[
@@ -958,7 +941,7 @@ export function ClientAppPortal({ lang, renderLegacy }: ClientAppPortalProps) {
               onClick={() => navigate('fibu')}
             />
             <ModuleCard
-              icon={<Users size={22} strokeWidth={2.2} />} from="#8b5cf6" to="#6d28d9"
+              icon={<Users size={20} strokeWidth={2.2} />} from="#8b5cf6" to="#6d28d9"
               title={isDe ? 'Lohn & Team' : 'Payroll & team'}
               description={isDe ? 'Mitarbeiter anmelden, Stundenzettel einreichen, Lohnabrechnungen ansehen.' : 'Register employees, submit timesheets, view payslips.'}
               meta={[
@@ -969,7 +952,7 @@ export function ClientAppPortal({ lang, renderLegacy }: ClientAppPortalProps) {
               onClick={() => navigate('payroll')}
             />
             <ModuleCard
-              icon={<Mail size={22} strokeWidth={2.2} />} from="#f97316" to="#c2410c"
+              icon={<Mail size={20} strokeWidth={2.2} />} from="#f97316" to="#c2410c"
               title={isDe ? 'Schriftverkehr' : 'Correspondence'}
               description={isDe ? 'Briefe vom Finanzamt und von Behörden – mit Fristen und Antworten.' : 'Letters from the tax office and authorities – with deadlines and answers.'}
               meta={[{ label: isDe ? 'Briefe' : 'Letters', value: String(letterDocs) }]}
@@ -979,7 +962,7 @@ export function ClientAppPortal({ lang, renderLegacy }: ClientAppPortalProps) {
               onClick={() => navigate('correspondence')}
             />
             <ModuleCard
-              icon={<Building size={22} strokeWidth={2.2} />} from="#6366f1" to="#4338ca"
+              icon={<Building size={20} strokeWidth={2.2} />} from="#6366f1" to="#4338ca"
               title={isDe ? 'Stammdaten' : 'Master records'}
               description={isDe ? 'Handelsregister, Gewerbeanmeldung, Satzung und Unternehmensdaten.' : 'Commercial register, business registration, bylaws and company data.'}
               meta={[{ label: isDe ? 'Gespeichert' : 'Saved', value: String(masterCount) }]}
@@ -987,7 +970,7 @@ export function ClientAppPortal({ lang, renderLegacy }: ClientAppPortalProps) {
               onClick={() => navigate('master')}
             />
             <ModuleCard
-              icon={<Receipt size={22} strokeWidth={2.2} />} from="#3b82f6" to="#1d4ed8"
+              icon={<Receipt size={20} strokeWidth={2.2} />} from="#3b82f6" to="#1d4ed8"
               title={isDe ? 'Rechnungen von FinTax' : 'Invoices from FinTax'}
               description={isDe ? 'Unsere Rechnungen an Sie – offen, überfällig und bezahlt.' : 'Our invoices to you – open, overdue and paid.'}
               meta={[
@@ -1000,7 +983,7 @@ export function ClientAppPortal({ lang, renderLegacy }: ClientAppPortalProps) {
               onClick={() => navigate('invoices')}
             />
             <ModuleCard
-              icon={<FileText size={22} strokeWidth={2.2} />} from="#ec4899" to="#be185d"
+              icon={<FileText size={20} strokeWidth={2.2} />} from="#ec4899" to="#be185d"
               title={isDe ? 'Verträge' : 'Contracts'}
               description={isDe ? 'Miete, Leasing, Versicherungen – Laufzeiten und Kosten im Blick.' : 'Rent, leasing, insurance – terms and costs at a glance.'}
               meta={[
@@ -1029,7 +1012,7 @@ export function ClientAppPortal({ lang, renderLegacy }: ClientAppPortalProps) {
               boxShadow: '0 1px 2px rgba(15,23,42,0.04)',
             }}
           >
-            <IconTile icon={<CalendarDays size={22} strokeWidth={2.2} />} from="#10b981" to="#047857" />
+            <IconTile icon={<CalendarDays size={20} strokeWidth={2.2} />} from="#10b981" to="#047857" />
             <div style={{ flex: 1, minWidth: 220 }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                 <span style={{ fontWeight: 800, fontSize: 16, color: C.text }}>{isDe ? 'Termine' : 'Appointments'}</span>
@@ -1174,11 +1157,15 @@ export function ClientAppPortal({ lang, renderLegacy }: ClientAppPortalProps) {
   const maxW = screen.id === 'legacy' ? 1400 : 1100;
 
   return (
-    <div style={{ display: 'flex', flex: 1, minHeight: '100%', background: C.bg }}>
+    <div style={{ display: 'flex', flex: '1 0 auto', minHeight: '100%', background: C.bg }}>
       {isWide && (
-        <aside style={{ width: 272, flexShrink: 0, background: C.surface, borderRight: `1px solid ${C.border}`, position: 'sticky', top: 64, alignSelf: 'flex-start', height: 'calc(100vh - 64px)' }}>
-          {sideNav}
-        </aside>
+        <>
+          {/* placeholder keeps the content next to the fixed sidebar */}
+          <div style={{ width: 272, flexShrink: 0 }} />
+          <aside style={{ position: 'fixed', top: 64, left: 0, bottom: 0, width: 272, zIndex: 30, background: C.surface, borderRight: `1px solid ${C.border}` }}>
+            {sideNav}
+          </aside>
+        </>
       )}
 
       {!isWide && menuOpen && (
