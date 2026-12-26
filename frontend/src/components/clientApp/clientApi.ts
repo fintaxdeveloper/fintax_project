@@ -60,6 +60,16 @@ export async function apiPut<T = any>(path: string, body: unknown): Promise<{ ok
   }
 }
 
+export async function apiDelete<T = any>(path: string): Promise<{ ok: boolean; status: number; data: T | any }> {
+  try {
+    const res = await fetch(`${API_BASE}${path}`, { method: 'DELETE', headers: authHeaders(false) });
+    const data = await res.json().catch(() => ({}));
+    return { ok: res.ok, status: res.status, data };
+  } catch (err: any) {
+    return { ok: false, status: 0, data: { error: err?.message || 'Connection error' } };
+  }
+}
+
 export async function apiUpload<T = any>(path: string, form: FormData): Promise<{ ok: boolean; status: number; data: T | any }> {
   try {
     const res = await fetch(`${API_BASE}${path}`, { method: 'POST', headers: authHeaders(false), body: form });

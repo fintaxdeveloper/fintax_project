@@ -8,6 +8,7 @@ import { openAuthenticatedFileInNewTab } from '../utils/authFile';
 import { ClientBankModule } from '../components/clientApp/ClientBankModule';
 import { ClientCorrespondenceModule } from '../components/clientApp/ClientCorrespondenceModule';
 import { ClientPayrollModule } from '../components/clientApp/ClientPayrollModule';
+import { ClientMasterModule } from '../components/clientApp/ClientMasterModule';
 import { API_BASE, C, UI, apiGet, apiPost, fmtDmy, fmtEur } from '../components/clientApp/clientApi';
 import { CardGrid, IconTile, KpiCard, ModuleCard } from '../components/clientApp/clientUi';
 import {
@@ -46,6 +47,7 @@ type Screen =
   | { id: 'correspondence' }
   | { id: 'payroll' }
   | { id: 'documents' }
+  | { id: 'master' }
   | { id: 'legacy'; tab: ClientTabType; title: string };
 
 interface ClientAppPortalProps {
@@ -440,7 +442,7 @@ function screenFromPath(pathname: string, isDe: boolean): Screen {
       return { id: 'correspondence' };
     case 'master-data':
     case 'formation':
-      return { id: 'legacy', tab: 'FORMATION', title: isDe ? 'Stammdaten' : 'Master Records' };
+      return { id: 'master' };
     case 'invoices':
       return { id: 'invoices' };
     case 'contracts':
@@ -620,6 +622,7 @@ export function ClientAppPortal({ lang, renderLegacy }: ClientAppPortalProps) {
   const [invoices, setInvoices] = useState<any>(null);
   const [contracts, setContracts] = useState<any>(null);
   const [appointments, setAppointments] = useState<any>(null);
+  const [masterInfo, setMasterInfo] = useState<{ percent: number; status: string } | null>(null);
   const [loading, setLoading] = useState(true);
   // money in / out of the newest month with a read bank statement
   const [money, setMoney] = useState<{ monthKey: string; income: number; expenses: number } | null | 'loading'>('loading');
@@ -663,12 +666,14 @@ export function ClientAppPortal({ lang, renderLegacy }: ClientAppPortalProps) {
     if (!clientId) return;
     setLoading(true);
     const q = `client_id=${encodeURIComponent(clientId)}`;
-    const [d, inv, con, ap] = await Promise.all([
+    const [d, inv, con, ap, md] = await Promise.all([
       apiGet<any>(`/documents?${q}`),
       apiGet<any>(`/fintax-invoices?${q}`),
       apiGet<any>(`/contracts?${q}`),
       apiGet<any>(`/appointments?${q}`),
+      apiGet<any>(`/master-data?${q}`),
     ]);
+    setMasterInfo(md?.progress ? { percent: Number(md.progress.percentage) || 0, status: String(md?.masterData?.status || 'DRAFT').toUpperCase() } : null);
     const list = Array.isArray(d) ? d : Array.isArray(d?.documents) ? d.documents : [];
     list.sort((a: any, b: any) => String(b.uploaded_at || b.created_at || '').localeCompare(String(a.uploaded_at || a.created_at || '')));
     setDocs(list);
@@ -738,6 +743,7 @@ export function ClientAppPortal({ lang, renderLegacy }: ClientAppPortalProps) {
       contracts: { t: isDe ? 'Verträge' : 'Contracts' },
       appointments: { t: isDe ? 'Termine' : 'Appointments', s: isDe ? 'Im Büro, per Video oder Telefon' : 'At the office, by video or phone' },
       documents: { t: isDe ? 'Alle Dokumente' : 'All documents' },
+      master: { t: isDe ? 'Stammdaten' : 'Master records', s: isDe ? 'Unternehmensdaten & Gründungsunterlagen' : 'Company details & formation documents' },
     }),
     [isDe]
   );
@@ -773,9 +779,8 @@ export function ClientAppPortal({ lang, renderLegacy }: ClientAppPortalProps) {
 
   const navigate = (key: NavKey) => {
     setMenuOpen(false);
-    if (key === 'master') go({ id: 'legacy', tab: 'FORMATION', title: isDe ? 'Stammdaten' : 'Master Records' });
-    else if (key === 'cash') go({ id: 'legacy', tab: 'ACCOUNTING', title: isDe ? 'Kasse' : 'Cash' });
-    else go({ id: key as Exclude<NavKey, 'master' | 'cash'> });
+    if (key === 'cash') go({ id: 'legacy', tab: 'ACCOUNTING', title: isDe ? 'Kasse' : 'Cash' });
+    else go({ id: key as Exclude<NavKey, 'cash'> });
   };
 
   const reviewDocs = docs.filter((d) => /NEEDS_ATTENTION|READY_FOR_REVIEW/i.test(String(d.status || ''))).length;
@@ -965,7 +970,12 @@ export function ClientAppPortal({ lang, renderLegacy }: ClientAppPortalProps) {
               icon={<Building size={20} strokeWidth={2.2} />} from="#6366f1" to="#4338ca"
               title={isDe ? 'Stammdaten' : 'Master records'}
               description={isDe ? 'Handelsregister, Gewerbeanmeldung, Satzung und Unternehmensdaten.' : 'Commercial register, business registration, bylaws and company data.'}
-              meta={[{ label: isDe ? 'Gespeichert' : 'Saved', value: String(masterCount) }]}
+              meta={[
+                { label: isDe ? 'Vollständig' : 'Complete', value: masterInfo ? `${masterInfo.percent} %` : '…' },
+                { label: isDe ? 'Dokumente' : 'Documents', value: String(masterCount) },
+              ]}
+              badge={masterInfo && masterInfo.percent < 100 ? (isDe ? 'Unvollständig' : 'Incomplete') : masterInfo && (masterInfo.status === 'SUBMITTED' || masterInfo.status === 'VERIFIED') ? (isDe ? 'Gesendet' : 'Sent') : undefined}
+              badgeColors={masterInfo && masterInfo.percent < 100 ? { bg: C.amberBg, fg: C.amber } : { bg: C.greenBg, fg: C.green }}
               cta={isDe ? 'Verwalten' : 'Manage'}
               onClick={() => navigate('master')}
             />
@@ -1127,6 +1137,16 @@ export function ClientAppPortal({ lang, renderLegacy }: ClientAppPortalProps) {
     body = <ClientBankModule isDe={isDe} clientId={clientId} onTitleChange={onBankTitle} />;
   } else if (screen.id === 'payroll') {
     body = <ClientPayrollModule isDe={isDe} clientId={clientId} onTitleChange={onBankTitle} />;
+  } else if (screen.id === 'master') {
+    body = (
+      <ClientMasterModule
+        isDe={isDe}
+        clientId={clientId}
+        defaultCompanyName={user?.name && user.name !== 'Mandant' ? user.name : undefined}
+        signerName={displayName}
+        onDone={loadHome}
+      />
+    );
   } else if (screen.id === 'correspondence') {
     body = <ClientCorrespondenceModule isDe={isDe} clientId={clientId} onTitleChange={onBankTitle} />;
   } else if (screen.id === 'invoices') {
