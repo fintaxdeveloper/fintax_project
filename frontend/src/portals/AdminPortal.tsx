@@ -135,6 +135,10 @@ export const AdminPortal: React.FC<{
   const [users, setUsers] = useState<UserItem[]>([]);
   // Admin: set a new password for a staff/admin login
   const [pwUser, setPwUser] = useState<UserItem | null>(null);
+  // Edit user (name, e-mail login, role)
+  const [editUser, setEditUser] = useState<UserItem | null>(null);
+  const [editForm, setEditForm] = useState<{ name: string; email: string; role: 'CLIENT' | 'STAFF' | 'ADMIN' }>({ name: '', email: '', role: 'STAFF' });
+  const [editSaving, setEditSaving] = useState(false);
   const [pwValue, setPwValue] = useState('');
   const [pwSaving, setPwSaving] = useState(false);
   // Client opened from the client page: keep its menu on top while moving between modules.
@@ -520,6 +524,55 @@ export const AdminPortal: React.FC<{
       }
     } catch (err) {
       console.error('Toggle status error:', err);
+    }
+  };
+
+  const openEditUser = (u: UserItem) => {
+    setEditForm({ name: u.name || '', email: u.email || '', role: u.role });
+    setEditUser(u);
+  };
+
+  // Save name / e-mail / role of a user
+  const handleSaveEditUser = async () => {
+    const target = editUser;
+    if (!target) return;
+    const name = editForm.name.trim();
+    const email = editForm.email.trim().toLowerCase();
+    if (!name) {
+      error(isDe ? 'Bitte einen Namen eintragen.' : 'Please enter a name.');
+      return;
+    }
+    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) {
+      error(isDe ? 'Bitte eine gültige E-Mail eintragen.' : 'Please enter a valid email.');
+      return;
+    }
+    const body: Record<string, any> = {};
+    if (name !== target.name) body.name = name;
+    if (email !== String(target.email || '').toLowerCase()) body.email = email;
+    if (editForm.role !== target.role) body.role = editForm.role;
+    if (Object.keys(body).length === 0) {
+      setEditUser(null);
+      return;
+    }
+    setEditSaving(true);
+    try {
+      const res = await fetch(`${API_BASE}/admin/users/${encodeURIComponent(target.id)}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+        body: JSON.stringify(body),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        error(data.error || (isDe ? 'Speichern fehlgeschlagen.' : 'Saving failed.'));
+        return;
+      }
+      success(isDe ? `${name} wurde gespeichert.` : `${name} was saved.`);
+      setEditUser(null);
+      await fetchData();
+    } catch (err: any) {
+      error(err?.message || (isDe ? 'Verbindungsfehler' : 'Connection error'));
+    } finally {
+      setEditSaving(false);
     }
   };
 
@@ -1786,6 +1839,87 @@ export const AdminPortal: React.FC<{
       {/* TAB 1: USERS & ROLES */}
       {activeTab === 'USERS' && (
         <div style={{ background: '#ffffff', borderRadius: '1rem', padding: '1.5rem', border: '1px solid #e2e8f0', display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
+          {editUser && (
+            <div
+              onClick={() => { if (!editSaving) setEditUser(null); }}
+              style={{ position: 'fixed', inset: 0, background: 'rgba(15,23,42,0.45)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1000, padding: '1rem' }}
+            >
+              <div
+                role="dialog"
+                aria-modal="true"
+                onClick={(e) => e.stopPropagation()}
+                style={{ background: '#ffffff', borderRadius: '0.9rem', padding: '1.25rem', width: '100%', maxWidth: 460, display: 'flex', flexDirection: 'column', gap: '0.8rem', boxShadow: '0 20px 40px rgba(15,23,42,0.25)' }}
+              >
+                <h3 style={{ margin: 0, fontSize: '1.05rem', fontWeight: 800, color: '#0f172a' }}>
+                  ✎ {isDe ? 'Benutzer bearbeiten' : 'Edit user'}
+                </h3>
+                <label style={{ display: 'flex', flexDirection: 'column', gap: 5, fontSize: '0.8rem', fontWeight: 700, color: '#475569' }}>
+                  {isDe ? 'Name' : 'Name'}
+                  <input
+                    value={editForm.name}
+                    onChange={(e) => setEditForm((f) => ({ ...f, name: e.target.value }))}
+                    style={{ padding: '0.6rem 0.75rem', borderRadius: 8, border: '1px solid #cbd5e1', fontSize: '0.9rem' }}
+                  />
+                </label>
+                <label style={{ display: 'flex', flexDirection: 'column', gap: 5, fontSize: '0.8rem', fontWeight: 700, color: '#475569' }}>
+                  {isDe ? 'E-Mail / Login' : 'Email / login'}
+                  <input
+                    type="email"
+                    value={editForm.email}
+                    onChange={(e) => setEditForm((f) => ({ ...f, email: e.target.value }))}
+                    style={{ padding: '0.6rem 0.75rem', borderRadius: 8, border: '1px solid #cbd5e1', fontSize: '0.9rem' }}
+                  />
+                  {editForm.email.trim().toLowerCase() !== String(editUser.email || '').toLowerCase() && (
+                    <span style={{ fontSize: '0.75rem', color: '#b45309', fontWeight: 600 }}>
+                      {isDe ? 'Der Benutzer meldet sich danach mit der neuen E-Mail an.' : 'The user logs in with the new email afterwards.'}
+                    </span>
+                  )}
+                </label>
+                <label style={{ display: 'flex', flexDirection: 'column', gap: 5, fontSize: '0.8rem', fontWeight: 700, color: '#475569' }}>
+                  {isDe ? 'Rolle' : 'Role'}
+                  {editUser.role === 'CLIENT' ? (
+                    <span style={{ padding: '0.6rem 0.75rem', borderRadius: 8, border: '1px solid #e2e8f0', background: '#f8fafc', fontSize: '0.9rem', color: '#0f172a' }}>
+                      CLIENT{editUser.client_number ? ` · ${isDe ? 'Mandanten-Nr.' : 'client no.'} ${editUser.client_number}` : ''}
+                    </span>
+                  ) : (
+                    <select
+                      value={editForm.role}
+                      disabled={!!currentAdmin && editUser.id === currentAdmin.id}
+                      onChange={(e) => setEditForm((f) => ({ ...f, role: e.target.value as 'STAFF' | 'ADMIN' }))}
+                      style={{ padding: '0.6rem 0.75rem', borderRadius: 8, border: '1px solid #cbd5e1', fontSize: '0.9rem', background: '#ffffff' }}
+                    >
+                      <option value="STAFF">STAFF</option>
+                      <option value="ADMIN">ADMIN</option>
+                    </select>
+                  )}
+                  {!!currentAdmin && editUser.id === currentAdmin.id && editUser.role !== 'CLIENT' && (
+                    <span style={{ fontSize: '0.75rem', color: '#64748b', fontWeight: 600 }}>
+                      {isDe ? 'Die eigene Rolle kann nicht geändert werden.' : 'You cannot change your own role.'}
+                    </span>
+                  )}
+                </label>
+                <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.5rem', marginTop: 4 }}>
+                  <button
+                    type="button"
+                    disabled={editSaving}
+                    onClick={() => setEditUser(null)}
+                    style={{ padding: '0.5rem 0.9rem', borderRadius: 8, border: '1px solid #cbd5e1', background: '#ffffff', cursor: 'pointer', fontWeight: 600 }}
+                  >
+                    {isDe ? 'Abbrechen' : 'Cancel'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={editSaving}
+                    onClick={handleSaveEditUser}
+                    style={{ padding: '0.5rem 1rem', borderRadius: 8, border: 'none', background: '#4c1d95', color: '#ffffff', cursor: editSaving ? 'wait' : 'pointer', fontWeight: 800 }}
+                  >
+                    {editSaving ? '…' : isDe ? 'Speichern' : 'Save'}
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
           {pwUser && (
             <div
               onClick={() => { if (!pwSaving) { setPwUser(null); setPwValue(''); } }}
@@ -1921,6 +2055,25 @@ export const AdminPortal: React.FC<{
                       </td>
                       <td style={{ padding: '0.75rem 1rem', textAlign: 'right' }}>
                         <div style={{ display: 'flex', gap: '0.5rem', justifyContent: 'flex-end', alignItems: 'center' }}>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              openEditUser(u);
+                            }}
+                            style={{
+                              background: '#eff6ff',
+                              border: '1px solid #bfdbfe',
+                              padding: '0.35rem 0.6rem',
+                              borderRadius: '0.375rem',
+                              fontSize: '0.75rem',
+                              cursor: 'pointer',
+                              color: '#1d4ed8',
+                              fontWeight: 700,
+                            }}
+                          >
+                            ✎ {isDe ? 'Bearbeiten' : 'Edit'}
+                          </button>
                           {(u.role === 'STAFF' || u.role === 'ADMIN') && (
                             <button
                               type="button"
@@ -2084,6 +2237,25 @@ export const AdminPortal: React.FC<{
 
                   {/* Bottom Row: Action Buttons */}
                   <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px', paddingTop: '8px', borderTop: '1px solid #f1f5f9' }}>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        openEditUser(u);
+                      }}
+                      style={{
+                        background: '#eff6ff',
+                        border: '1px solid #bfdbfe',
+                        padding: '8px 10px',
+                        borderRadius: '8px',
+                        fontSize: '0.78rem',
+                        cursor: 'pointer',
+                        color: '#1d4ed8',
+                        fontWeight: 700,
+                      }}
+                    >
+                      ✎ {isDe ? 'Bearbeiten' : 'Edit'}
+                    </button>
                     {(u.role === 'STAFF' || u.role === 'ADMIN') && (
                       <button
                         type="button"

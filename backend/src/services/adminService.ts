@@ -552,7 +552,7 @@ export const adminService = {
   // 3. Update User
   async updateUser(
     id: string,
-    updates: { name?: string; role?: 'CLIENT' | 'STAFF' | 'ADMIN'; is_active?: boolean; password?: string },
+    updates: { name?: string; email?: string; role?: 'CLIENT' | 'STAFF' | 'ADMIN'; is_active?: boolean; password?: string },
     adminId = 'user_admin_1',
     ip = '127.0.0.1'
   ): Promise<UserRecord | null> {
@@ -564,6 +564,10 @@ export const adminService = {
     if (updates.name !== undefined) {
       fields.push(`name = $${idx++}`);
       values.push(updates.name);
+    }
+    if (updates.email !== undefined && String(updates.email).trim()) {
+      fields.push(`email = $${idx++}`);
+      values.push(String(updates.email).trim().toLowerCase());
     }
     if (updates.role !== undefined) {
       fields.push(`role = $${idx++}`);
@@ -584,7 +588,7 @@ export const adminService = {
     const query = `UPDATE users SET ${fields.join(', ')} WHERE id = $${idx} RETURNING id, email, name, role, is_active, created_at`;
     const res = await pool.query(query, values);
     if (res.rows.length === 0) return null;
-    if (updates.is_active === false || (updates.password && updates.password.trim()) || updates.role !== undefined) {
+    if (updates.is_active === false || (updates.password && updates.password.trim()) || updates.role !== undefined || updates.email !== undefined) {
       await revokeAllForUser(id, 'user_updated');
     }
 

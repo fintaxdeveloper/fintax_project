@@ -8536,8 +8536,39 @@ app.put('/api/admin/users/:id', async (req: AuthenticatedRequest, res) => {
     if (req.body?.role && !['CLIENT', 'STAFF', 'ADMIN'].includes(String(req.body.role).toUpperCase())) {
       return res.status(400).json({ error: 'Invalid role.' });
     }
+    const targetId = String(req.params.id);
+    const cur = await pool.query('SELECT id, role FROM users WHERE id = $1 LIMIT 1', [targetId]);
+    const curRole = String(cur.rows[0]?.role || '');
+    const updates: any = { ...(req.body || {}) };
+    if (updates.role !== undefined) {
+      updates.role = String(updates.role).toUpperCase();
+      // a client login stays a client (its data hangs on it); staff <-> admin only, never your own role
+      if (updates.role !== curRole) {
+        if (curRole === 'CLIENT' || updates.role === 'CLIENT') {
+          return res.status(400).json({ error: 'A client cannot become staff/admin (or the other way round).' });
+        }
+        if (req.user?.id === targetId) {
+          return res.status(400).json({ error: 'You cannot change your own role.' });
+        }
+      } else {
+        delete updates.role;
+      }
+    }
+    if (updates.email !== undefined) {
+      const email = String(updates.email || '').trim().toLowerCase();
+      if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) {
+        return res.status(400).json({ error: 'Please enter a valid email.' });
+      }
+      const taken = await pool.query('SELECT 1 FROM users WHERE LOWER(TRIM(email)) = $1 AND id <> $2 LIMIT 1', [email, targetId]);
+      if (taken.rows.length) return res.status(400).json({ error: `Email ${email} is already used by another login.` });
+      updates.email = email;
+    }
+    if (updates.name !== undefined) {
+      updates.name = String(updates.name || '').trim().slice(0, 160);
+      if (!updates.name) return res.status(400).json({ error: 'Name is required.' });
+    }
     const ip = req.ip || req.socket.remoteAddress || '127.0.0.1';
-    const updated = await adminService.updateUser(String(req.params.id), req.body, 'user_admin_1', ip);
+    const updated = await adminService.updateUser(targetId, updates, req.user?.id || 'user_admin_1', ip);
     if (!updated) {
       return res.status(404).json({ error: 'Benutzer nicht gefunden (User not found).' });
     }
