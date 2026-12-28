@@ -15,6 +15,8 @@ let resolvedVisionModelCache: string | null = null;
 const PREFERRED_VISION_MODEL = 'qwen2.5vl:7b';
 const LEGACY_VISION_MODEL = 'minicpm-v';
 
+let availabilityCache: { ok: boolean; until: number } | null = null;
+
 export const ollamaClient = {
   getBaseUrl(): string {
     return process.env.OLLAMA_HOST || 'http://127.0.0.1:11434';
@@ -30,7 +32,7 @@ export const ollamaClient = {
     try {
       const res = await fetch(`${this.getBaseUrl()}/api/tags`, {
         method: 'GET',
-        signal: AbortSignal.timeout(1500),
+        signal: AbortSignal.timeout(Math.max(1000, Number(process.env.OLLAMA_PING_TIMEOUT_MS) || 8000)),
       });
       if (res.ok) {
         const data: any = await res.json();
@@ -78,15 +80,24 @@ export const ollamaClient = {
 
   async isAvailable(): Promise<boolean> {
     if (!this.isEnabled()) return false;
+    // Ollama may run on another machine (e.g. the office laptop over Tailscale): the first answer can take
+    // a few seconds, so wait longer than 1.5 s. A good answer is remembered for 30 s, a failed one for 10 s.
+    const now = Date.now();
+    if (availabilityCache && availabilityCache.until > now) return availabilityCache.ok;
+    const timeoutMs = Math.max(1000, Number(process.env.OLLAMA_PING_TIMEOUT_MS) || 8000);
+    let ok = false;
     try {
       const res = await fetch(`${this.getBaseUrl()}/api/tags`, {
         method: 'GET',
-        signal: AbortSignal.timeout(1500),
+        signal: AbortSignal.timeout(timeoutMs),
       });
-      return res.ok;
+      ok = res.ok;
     } catch {
-      return false;
+      ok = false;
     }
+    availabilityCache = { ok, until: now + (ok ? 30_000 : 10_000) };
+    if (!ok) console.warn(`[OllamaClient] not reachable at ${this.getBaseUrl()} (waited up to ${timeoutMs} ms)`);
+    return ok;
   },
 
   async generate(options: OllamaVisionRequest): Promise<string> {
