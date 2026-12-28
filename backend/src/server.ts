@@ -26,6 +26,7 @@ import { readInvoicePdf } from './services/invoicePdfReader.js';
 import { registerMessageRoutes } from './services/messageService.js';
 import { ollamaClient } from './services/ollamaClient.js';
 import { pushService } from './services/pushService.js';
+import { subscriptionService } from './services/subscriptionService.js';
 import { readCashReceiptPdf, type CashReadProgress, type CashReadResult } from './services/cashReceiptReader.js';
 import { companyMasterDataService } from './services/companyMasterDataService.js';
 import { clientOverviewService } from './services/clientOverviewService.js';
@@ -160,7 +161,7 @@ app.use(
 app.use(express.json({ limit: '10mb' }));
 
 // Global JWT Protection: every /api route requires authentication except login/OTP/health/public avatars/cash-categories
-const PUBLIC_API_PATHS = new Set(['/health', '/auth/login', '/auth/verify-otp', '/auth/resend-otp', '/auth/refresh', '/auth/logout', '/cash-categories', '/gcal/callback']);
+const PUBLIC_API_PATHS = new Set(['/health', '/public/plans', '/public/signup-checkout', '/auth/login', '/auth/verify-otp', '/auth/resend-otp', '/auth/refresh', '/auth/logout', '/cash-categories', '/gcal/callback']);
 app.use('/api', (req: AuthenticatedRequest, res, next) => {
   if (PUBLIC_API_PATHS.has(req.path) || req.path.startsWith('/auth/avatar/')) return next();
   return requireAuth(req, res, next);
@@ -242,6 +243,80 @@ app.use('/api/documents/:id', (req: AuthenticatedRequest, res, next) => {
     return res.status(404).json({ error: 'Dokument nicht gefunden.' });
   }
   next();
+});
+
+// --- PUBLIC WEBSITE: plans + buy FinTax (creates a new admin = new tax office) ---
+app.get('/api/public/plans', (_req, res) => {
+  res.json({ ok: true, ...subscriptionService.plans() });
+});
+
+// at most 5 purchases per IP and hour (stops scripted account creation)
+const signupHits = new Map<string, number[]>();
+app.post('/api/public/signup-checkout', async (req: AuthenticatedRequest, res) => {
+  try {
+    const ip = req.ip || req.socket.remoteAddress || '127.0.0.1';
+    const hourAgo = Date.now() - 60 * 60 * 1000;
+    const hits = (signupHits.get(ip) || []).filter((t) => t > hourAgo);
+    if (hits.length >= 5) return res.status(429).json({ ok: false, error: 'Too many attempts. Please try again later.' });
+
+    const plan = subscriptionService.findPlan(String(req.body?.plan_id || ''));
+    const billing = req.body?.billing === 'yearly' ? 'yearly' : 'monthly';
+    const name = String(req.body?.name || '').trim().slice(0, 120);
+    const company = String(req.body?.company || '').trim().slice(0, 160);
+    const phone = String(req.body?.phone || '').trim().slice(0, 40);
+    const email = String(req.body?.email || '').trim().toLowerCase();
+    const password = String(req.body?.password || '');
+    const method = ['card', 'sepa', 'paypal'].includes(String(req.body?.payment_method)) ? String(req.body.payment_method) : 'card';
+    if (!plan) return res.status(400).json({ ok: false, error: 'Please choose a plan.' });
+    if (!name || !company) return res.status(400).json({ ok: false, error: 'Name and company are required.' });
+    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return res.status(400).json({ ok: false, error: 'Please enter a valid email.' });
+    if (password.length < 8) return res.status(400).json({ ok: false, error: 'Password must have at least 8 characters.' });
+    if (req.body?.accept_terms !== true) return res.status(400).json({ ok: false, error: 'Please accept the terms and the privacy policy.' });
+
+    const taken = await pool.query('SELECT 1 FROM users WHERE LOWER(TRIM(email)) = $1 LIMIT 1', [email]);
+    if (taken.rows.length) return res.status(400).json({ ok: false, error: 'This email already has a FinTax account. Please log in.' });
+
+    hits.push(Date.now());
+    signupHits.set(ip, hits);
+
+    // TEST payment: nothing is charged; the subscription records payment.test = true
+    const user = await tenantContext.run({ tenantId: null }, () =>
+      adminService.createUser(email, name, 'ADMIN', password, 'website-signup', ip)
+    );
+    await pool.query('UPDATE users SET tenant_id = id WHERE id = $1', [user.id]);
+    await tenantService.reload();
+    const sub = subscriptionService.create({ admin_id: user.id, name, company, email, phone, plan, billing, payment_method: method });
+    console.log(`[Subscriptions] new ${plan.name} (${billing}) for ${email} – admin ${user.id}`);
+    return res.status(201).json({
+      ok: true,
+      email,
+      subscription: { id: sub.id, plan_name: sub.plan_name, billing: sub.billing, price: sub.price, currency: sub.currency, expires_at: sub.expires_at, reference: sub.payment.reference },
+    });
+  } catch (err: any) {
+    console.error('[Subscriptions] signup error:', err?.message || err);
+    return res.status(500).json({ ok: false, error: 'The purchase could not be completed. Please try again.' });
+  }
+});
+
+// --- SUPER ADMIN: subscriptions bought on the website ---
+app.get('/api/superadmin/subscriptions', requireRole('SUPERADMIN'), async (_req: AuthenticatedRequest, res) => {
+  try {
+    const admins = await tenantService.listAdmins();
+    const byId = new Map(admins.map((a: any) => [String(a.id), a]));
+    const subscriptions = subscriptionService.list().map((s) => {
+      const a: any = byId.get(String(s.admin_id));
+      return { ...s, admin_active: a ? a.is_active !== false : false, client_count: a?.client_count ?? 0, staff_count: a?.staff_count ?? 0 };
+    });
+    res.json({ ok: true, subscriptions, plans: subscriptionService.plans().plans });
+  } catch (err: any) {
+    res.status(500).json({ ok: false, error: err?.message || 'Failed to load subscriptions' });
+  }
+});
+
+app.patch('/api/superadmin/subscriptions/:id', requireRole('SUPERADMIN'), (req: AuthenticatedRequest, res) => {
+  const result = subscriptionService.update(String(req.params.id || ''), req.user?.email || 'superadmin', req.body || {});
+  if (!result.ok) return res.status(400).json(result);
+  return res.json(result);
 });
 
 // --- SUPER ADMIN: list and create admins (each admin has its own staff and clients) ---

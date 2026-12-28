@@ -24,7 +24,25 @@ interface LoginModalProps {
 
 export const LoginModal: React.FC<LoginModalProps> = ({ lang, onClose }) => {
   const { login, verifyOtp, resendOtp } = useAuth();
-  const [identifier, setIdentifier] = useState('');
+  // e-mail handed over by the website after buying FinTax (one-time)
+  const [boughtNotice] = useState<string | null>(() => {
+    try {
+      const n = sessionStorage.getItem('fintax_bought_notice');
+      if (n) sessionStorage.removeItem('fintax_bought_notice');
+      return n;
+    } catch {
+      return null;
+    }
+  });
+  const [identifier, setIdentifier] = useState(() => {
+    try {
+      const e = sessionStorage.getItem('fintax_login_prefill') || '';
+      if (e) sessionStorage.removeItem('fintax_login_prefill');
+      return e;
+    } catch {
+      return '';
+    }
+  });
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -775,6 +793,24 @@ export const LoginModal: React.FC<LoginModalProps> = ({ lang, onClose }) => {
           )}
 
           {/* Session expired notice */}
+          {boughtNotice && !error && (
+            <div
+              style={{
+                background: '#ecfdf5',
+                color: '#065f46',
+                padding: '0.75rem 1rem',
+                borderRadius: 14,
+                fontSize: '0.85rem',
+                marginBottom: '1.25rem',
+                border: '1px solid #a7f3d0',
+                display: 'flex',
+                alignItems: 'center',
+                gap: 8,
+              }}
+            >
+              <span>{boughtNotice}</span>
+            </div>
+          )}
           {sessionNotice && !error && (
             <div
               style={{

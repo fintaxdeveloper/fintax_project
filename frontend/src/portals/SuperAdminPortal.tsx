@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { ShieldCheck, UserPlus, Users, Loader2, RefreshCw } from 'lucide-react';
+import { ShieldCheck, UserPlus, Users, Loader2, RefreshCw, CreditCard } from 'lucide-react';
+import { SuperAdminSubscriptions } from '../components/SuperAdminSubscriptions';
 import { useAuth } from '../context/AuthContext';
 
 const API_BASE =
@@ -36,6 +37,7 @@ export const SuperAdminPortal: React.FC<Props> = ({ lang }) => {
   const [password, setPassword] = useState('');
   const [saving, setSaving] = useState(false);
   const [search, setSearch] = useState('');
+  const [tab, setTab] = useState<'subs' | 'admins'>('subs');
 
   const headers = useMemo(
     () => ({ 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) }),
@@ -126,6 +128,38 @@ export const SuperAdminPortal: React.FC<Props> = ({ lang }) => {
         </div>
       </div>
 
+      <div style={{ display: 'inline-flex', gap: 4, background: '#f1f5f9', border: '1px solid #e2e8f0', borderRadius: 14, padding: 5, marginBottom: '1rem' }}>
+        {([
+          ['subs', isDe ? 'Abonnements' : 'Subscriptions', <CreditCard size={16} key="s" />],
+          ['admins', 'Admins', <Users size={16} key="a" />],
+        ] as const).map(([k, label, icon]) => (
+          <button
+            key={k}
+            type="button"
+            onClick={() => setTab(k)}
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 8,
+              padding: '8px 16px',
+              borderRadius: 10,
+              border: `1px solid ${tab === k ? '#e2e8f0' : 'transparent'}`,
+              background: tab === k ? '#ffffff' : 'transparent',
+              boxShadow: tab === k ? '0 1px 3px rgba(15,23,42,0.08)' : 'none',
+              color: tab === k ? '#0f172a' : '#64748b',
+              fontWeight: 800,
+              cursor: 'pointer',
+            }}
+          >
+            {icon}
+            {label}
+          </button>
+        ))}
+      </div>
+
+      {tab === 'subs' && <SuperAdminSubscriptions isDe={isDe} apiBase={API_BASE} headers={headers as Record<string, string>} />}
+
+      {tab === 'admins' && (
       <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) 340px', gap: '1.25rem', alignItems: 'start' }} className="fintax-superadmin-grid">
         <section style={{ background: '#ffffff', border: '1px solid #e2e8f0', borderRadius: '1rem', padding: '1rem' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', marginBottom: '0.75rem', flexWrap: 'wrap' }}>
@@ -237,6 +271,7 @@ export const SuperAdminPortal: React.FC<Props> = ({ lang }) => {
           </form>
         </section>
       </div>
+      )}
       <style>{`@media (max-width: 900px) { .fintax-superadmin-grid { grid-template-columns: 1fr !important; } }`}</style>
     </main>
   );

@@ -36,6 +36,7 @@ import { ClientPortal } from './portals/ClientPortal';
 import { ClientAppPortal } from './portals/ClientAppPortal';
 import { AdminPortal } from './portals/AdminPortal';
 import { SuperAdminPortal } from './portals/SuperAdminPortal';
+import { PublicSite } from './website/PublicSite';
 import { parseRoute, buildPath, canOpenPortal } from './utils/urlRoutes';
 import { BankReconciliationModal } from './components/BankReconciliationModal';
 import type { BankStatementItem } from './components/BankReconciliationModal';
@@ -130,6 +131,14 @@ function MainAppContent() {
   });
 
   const t = translations[lang];
+
+  // Public website (logged out): "/" shows the FinTax website, "/login" (and any portal link) the login
+  const [publicPath, setPublicPath] = useState<string>(() => window.location.pathname);
+  useEffect(() => {
+    const onPop = () => setPublicPath(window.location.pathname);
+    window.addEventListener('popstate', onPop);
+    return () => window.removeEventListener('popstate', onPop);
+  }, []);
 
   const handleLangChange = (newLang: Language) => {
     setLang(newLang);
@@ -589,6 +598,20 @@ function MainAppContent() {
     if (activeTab === 'APPROVED') return d.status === 'APPROVED' || d.status === 'EXPORTED';
     return true;
   });
+
+  if (!user && ['/', '', '/pricing', '/features'].includes(publicPath)) {
+    return (
+      <PublicSite
+        lang={lang}
+        onLangChange={handleLangChange}
+        onLogin={() => {
+          window.history.pushState({}, '', '/login');
+          setPublicPath('/login');
+          window.scrollTo(0, 0);
+        }}
+      />
+    );
+  }
 
   return (
     <div style={{ minHeight: '100vh', display: 'flex', background: '#f8fafc', color: '#0f172a', position: 'relative' }}>

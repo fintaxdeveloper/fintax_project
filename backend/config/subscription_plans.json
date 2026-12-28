@@ -1,0 +1,43 @@
+{
+  "currency": "EUR",
+  "trial_note": "Prices are examples – change them here, no code change needed.",
+  "plans": [
+    {
+      "id": "basic",
+      "name": "Basic",
+      "tagline_en": "For small offices getting started",
+      "tagline_de": "Für kleine Kanzleien zum Start",
+      "price_monthly": 49,
+      "price_yearly": 490,
+      "max_clients": 25,
+      "max_staff": 2,
+      "features_en": ["Up to 25 clients", "2 staff users", "Bank statements & receipts with OCR", "Agenda EXTF CSV export", "Client web portal & mobile app"],
+      "features_de": ["Bis 25 Mandanten", "2 Mitarbeiter", "Kontoauszüge & Belege mit OCR", "Agenda-EXTF-CSV-Export", "Mandantenportal & App"]
+    },
+    {
+      "id": "pro",
+      "name": "Pro",
+      "highlight": true,
+      "tagline_en": "Most popular for growing offices",
+      "tagline_de": "Beliebt bei wachsenden Kanzleien",
+      "price_monthly": 99,
+      "price_yearly": 990,
+      "max_clients": 100,
+      "max_staff": 10,
+      "features_en": ["Up to 100 clients", "10 staff users", "Everything in Basic", "Cash book with OCR + AI", "Payroll, contracts & correspondence", "AI assistant & push notifications"],
+      "features_de": ["Bis 100 Mandanten", "10 Mitarbeiter", "Alles aus Basic", "Kasse mit OCR + KI", "Lohn, Verträge & Korrespondenz", "KI-Assistent & Push-Benachrichtigungen"]
+    },
+    {
+      "id": "business",
+      "name": "Business",
+      "tagline_en": "For large offices with many clients",
+      "tagline_de": "Für große Kanzleien mit vielen Mandanten",
+      "price_monthly": 199,
+      "price_yearly": 1990,
+      "max_clients": 0,
+      "max_staff": 0,
+      "features_en": ["Unlimited clients", "Unlimited staff users", "Everything in Pro", "Google Drive & Calendar sync", "Priority support"],
+      "features_de": ["Unbegrenzt Mandanten", "Unbegrenzt Mitarbeiter", "Alles aus Pro", "Google Drive & Kalender-Sync", "Priorisierter Support"]
+    }
+  ]
+}
