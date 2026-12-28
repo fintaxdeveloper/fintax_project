@@ -53,7 +53,8 @@ import {
   Wifi,
   X,
 } from 'lucide-react';
-import fintaxLogo from '../assets/fintax_logo.jpeg';
+import fintaxLogoLight from '../assets/fintax_logo_light.png';
+import fintaxRound from '../assets/fin_logo.jpg';
 import type { Language } from '../translations';
 
 const API =
@@ -95,12 +96,22 @@ const CSS = `
 
 /* nav: black floating pill */
 .fx-nav { position: fixed; top: 14px; left: 0; right: 0; z-index: 40; pointer-events: none; }
-.fx-pill { pointer-events: auto; background: rgba(5,8,15,.92); backdrop-filter: blur(14px); border-radius: 999px; padding: 8px 8px 8px 18px; display: flex; align-items: center; gap: 16px; color: #fff; box-shadow: 0 18px 40px -22px rgba(2,6,23,.7); transition: transform .3s ease, box-shadow .3s ease; }
-.fx-nav.scrolled .fx-pill { box-shadow: 0 22px 50px -20px rgba(2,6,23,.75); }
-.fx-pill a { color: #e2e8f0; text-decoration: none; font-weight: 600; font-size: 14.5px; white-space: nowrap; transition: color .2s ease; }
-.fx-pill a:hover { color: ${CYAN}; }
+.fx-pill { pointer-events: auto; position: relative; background: linear-gradient(180deg, rgba(17,24,39,.94), rgba(5,8,15,.94)); backdrop-filter: blur(16px) saturate(140%); -webkit-backdrop-filter: blur(16px) saturate(140%); border: 1px solid rgba(255,255,255,.08); border-radius: 999px; padding: 7px 9px 7px 22px; display: flex; align-items: center; gap: 14px; color: #fff; box-shadow: 0 20px 44px -22px rgba(2,6,23,.75), inset 0 1px 0 rgba(255,255,255,.07); transition: padding .3s ease, box-shadow .3s ease; }
+.fx-pill::after { content: ''; position: absolute; left: 12%; right: 12%; bottom: -1px; height: 1px; background: linear-gradient(90deg, transparent, rgba(34,195,243,.7), transparent); pointer-events: none; }
+.fx-nav.scrolled .fx-pill { padding-top: 5px; padding-bottom: 5px; box-shadow: 0 24px 50px -20px rgba(2,6,23,.8), inset 0 1px 0 rgba(255,255,255,.07); }
+.fx-logo-link { display: flex; align-items: center; flex-shrink: 0; }
+.fx-logo { height: 54px; width: auto; display: block; transition: height .3s ease, opacity .2s ease; }
+.fx-nav.scrolled .fx-logo { height: 46px; }
+.fx-logo-link:hover .fx-logo { opacity: .85; }
+.fx-nav-sep { width: 1px; height: 26px; background: rgba(255,255,255,.12); margin: 0 4px 0 8px; }
+.fx-links { display: flex; gap: 2px; }
+.fx-links a { position: relative; color: #cbd5e1; text-decoration: none; font-weight: 600; font-size: 14.5px; white-space: nowrap; padding: 9px 14px; border-radius: 999px; transition: color .2s ease, background .2s ease; }
+.fx-links a:hover { color: #fff; background: rgba(255,255,255,.07); }
+.fx-links a.on { color: #fff; background: rgba(34,195,243,.16); }
+.fx-links a.on::after { content: ''; position: absolute; left: 50%; bottom: 3px; width: 4px; height: 4px; margin-left: -2px; border-radius: 50%; background: ${CYAN}; box-shadow: 0 0 8px ${CYAN}; }
 .fx-mobmenu { pointer-events: auto; margin-top: 8px; background: rgba(5,8,15,.96); border-radius: 22px; padding: 16px; display: flex; flex-direction: column; gap: 14px; }
-.fx-mobmenu a { color: #e2e8f0; text-decoration: none; font-weight: 700; }
+.fx-mobmenu a { color: #e2e8f0; text-decoration: none; font-weight: 700; padding: 6px 4px; }
+.fx-mobmenu a.on { color: ${CYAN}; }
 
 .fx-btn { display: inline-flex; align-items: center; gap: 10px; border-radius: 999px; padding: 11px 20px; font-weight: 700; font-size: 14.5px; cursor: pointer; border: 1px solid transparent; transition: transform .18s ease, box-shadow .18s ease, background .18s ease, color .18s ease; text-decoration: none; font-family: inherit; white-space: nowrap; }
 .fx-btn:hover { transform: translateY(-2px); }
@@ -283,6 +294,10 @@ const CSS = `
 @media (max-width: 1020px) {
   .fx-desk-only { display: none !important; }
   .fx-mobile-only { display: inline-flex; }
+  .fx-logo { height: 46px; }
+  .fx-nav.scrolled .fx-logo { height: 42px; }
+  .fx-mobmenu { display: flex !important; }
+  .fx-pill { padding-left: 18px; }
   .fx-ai-grid, .fx-how { grid-template-columns: 1fr; }
   .fx-how-sticky { position: static; }
   .fx-ai-grid { gap: 14px; }
@@ -870,7 +885,7 @@ function AdminShot({ de }: { de: boolean }) {
     <div style={{ ...shotFont, display: 'flex', height: 640, background: '#f4f7fa' }}>
       <div style={{ width: 210, background: INK, padding: '16px 12px', display: 'flex', flexDirection: 'column', gap: 2 }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, color: '#fff', fontWeight: 800, fontSize: 17, padding: '4px 8px 16px' }}>
-          <img src={fintaxLogo} alt="" style={{ width: 28, height: 28, borderRadius: 7 }} /> FinTax
+          <img src={fintaxRound} alt="" style={{ width: 30, height: 30, borderRadius: '50%' }} /> FinTax
         </div>
         <SideItem icon={<LayoutDashboard size={16} />} label="Dashboard" on />
         <SideItem icon={<Users size={16} />} label={T(de, 'Clients', 'Mandanten')} />
@@ -966,7 +981,7 @@ function ClientShot({ de }: { de: boolean }) {
     <div style={{ ...shotFont, display: 'flex', height: 640, background: '#f4f7fa' }}>
       <div style={{ width: 210, background: '#fff', borderRight: '1px solid #e8eef4', padding: '16px 12px', display: 'flex', flexDirection: 'column', gap: 2 }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 800, fontSize: 17, padding: '4px 8px 16px' }}>
-          <img src={fintaxLogo} alt="" style={{ width: 28, height: 28, borderRadius: 7 }} /> {T(de, 'My FinTax', 'Mein FinTax')}
+          <img src={fintaxRound} alt="" style={{ width: 30, height: 30, borderRadius: '50%' }} /> {T(de, 'My FinTax', 'Mein FinTax')}
         </div>
         {[
           [<LayoutDashboard size={16} key="a" />, T(de, 'Overview', 'Übersicht'), false],
@@ -1276,7 +1291,7 @@ function Orbit({ de }: { de: boolean }) {
         {ring(outer, 320, 40)}
       </div>
       <div className="fx-core">
-        <img src={fintaxLogo} alt="FinTax" style={{ width: 74, height: 74, borderRadius: 20, boxShadow: '0 12px 30px -12px rgba(3,40,80,.8)' }} />
+        <img src={fintaxRound} alt="FinTax" style={{ width: 96, height: 96, borderRadius: '50%', boxShadow: '0 12px 30px -12px rgba(3,40,80,.8)' }} />
       </div>
     </div>
   );
@@ -1301,8 +1316,18 @@ export function PublicSite({ lang, onLangChange, onLogin }: { lang: Language; on
       .catch(() => setPlans([]));
   }, []);
 
+  const [active, setActive] = useState('');
   useEffect(() => {
-    const on = () => setScrolled(window.scrollY > 40);
+    const ids = ['ai', 'product', 'how', 'pricing', 'faq'];
+    const on = () => {
+      setScrolled(window.scrollY > 40);
+      let cur = '';
+      for (const id of ids) {
+        const el = document.getElementById(id);
+        if (el && el.getBoundingClientRect().top <= 160) cur = id;
+      }
+      setActive(cur);
+    };
     on();
     window.addEventListener('scroll', on, { passive: true });
     return () => window.removeEventListener('scroll', on);
@@ -1377,7 +1402,7 @@ export function PublicSite({ lang, onLangChange, onLogin }: { lang: Language; on
     ['faq', 'FAQ'],
   ];
   const navLink = ([id, label]: [string, string]) => (
-    <a key={id} href={`#${id}`} onClick={(e) => (e.preventDefault(), go(id))}>
+    <a key={id} href={`#${id}`} className={active === id ? 'on' : ''} aria-current={active === id ? 'true' : undefined} onClick={(e) => (e.preventDefault(), go(id))}>
       {label}
     </a>
   );
@@ -1390,10 +1415,11 @@ export function PublicSite({ lang, onLangChange, onLogin }: { lang: Language; on
       <header className={`fx-nav${scrolled ? ' scrolled' : ''}`}>
         <div className="fx-wrap">
           <div className="fx-pill">
-            <a href="#top" onClick={(e) => (e.preventDefault(), window.scrollTo({ top: 0, behavior: reducedMotion() ? 'auto' : 'smooth' }))} style={{ display: 'flex', alignItems: 'center', gap: 9, color: '#fff', fontWeight: 800, fontSize: 18 }}>
-              <img src={fintaxLogo} alt="" style={{ height: 32, width: 32, borderRadius: 9, objectFit: 'cover' }} /> FinTax
+            <a href="#top" className="fx-logo-link" aria-label="FinTax Consulting" onClick={(e) => (e.preventDefault(), setMenu(false), window.scrollTo({ top: 0, behavior: reducedMotion() ? 'auto' : 'smooth' }))}>
+              <img src={fintaxLogoLight} alt="FinTax Consulting" className="fx-logo" />
             </a>
-            <nav className="fx-desk-only" style={{ display: 'flex', gap: 26, marginLeft: 14 }}>
+            <span className="fx-nav-sep fx-desk-only" />
+            <nav className="fx-links fx-desk-only">
               {links.map(navLink)}
             </nav>
             <div style={{ flex: 1 }} />
@@ -1834,9 +1860,7 @@ export function PublicSite({ lang, onLangChange, onLogin }: { lang: Language; on
 
       <footer style={{ background: INK, color: '#94a3b8', padding: '40px 0 34px', fontSize: 14 }}>
         <div className="fx-wrap" style={{ display: 'flex', gap: 18, alignItems: 'center', flexWrap: 'wrap' }}>
-          <span style={{ display: 'flex', alignItems: 'center', gap: 9, color: '#fff', fontWeight: 800, fontSize: 18 }}>
-            <img src={fintaxLogo} alt="" style={{ height: 32, width: 32, borderRadius: 9 }} /> FinTax
-          </span>
+          <img src={fintaxLogoLight} alt="FinTax Consulting" style={{ height: 46, width: 'auto', display: 'block' }} />
           <span>© {new Date().getFullYear()} FinTax Consulting</span>
           <div style={{ flex: 1 }} />
           <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
