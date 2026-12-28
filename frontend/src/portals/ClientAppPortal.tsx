@@ -11,6 +11,7 @@ import { ClientPayrollModule } from '../components/clientApp/ClientPayrollModule
 import { ClientMasterModule } from '../components/clientApp/ClientMasterModule';
 import { ClientCashModule } from '../components/clientApp/ClientCashModule';
 import { ClientAssistantModule } from '../components/clientApp/ClientAssistantModule';
+import { ClientMessagesModule } from '../components/clientApp/ClientMessagesModule';
 import { API_BASE, C, UI, apiGet, apiPost, apiUpload, fmtDmy, fmtEur } from '../components/clientApp/clientApi';
 import { CardGrid, IconTile, ModuleCard, SectionCard, StatBox, StatRow, UploadDropZone } from '../components/clientApp/clientUi';
 import {
@@ -29,6 +30,7 @@ import {
   LayoutDashboard,
   LogOut,
   Mail,
+  MessageSquare,
   Phone,
   Plus,
   Receipt,
@@ -59,6 +61,7 @@ type Screen =
   | { id: 'master' }
   | { id: 'cash' }
   | { id: 'assistant' }
+  | { id: 'messages' }
   | { id: 'legacy'; tab: ClientTabType; title: string };
 
 interface ClientAppPortalProps {
@@ -831,6 +834,7 @@ const SCREEN_SLUG: Record<string, string> = {
   appointments: 'appointments',
   documents: 'documents',
   assistant: 'assistant',
+  messages: 'messages',
 };
 
 /** "2026-11" -> "November 2026" / "November 2026" (de) */
@@ -869,6 +873,9 @@ function screenFromPath(pathname: string, _isDe: boolean): Screen {
       return { id: 'appointments' };
     case 'assistant':
       return { id: 'assistant' };
+    case 'messages':
+    case 'nachrichten':
+      return { id: 'messages' };
     case 'documents':
     case 'vault':
       return { id: 'documents' };
@@ -880,7 +887,7 @@ function screenFromPath(pathname: string, _isDe: boolean): Screen {
 /* ------------------------------------------------------------------ */
 /* Portal shell: sidebar + dashboard                                   */
 /* ------------------------------------------------------------------ */
-type NavKey = 'home' | 'fibu' | 'bank' | 'cash' | 'payroll' | 'correspondence' | 'master' | 'invoices' | 'contracts' | 'appointments' | 'documents' | 'assistant';
+type NavKey = 'home' | 'fibu' | 'bank' | 'cash' | 'payroll' | 'correspondence' | 'master' | 'invoices' | 'contracts' | 'appointments' | 'documents' | 'assistant' | 'messages';
 
 function useIsWide(minWidth = 960): boolean {
   const get = () => (typeof window !== 'undefined' ? window.innerWidth >= minWidth : true);
@@ -927,6 +934,7 @@ function SideNav(props: {
     {
       label: 'FinTax',
       items: [
+        { key: 'messages', icon: ic(MessageSquare), color: C.primary, label: isDe ? 'Nachrichten' : 'Messages' },
         { key: 'invoices', icon: ic(Receipt), color: '#2563eb', label: isDe ? 'Rechnungen von FinTax' : 'Invoices from FinTax' },
         { key: 'appointments', icon: ic(CalendarDays), color: '#047857', label: isDe ? 'Termine' : 'Appointments' },
         { key: 'assistant', icon: ic(Bot), color: '#7c3aed', label: isDe ? 'KI-Assistent' : 'AI assistant' },
@@ -1126,6 +1134,24 @@ export function ClientAppPortal({ lang, renderLegacy }: ClientAppPortalProps) {
     setLoading(false);
   }, [clientId, loadMoney]);
 
+  // unread messages from FinTax (badge in the sidebar); the messages screen marks them read itself
+  const [msgUnread, setMsgUnread] = useState(0);
+  useEffect(() => {
+    if (!clientId) return;
+    let stop = false;
+    const tick = async () => {
+      if (document.hidden) return;
+      const r = await apiGet<{ unread?: number }>(`/messages/unread?client_id=${encodeURIComponent(clientId)}`);
+      if (!stop && r && typeof r.unread === 'number') setMsgUnread(r.unread);
+    };
+    tick();
+    const t = setInterval(tick, 30000);
+    return () => {
+      stop = true;
+      clearInterval(t);
+    };
+  }, [clientId, screen.id]);
+
   // dashboard data: on the dashboard, and once when the portal opens on another screen (direct link / refresh)
   const loadedOnce = useRef(false);
   useEffect(() => {
@@ -1187,6 +1213,7 @@ export function ClientAppPortal({ lang, renderLegacy }: ClientAppPortalProps) {
       appointments: { t: isDe ? 'Termine' : 'Appointments', s: isDe ? 'Im Büro, per Video oder Telefon' : 'At the office, by video or phone' },
       assistant: { t: isDe ? 'KI-Assistent' : 'AI assistant', s: isDe ? 'Fragen zu Portal, Belegen und Buchhaltung' : 'Questions about the portal, receipts and bookkeeping' },
       documents: { t: isDe ? 'Alle Dokumente' : 'All documents' },
+      messages: { t: isDe ? 'Nachrichten' : 'Messages', s: isDe ? 'Direkt mit Ihrem FinTax-Team schreiben' : 'Write directly with your FinTax team' },
       cash: { t: isDe ? 'Kasse' : 'Cash', s: isDe ? 'Kassenbuch & Kassenbelege' : 'Cash book & cash receipts' },
       master: { t: isDe ? 'Stammdaten' : 'Master records', s: isDe ? 'Unternehmensdaten & Gründungsunterlagen' : 'Company details & formation documents' },
     }),
@@ -1231,6 +1258,7 @@ export function ClientAppPortal({ lang, renderLegacy }: ClientAppPortalProps) {
   const invoiceAction = Number(invoices?.action_needed_count || 0);
   const contractAction = Number(contracts?.action_needed_count || 0);
   const navBadges: Partial<Record<NavKey, number>> = {
+    messages: (screen.id !== 'messages' && msgUnread) || undefined,
     invoices: invoiceAction || undefined,
     contracts: contractAction || undefined,
   };
@@ -1451,6 +1479,16 @@ export function ClientAppPortal({ lang, renderLegacy }: ClientAppPortalProps) {
               cta={isDe ? 'Verwalten' : 'Manage'}
               onClick={() => navigate('contracts')}
             />
+            <ModuleCard
+              icon={<MessageSquare size={20} strokeWidth={2.2} />} from="#14b8a6" to={C.primary}
+              title={isDe ? 'Nachrichten' : 'Messages'}
+              description={isDe ? 'Fragen an Ihr FinTax-Team – mit Foto oder PDF.' : 'Questions to your FinTax team – with photo or PDF.'}
+              meta={[{ label: isDe ? 'Ungelesen' : 'Unread', value: String(msgUnread) }]}
+              badge={msgUnread > 0 ? `${msgUnread} ${isDe ? 'neu' : 'new'}` : undefined}
+              badgeRed
+              cta={isDe ? 'Schreiben' : 'Write'}
+              onClick={() => navigate('messages')}
+            />
           </div>
 
           {/* Appointments */}
@@ -1609,6 +1647,8 @@ export function ClientAppPortal({ lang, renderLegacy }: ClientAppPortalProps) {
     body = <InvoicesScreen isDe={isDe} clientId={clientId} onChanged={loadHome} />;
   } else if (screen.id === 'contracts') {
     body = <ContractsScreen isDe={isDe} clientId={clientId} />;
+  } else if (screen.id === 'messages') {
+    body = <ClientMessagesModule isDe={isDe} clientId={clientId} onUnreadChange={setMsgUnread} />;
   } else if (screen.id === 'assistant') {
     body = <ClientAssistantModule isDe={isDe} clientId={clientId} lang={lang} userName={displayName} />;
   } else if (screen.id === 'appointments') {
