@@ -1261,7 +1261,7 @@ function Orbit({ de }: { de: boolean }) {
   const inner = [
     { i: <FileSpreadsheet size={16} color={SKY} />, t: 'DATEV EXTF · Agenda' },
     { i: <ScanLine size={16} color={SKY} />, t: 'OCR' },
-    { i: <Bot size={16} color="#6366f1" />, t: 'Ollama · Qwen' },
+    { i: <Bot size={16} color="#6366f1" />, t: T(de, 'AI model', 'KI-Modell') },
   ];
   const outer = [
     { i: <FolderSync size={16} color="#10b981" />, t: 'Google Drive' },
@@ -1346,7 +1346,7 @@ export function PublicSite({ lang, onLangChange, onLogin }: { lang: Language; on
     { i: <FileCheck size={20} />, t: 'Agenda' },
     { i: <Lock size={20} />, t: 'GoBD' },
     { i: <Landmark size={20} />, t: T(de, 'GDPR · Frankfurt', 'DSGVO · Frankfurt') },
-    { i: <Bot size={20} />, t: 'Ollama · Qwen' },
+    { i: <Bot size={20} />, t: T(de, 'AI model', 'KI-Modell') },
     { i: <FolderSync size={20} />, t: 'Google Drive' },
     { i: <CalendarDays size={20} />, t: 'Google Calendar' },
     { i: <Smartphone size={20} />, t: 'Android' },
