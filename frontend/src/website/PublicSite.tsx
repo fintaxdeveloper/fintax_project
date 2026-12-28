@@ -85,8 +85,11 @@ const fmt = (n: number, de: boolean, cur = 'EUR') =>
 
 const reducedMotion = () => typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
 
+const STICKY_TOP = 96;
+const STICKY_TOP_CSS = STICKY_TOP;
+
 const CSS = `
-.fx-site { font-family: inherit; color: ${INK}; background: #f4f8fb; min-height: 100vh; overflow-x: hidden; }
+.fx-site { font-family: inherit; color: ${INK}; background: #f4f8fb; min-height: 100vh; overflow-x: clip; }
 .fx-wrap { max-width: 1200px; margin: 0 auto; padding: 0 22px; }
 .fx-serif { font-family: 'Iowan Old Style', 'Palatino Linotype', Palatino, 'Book Antiqua', Georgia, serif; font-style: italic; font-weight: 500; letter-spacing: -0.01em; }
 
@@ -205,6 +208,21 @@ const CSS = `
 .fx-notch { position: absolute; top: 8px; left: 50%; width: 86px; height: 22px; margin-left: -43px; border-radius: 99px; background: #0b1220; z-index: 3; }
 .fx-demo-tag { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; color: #64748b; margin-top: 14px; }
 
+/* scroll-driven sections */
+.fx-scrolly { position: relative; }
+.fx-sticky { position: sticky; top: ${STICKY_TOP_CSS}px; }
+.fx-ai-bar { height: 3px; border-radius: 99px; background: transparent; margin-top: 10px; overflow: hidden; }
+.fx-ai-step.on .fx-ai-bar { background: #e2eef6; }
+.fx-ai-bar > i { display: block; height: 100%; width: 0; background: linear-gradient(90deg, ${CYAN}, ${SKY}); border-radius: inherit; transition: width .15s linear; }
+.fx-ai-step:not(.on) .fx-ai-bar > i { width: 0 !important; }
+.fx-dots { display: flex; gap: 6px; justify-content: center; margin-top: 12px; }
+.fx-dots i { width: 8px; height: 8px; border-radius: 99px; background: #c8dbe8; transition: width .35s ease, background .35s ease; }
+.fx-dots i.on { width: 28px; background: ${SKY}; }
+.fx-ai-mobdesc { display: none; }
+#product .fx-device-stage { margin-top: 18px; }
+#product .fx-laptop { max-width: min(1060px, calc((100vh - 330px) * 1.7)); }
+#product .fx-phone { width: min(270px, calc((100vh - 340px) * 0.46)); }
+
 /* how it works */
 .fx-how { display: grid; grid-template-columns: .85fr 1.15fr; gap: 50px; align-items: start; }
 .fx-how-sticky { position: sticky; top: 120px; }
@@ -267,6 +285,12 @@ const CSS = `
   .fx-mobile-only { display: inline-flex; }
   .fx-ai-grid, .fx-how { grid-template-columns: 1fr; }
   .fx-how-sticky { position: static; }
+  .fx-ai-grid { gap: 14px; }
+  .fx-ai-steps { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .fx-ai-step { padding: 10px 12px; gap: 10px; }
+  .fx-ai-step .fx-ai-num { width: 32px; height: 32px; border-radius: 10px; }
+  .fx-ai-desc { display: none; }
+  .fx-ai-mobdesc { display: block; grid-column: 1 / -1; color: #475569; font-size: 14px; line-height: 1.5; padding: 2px 4px; animation: fxPopIn .4s ease both; }
   .fx-feat-grid { grid-template-columns: 1fr; }
   .fx-cases { grid-template-columns: 1fr; }
   .fx-phone { width: 230px; }
@@ -274,12 +298,17 @@ const CSS = `
 @media (max-width: 640px) {
   .fx-ring { height: 310px; }
   .fx-rcard { width: 230px; left: -115px; }
-  .fx-ai-scene { height: 470px; }
+  .fx-ai-scene { height: min(430px, calc(100vh - 330px)); }
   .fx-ai-stage { inset: -32% -46%; scale: .54; transform-origin: 50% 50%; }
   .fx-orbit-wrap { height: 420px; }
   .fx-phone { width: 210px; }
+  #product .fx-phone { width: min(210px, calc((100vh - 400px) * 0.42)); }
   .fx-phones .fx-phone:not(.mid) { display: none; }
   .fx-sec { padding: 80px 0; }
+}
+@media (max-height: 560px) {
+  .fx-sticky { position: static; }
+  .fx-spacer { display: none; }
 }
 @media (prefers-reduced-motion: reduce) {
   .fx-site *, .fx-site *::before, .fx-site *::after { animation: none !important; transition: none !important; }
@@ -474,6 +503,46 @@ function Scaled({ w, h, children, style }: { w: number; h: number; children: Rea
   );
 }
 
+/** scroll-driven steps: a tall wrapper keeps its content sticky and turns scroll progress into a step index */
+function useScrollStep(count: number) {
+  const wrap = useRef<HTMLDivElement | null>(null);
+  const spacer = useRef<HTMLDivElement | null>(null);
+  const [i, setI] = useState(0);
+  const [frac, setFrac] = useState(0);
+  useEffect(() => {
+    let raf = 0;
+    const on = () => {
+      cancelAnimationFrame(raf);
+      raf = requestAnimationFrame(() => {
+        const w = wrap.current;
+        const sp = spacer.current;
+        if (!w || !sp || sp.offsetHeight < 40) return;
+        const p = (STICKY_TOP - w.getBoundingClientRect().top) / sp.offsetHeight;
+        const q = Math.min(0.9999, Math.max(0, p)) * count;
+        setI(Math.floor(q));
+        setFrac(q - Math.floor(q));
+      });
+    };
+    on();
+    window.addEventListener('scroll', on, { passive: true });
+    window.addEventListener('resize', on);
+    return () => {
+      cancelAnimationFrame(raf);
+      window.removeEventListener('scroll', on);
+      window.removeEventListener('resize', on);
+    };
+  }, [count]);
+  /** scroll so that step k is shown (used when a tab or step is clicked) */
+  const jump = (k: number) => {
+    const w = wrap.current;
+    const sp = spacer.current;
+    if (!w || !sp || sp.offsetHeight < 40) return setI(k);
+    const top = window.scrollY + w.getBoundingClientRect().top - STICKY_TOP + ((k + 0.5) / count) * sp.offsetHeight;
+    window.scrollTo({ top, behavior: reducedMotion() ? 'auto' : 'smooth' });
+  };
+  return { wrap, spacer, i, frac, jump };
+}
+
 /* ---------- HERO: 3D ring of product cards (drag to spin) ---------- */
 function HeroRing({ de }: { de: boolean }) {
   const wrap = useRef<HTMLDivElement | null>(null);
@@ -628,25 +697,8 @@ function RingCard({ icon, grad, title, sub, children }: { icon: ReactNode; grad:
 
 /* ---------- AI ACCOUNTING: how the AI books one receipt (animated 3D scene) ---------- */
 function AiBooking({ de }: { de: boolean }) {
-  const [step, setStep] = useState(reducedMotion() ? 3 : 0);
+  const { wrap, spacer, i: step, frac, jump } = useScrollStep(4);
   const [rot, setRot] = useState({ x: 6, y: -10 });
-  const [auto, setAuto] = useState(!reducedMotion());
-  const ref = useRef<HTMLDivElement | null>(null);
-  const [visible, setVisible] = useState(false);
-
-  useEffect(() => {
-    const el = ref.current;
-    if (!el || !('IntersectionObserver' in window)) return setVisible(true);
-    const io = new IntersectionObserver(([en]) => setVisible(en.isIntersecting), { threshold: 0.25 });
-    io.observe(el);
-    return () => io.disconnect();
-  }, []);
-
-  useEffect(() => {
-    if (!auto || !visible) return;
-    const t = setInterval(() => setStep((s) => (s + 1) % 4), 2600);
-    return () => clearInterval(t);
-  }, [auto, visible]);
 
   const steps = [
     { icon: <ScanLine size={18} />, t: T(de, 'Read', 'Lesen'), d: T(de, 'Text from digital PDFs, OCR for scans and photos. Pages OCR is unsure about are read again by our local vision AI (Qwen VL on Ollama).', 'Text aus digitalen PDFs, OCR für Scans und Fotos. Unsichere Seiten liest unsere lokale Bild-KI (Qwen VL auf Ollama) noch einmal.') },
@@ -666,16 +718,15 @@ function AiBooking({ de }: { de: boolean }) {
   const show = (i: number) => ({ opacity: step >= i ? 1 : 0, pointerEvents: 'none' as const });
 
   return (
+    <div ref={wrap} className="fx-scrolly">
+    <div className="fx-sticky">
     <div className="fx-ai-grid">
-      <div>
+      <div className="fx-ai-steps">
         {steps.map((s, i) => (
           <div key={s.t} className="rv" data-d={String(i * 90)}>
           <div
             className={`fx-ai-step${step === i ? ' on' : ''}`}
-            onClick={() => {
-              setAuto(false);
-              setStep(i);
-            }}
+            onClick={() => jump(i)}
           >
             <div className="fx-ai-num">{s.icon}</div>
             <div>
@@ -683,14 +734,16 @@ function AiBooking({ de }: { de: boolean }) {
                 <span style={{ color: '#94a3b8', marginRight: 8 }}>0{i + 1}</span>
                 {s.t}
               </div>
-              <div style={{ color: '#475569', fontSize: 14.5, lineHeight: 1.55, marginTop: 4 }}>{s.d}</div>
+              <div className="fx-ai-desc" style={{ color: '#475569', fontSize: 14.5, lineHeight: 1.55, marginTop: 4 }}>{s.d}</div>
+              <div className="fx-ai-bar"><i style={{ width: step === i ? `${Math.max(6, frac * 100)}%` : '0%' }} /></div>
             </div>
           </div>
           </div>
         ))}
+        <div className="fx-ai-mobdesc fx-mobile-only" key={step}>{steps[step].d}</div>
       </div>
 
-      <div ref={ref} className="fx-ai-scene rv" data-d="120" onMouseMove={onMove} onMouseLeave={() => setRot({ x: 6, y: -10 })}>
+      <div className="fx-ai-scene rv" data-d="120" onMouseMove={onMove} onMouseLeave={() => setRot({ x: 6, y: -10 })}>
         <div className="fx-ai-stage" style={{ transform: `rotateX(${rot.x}deg) rotateY(${rot.y}deg)` }}>
           {/* receipt */}
           <div className="fx-ai-panel fx-receipt" style={{ left: '6%', top: '8%', width: 220, padding: '18px 18px 14px', transform: 'translateZ(20px) rotateZ(-3deg)', overflow: 'hidden' }}>
@@ -765,6 +818,9 @@ function AiBooking({ de }: { de: boolean }) {
           {step >= 3 && <div className="fx-beam" style={{ left: '52%', bottom: '28%', width: '12%', transform: 'translateZ(150px) rotate(18deg)' }} />}
         </div>
       </div>
+    </div>
+    </div>
+    <div ref={spacer} className="fx-spacer" style={{ height: '180vh' }} />
     </div>
   );
 }
@@ -1120,7 +1176,9 @@ function Laptop({ children, url }: { children: ReactNode; url: string }) {
 }
 
 function Showcase({ de }: { de: boolean }) {
-  const [tab, setTab] = useState<'admin' | 'client' | 'app'>('admin');
+  const order = ['admin', 'client', 'app'] as const;
+  const { wrap, spacer, i, jump } = useScrollStep(3);
+  const tab = order[i];
   const host = typeof window !== 'undefined' ? window.location.host || 'fintax.westpointtrading.com' : 'fintax.westpointtrading.com';
   const tabs = [
     { k: 'admin' as const, icon: <LayoutDashboard size={16} />, l: T(de, 'Admin portal', 'Admin-Portal') },
@@ -1133,18 +1191,22 @@ function Showcase({ de }: { de: boolean }) {
     app: T(de, 'The Android app: scan a receipt with the camera, get a push when a receipt is missing, ask the AI assistant about a letter.', 'Die Android-App: Beleg mit der Kamera scannen, Push bei fehlendem Beleg, den KI-Assistenten zu einem Brief fragen.'),
   }[tab];
   return (
-    <div>
+    <div ref={wrap} className="fx-scrolly">
+    <div className="fx-sticky">
       <div style={{ textAlign: 'center' }}>
-        <div className="fx-tabs rv" data-d="120">
-          {tabs.map((t) => (
-            <button key={t.k} type="button" className={tab === t.k ? 'on' : ''} onClick={() => setTab(t.k)}>
+        <div className="fx-tabs">
+          {tabs.map((t, k) => (
+            <button key={t.k} type="button" className={tab === t.k ? 'on' : ''} onClick={() => jump(k)}>
               {t.icon} {t.l}
             </button>
           ))}
         </div>
+        <div className="fx-dots" aria-hidden="true">
+          {tabs.map((t, k) => <i key={t.k} className={k === i ? 'on' : ''} />)}
+        </div>
         <p key={tab} className="fx-lead fx-shot-swap" style={{ maxWidth: 640, margin: '16px auto 0', fontSize: 16.5 }}>{text}</p>
       </div>
-      <div className="rv" data-d="160">
+      <div>
         {tab !== 'app' ? (
           <Laptop url={`${host}/${tab === 'admin' ? 'admin' : 'mandant/kasse'}`}>
             <div key={tab} className="fx-shot-swap">
@@ -1173,6 +1235,8 @@ function Showcase({ de }: { de: boolean }) {
           <span className="fx-demo-tag"><ShieldCheck size={14} /> {T(de, 'Screens with demo data – no real client data is shown.', 'Ansichten mit Demo-Daten – es werden keine echten Mandantendaten gezeigt.')}</span>
         </div>
       </div>
+    </div>
+    <div ref={spacer} className="fx-spacer" style={{ height: '140vh' }} />
     </div>
   );
 }
