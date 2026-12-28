@@ -85,7 +85,8 @@ const CSS = `
 
 /* hero */
 .fx-hero { position: relative; overflow: hidden; color: #e6fffb; background: radial-gradient(1200px 700px at 75% 10%, #0d4a4f 0%, #062a2d 45%, #03171a 100%); padding-top: 68px; }
-.fx-hero canvas { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+/* particle canvas always fills its box (never its own pixel size, which would make it grow) */
+.fx-site canvas.fx-particles { position: absolute; inset: 0; width: 100%; height: 100%; display: block; pointer-events: none; }
 .fx-blob { position: absolute; border-radius: 50%; filter: blur(70px); opacity: .55; pointer-events: none; animation: fxBlob 18s ease-in-out infinite alternate; }
 @keyframes fxBlob { 0% { transform: translate(0,0) scale(1); } 50% { transform: translate(60px,-40px) scale(1.15); } 100% { transform: translate(-40px,30px) scale(.95); } }
 .fx-floor { position: absolute; left: -20%; right: -20%; bottom: -1px; height: 260px; background-image: linear-gradient(rgba(45,212,191,.18) 1px, transparent 1px), linear-gradient(90deg, rgba(45,212,191,.18) 1px, transparent 1px); background-size: 46px 46px; transform: perspective(500px) rotateX(62deg); transform-origin: bottom; mask-image: linear-gradient(to top, #000 10%, transparent 90%); -webkit-mask-image: linear-gradient(to top, #000 10%, transparent 90%); animation: fxFloor 6s linear infinite; pointer-events: none; }
@@ -206,8 +207,8 @@ function ParticleField() {
     const pts: Array<{ x: number; y: number; vx: number; vy: number; r: number }> = [];
     const mouse = { x: -999, y: -999 };
     const resize = () => {
-      w = cv.clientWidth;
-      h = cv.clientHeight;
+      w = Math.max(1, Math.min(cv.clientWidth, 4000));
+      h = Math.max(1, Math.min(cv.clientHeight, 3000));
       cv.width = w * dpr;
       cv.height = h * dpr;
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -275,7 +276,7 @@ function ParticleField() {
       document.removeEventListener('visibilitychange', onVis);
     };
   }, []);
-  return <canvas ref={ref} aria-hidden="true" />;
+  return <canvas ref={ref} className="fx-particles" aria-hidden="true" />;
 }
 
 /** fade-up elements with class "rv" when they scroll into view (stagger via --d) */
