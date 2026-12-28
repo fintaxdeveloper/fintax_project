@@ -12,6 +12,10 @@
 #   the Drive copy is removed, but the FinTax files ($VAULT) and the client are kept.
 # - Safety: if more than GDRIVE_MAX_DELETE % (default 50) would be deleted in one run, bisync stops
 #   and nothing is deleted (check Drive, then run once by hand with --force).
+#   The sync does NOT stop then: new client folders made by FinTax still go to Drive and new files from
+#   Drive still come in (copy only, no deletes). Only the deletions wait for an OK:
+#     /www/fintax-scripts/gdrive-sync.sh --dry-run   (see what would be deleted)
+#     /www/fintax-scripts/gdrive-sync.sh --force     (apply the deletions once; files go to the trash)
 #
 # First run (once):  gdrive-sync.sh --resync          (test before: gdrive-sync.sh --resync --dry-run)
 # Cron (every minute): gdrive-sync.sh
@@ -28,6 +32,7 @@ WORKDIR="$DIR/bisync-state"                # bisync's own memory of the last run
 REMOTE_DIRS="$DIR/gdrive-remote-dirs.txt"  # client folders on Drive now (read by the backend)
 MISSING="$DIR/gdrive-missing.txt"          # client folders put in the Drive bin (read by the backend)
 DELETED="$DIR/gdrive-deleted-clients.txt"  # every client folder ever found in the Drive bin
+PENDING="$DIR/gdrive-pending-deletes.txt"  # written while deletions on Drive wait for an OK
 VAULT_MAX_MOVES="${VAULT_MAX_MOVES:-500}"  # more deletions than this in one run: FinTax files untouched
 
 log() { echo "$(date '+%F %T') $*"; }
@@ -74,9 +79,18 @@ sort -u "$DELETED" -o "$DELETED"
 # still in the bin and not back on Drive -> the backend may delete that client
 comm -23 "$DELETED" "$NOW" > "$MISSING.tmp"; mv "$MISSING.tmp" "$MISSING"
 
+# ---------- 4. (function) New files from the Drive copy -> FinTax (never deletes) ----------
+copy_to_vault() {
+  local extra=()
+  [ -f "$DIR/gdrive-exclude-vault.txt" ] && extra=(--exclude-from "$DIR/gdrive-exclude-vault.txt")
+  mkdir -p "$VAULT"
+  "$RCLONE" copy "$LOCAL" "$VAULT" --create-empty-src-dirs --update \
+    --filter-from "$FILTERS" "${extra[@]}"
+}
+
 # ---------- 2. Two-way sync Drive <-> Drive copy ----------
 RUN="$(date +%F)/$(date +%H%M%S)"
-BEFORE_F="$(mktemp)"; BEFORE_D="$(mktemp)"; AFTER_F="$(mktemp)"; AFTER_D="$(mktemp)"
+BEFORE_F="$(mktemp)"; BEFORE_D="$(mktemp)"; AFTER_F="$(mktemp)"; AFTER_D="$(mktemp)"; BLOG="$(mktemp)"; LTOP="$(mktemp)"
 mkdir -p "$LOCAL"
 (cd "$LOCAL" && find . -mindepth 1 -type f | sort) > "$BEFORE_F"
 (cd "$LOCAL" && find . -mindepth 1 -type d | sort) > "$BEFORE_D"
@@ -89,17 +103,47 @@ mkdir -p "$LOCAL"
   --max-delete "${GDRIVE_MAX_DELETE:-50}" \
   --conflict-resolve newer --conflict-loser num \
   --resilient --recover --max-lock 5m \
-  "$@"
-rc=$?
+  "$@" 2>&1 | tee "$BLOG"
+rc=${PIPESTATUS[0]}
+
+# Too many deletions on Drive: keep syncing without deleting anything, ask for an OK
+if [ $rc -ne 0 ] && [ $DRYRUN -eq 0 ] && grep -q "too many deletes" "$BLOG"; then
+  waiting="$(grep -o 'too many deletes[^"]*' "$BLOG" | head -1)"
+  log "WARN: Drive shows many deletions ($waiting) - they WAIT for an OK (run: $0 --dry-run, then $0 --force)."
+  log "      Meanwhile new client folders and new files are still synced (copy only, nothing deleted)."
+  echo "$(date '+%F %T') $waiting" > "$PENDING"
+  # a) client folders FinTax created SINCE the last good sync -> Drive.
+  #    A folder bisync already knew (in its last listing) and that is gone from Drive was deleted there:
+  #    it is NOT sent back. Never one from the Drive bin.
+  KNOWN="$(ls -1 "$WORKDIR"/*path1.lst 2>/dev/null | grep -v -- '-new' | head -1)"
+  (cd "$LOCAL" && find . -mindepth 1 -maxdepth 1 -type d | sed 's#^\./##' | sort) > "$LTOP"
+  comm -23 "$LTOP" "$NOW" | while IFS= read -r name; do
+    [ -z "$name" ] && continue
+    [ -n "$KNOWN" ] && grep -Fq -- "\"$name/" "$KNOWN" && continue
+    grep -Fxq -- "$name" "$DELETED" && continue
+    grep -Fq -- "/$name/" "$FILTERS" && continue
+    if "$RCLONE" copy "$LOCAL/$name" "$REMOTE/$name" --create-empty-src-dirs; then
+      log "new client folder sent to Drive: $name"
+    else
+      log "WARN: could not send \"$name\" to Drive"
+    fi
+  done
+  # b) new / changed files on Drive -> Drive copy (no deletes)
+  "$RCLONE" copy "$REMOTE" "$LOCAL" --filter-from "$FILTERS" --drive-skip-gdocs --update --create-empty-src-dirs
+  copy_to_vault
+  rm -f "$NOW" "$BIN" "$BEFORE_F" "$BEFORE_D" "$AFTER_F" "$AFTER_D" "$BLOG" "$LTOP"
+  exit 0
+fi
 if [ $rc -ne 0 ]; then
   log "ERROR: bisync exit $rc - FinTax files not changed this round (see the lines above)"
-  rm -f "$NOW" "$BIN" "$BEFORE_F" "$BEFORE_D" "$AFTER_F" "$AFTER_D"
+  rm -f "$NOW" "$BIN" "$BEFORE_F" "$BEFORE_D" "$AFTER_F" "$AFTER_D" "$BLOG" "$LTOP"
   exit $rc
 fi
 [ $RESYNC -eq 1 ] && [ $DRYRUN -eq 0 ] && touch "$WORKDIR/.initialized"
+[ $DRYRUN -eq 0 ] && rm -f "$PENDING"   # a normal run went through: nothing is waiting any more
 if [ $DRYRUN -eq 1 ]; then
   log "dry run - nothing changed"
-  rm -f "$NOW" "$BIN" "$BEFORE_F" "$BEFORE_D" "$AFTER_F" "$AFTER_D"
+  rm -f "$NOW" "$BIN" "$BEFORE_F" "$BEFORE_D" "$AFTER_F" "$AFTER_D" "$BLOG" "$LTOP"
   exit 0
 fi
 
@@ -146,10 +190,6 @@ elif [ "$n" -gt 0 ]; then
 fi
 
 # ---------- 4. New files from the Drive copy -> FinTax (never deletes) ----------
-VAULT_EXTRA=()
-[ -f "$DIR/gdrive-exclude-vault.txt" ] && VAULT_EXTRA=(--exclude-from "$DIR/gdrive-exclude-vault.txt")
-mkdir -p "$VAULT"
-"$RCLONE" copy "$LOCAL" "$VAULT" --create-empty-src-dirs --update \
-  --filter-from "$FILTERS" "${VAULT_EXTRA[@]}"
+copy_to_vault
 
-rm -f "$NOW" "$BIN" "$BEFORE_F" "$BEFORE_D" "$AFTER_F" "$AFTER_D" "$GONE_F" "$GONE_D"
+rm -f "$NOW" "$BIN" "$BEFORE_F" "$BEFORE_D" "$AFTER_F" "$AFTER_D" "$GONE_F" "$GONE_D" "$BLOG" "$LTOP"
