@@ -178,6 +178,11 @@ export const AdminClientOverviewPanel: React.FC<{
 
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
+  // search suggestions: every client loaded so far (also the ones a filter hides right now)
+  const suggestPool = useRef<Map<string, ClientOverviewRow>>(new Map());
+  const [sugOpen, setSugOpen] = useState(false);
+  const [sugIdx, setSugIdx] = useState(-1);
+  const searchBoxRef = useRef<HTMLDivElement | null>(null);
   const [statusFilter, setStatusFilter] = useState<'all' | 'complete' | 'in_progress' | 'open'>('all');
   const [sortBy, setSortBy] = useState<'client_number' | 'name' | 'progress'>('client_number');
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc');
@@ -275,6 +280,9 @@ export const AdminClientOverviewPanel: React.FC<{
         setKeyFigures(data.key_figures);
         setClients(data.clients || []);
         setArchivedClients(data.archived_clients || []);
+        for (const c of [...(data.clients || []), ...(data.archived_clients || [])] as ClientOverviewRow[]) {
+          if (c?.client_id) suggestPool.current.set(String(c.client_id), c);
+        }
         if (onActiveCountChange) onActiveCountChange(data.key_figures?.active_clients || 0);
 
         // Keep selected client synced if open
@@ -307,6 +315,73 @@ export const AdminClientOverviewPanel: React.FC<{
   useEffect(() => {
     loadOverview();
   }, [statusFilter, sortBy, sortDir]);
+
+  // close the suggestion list when clicking somewhere else
+  useEffect(() => {
+    const onDown = (e: MouseEvent) => {
+      if (searchBoxRef.current && !searchBoxRef.current.contains(e.target as Node)) setSugOpen(false);
+    };
+    document.addEventListener('mousedown', onDown);
+    return () => document.removeEventListener('mousedown', onDown);
+  }, []);
+
+  const suggestions = (() => {
+    const q = search.trim().toLowerCase();
+    if (!q) return [] as Array<{ c: ClientOverviewRow; field: string; value: string; score: number }>;
+    const fields: Array<{ key: keyof ClientOverviewRow; label: string }> = [
+      { key: 'client_number', label: isDe ? 'KdNr.' : 'Client no.' },
+      { key: 'name', label: isDe ? 'Name' : 'Name' },
+      { key: 'tax_number', label: isDe ? 'StNr.' : 'Tax no.' },
+      { key: 'tax_office', label: isDe ? 'Finanzamt' : 'Tax office' },
+      { key: 'email', label: 'E-Mail' },
+      { key: 'zip_city', label: isDe ? 'Ort' : 'City' },
+      { key: 'street', label: isDe ? 'Straße' : 'Street' },
+      { key: 'legal_form', label: isDe ? 'Rechtsform' : 'Legal form' },
+      { key: 'team_member', label: isDe ? 'Betreuer' : 'Team member' },
+    ];
+    const out: Array<{ c: ClientOverviewRow; field: string; value: string; score: number }> = [];
+    for (const c of suggestPool.current.values()) {
+      let best: { field: string; value: string; score: number } | null = null;
+      fields.forEach((f, fi) => {
+        const v = String(c[f.key] ?? '').trim();
+        if (!v) return;
+        const lv = v.toLowerCase();
+        const pos = lv.indexOf(q);
+        if (pos < 0) return;
+        // exact > starts with > word start > anywhere; earlier fields (number, name) first
+        const exact = lv === q ? 0 : pos === 0 ? 1 : /[\s.,\-/(]/.test(lv[pos - 1] || '') ? 2 : 3;
+        const score = exact * 20 + fi;
+        if (!best || score < best.score) best = { field: f.label, value: v, score };
+      });
+      if (best) out.push({ c, ...(best as { field: string; value: string; score: number }) });
+    }
+    out.sort(
+      (a, b) =>
+        a.score - b.score ||
+        (a.c.status === 'archiv' ? 1 : 0) - (b.c.status === 'archiv' ? 1 : 0) ||
+        String(a.c.client_number).localeCompare(String(b.c.client_number), undefined, { numeric: true })
+    );
+    return out.slice(0, 8);
+  })();
+
+  const highlight = (text: string) => {
+    const q = search.trim();
+    const i = q ? text.toLowerCase().indexOf(q.toLowerCase()) : -1;
+    if (i < 0) return text;
+    return (
+      <>
+        {text.slice(0, i)}
+        <mark style={{ background: '#fef08a', color: 'inherit', borderRadius: 3, padding: '0 1px' }}>{text.slice(i, i + q.length)}</mark>
+        {text.slice(i + q.length)}
+      </>
+    );
+  };
+
+  const pickSuggestion = (c: ClientOverviewRow) => {
+    setSugOpen(false);
+    setSugIdx(-1);
+    openClientPage(c);
+  };
 
   const openClientPage = (
     client: ClientOverviewRow,
@@ -1678,22 +1753,119 @@ export const AdminClientOverviewPanel: React.FC<{
           flexWrap: 'wrap',
         }}
       >
-        <div style={{ position: 'relative', flex: '1 1 240px' }}>
+        <div ref={searchBoxRef} style={{ position: 'relative', flex: '1 1 240px' }}>
           <Search size={15} style={{ position: 'absolute', left: 11, top: '50%', transform: 'translateY(-50%)', color: '#94a3b8' }} />
           <input
             value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            onKeyDown={(e) => e.key === 'Enter' && loadOverview()}
+            onChange={(e) => {
+              setSearch(e.target.value);
+              setSugOpen(true);
+              setSugIdx(-1);
+            }}
+            onFocus={() => search.trim() && setSugOpen(true)}
+            onKeyDown={(e) => {
+              if (e.key === 'ArrowDown' && suggestions.length) {
+                e.preventDefault();
+                setSugOpen(true);
+                setSugIdx((i) => (i + 1) % suggestions.length);
+              } else if (e.key === 'ArrowUp' && suggestions.length) {
+                e.preventDefault();
+                setSugIdx((i) => (i <= 0 ? suggestions.length - 1 : i - 1));
+              } else if (e.key === 'Escape') {
+                setSugOpen(false);
+                setSugIdx(-1);
+              } else if (e.key === 'Enter') {
+                if (sugOpen && sugIdx >= 0 && suggestions[sugIdx]) pickSuggestion(suggestions[sugIdx].c);
+                else {
+                  setSugOpen(false);
+                  loadOverview();
+                }
+              }
+            }}
+            role="combobox"
+            aria-expanded={sugOpen && suggestions.length > 0}
+            aria-autocomplete="list"
+            aria-controls="client-search-suggestions"
+            autoComplete="off"
             placeholder={isDe ? 'Suche: Name, KdNr., StNr., Finanzamt ...' : 'Search: name, client no., tax no., tax office ...'}
             style={{
               width: '100%',
-              padding: '0.5rem 0.75rem 0.5rem 2.1rem',
+              padding: '0.5rem 2.1rem 0.5rem 2.1rem',
               borderRadius: '0.6rem',
               border: '1px solid #cbd5e1',
               background: '#f8fafc',
               fontSize: '0.84rem',
             }}
           />
+          {search && (
+            <button
+              type="button"
+              aria-label={isDe ? 'Suche leeren' : 'Clear search'}
+              onClick={() => {
+                setSearch('');
+                setSugOpen(false);
+                setSugIdx(-1);
+                // reload the full list after clearing
+                setTimeout(() => loadOverview(), 0);
+              }}
+              style={{ position: 'absolute', right: 8, top: '50%', transform: 'translateY(-50%)', border: 'none', background: '#e2e8f0', color: '#475569', borderRadius: 999, width: 20, height: 20, display: 'grid', placeItems: 'center', cursor: 'pointer', padding: 0 }}
+            >
+              <X size={12} />
+            </button>
+          )}
+          {sugOpen && search.trim() && (
+            <div
+              id="client-search-suggestions"
+              role="listbox"
+              style={{ position: 'absolute', left: 0, right: 0, top: 'calc(100% + 6px)', zIndex: 60, background: '#fff', border: '1px solid #e2e8f0', borderRadius: '0.8rem', boxShadow: '0 18px 40px -18px rgba(15,23,42,0.45)', overflow: 'hidden' }}
+            >
+              {suggestions.length === 0 ? (
+                <div style={{ padding: '0.75rem 0.9rem', fontSize: '0.82rem', color: '#64748b' }}>
+                  {isDe ? 'Kein Mandant gefunden – Enter sucht in allen Daten.' : 'No client found – press Enter to search all data.'}
+                </div>
+              ) : (
+                <>
+                  {suggestions.map((s, i) => {
+                    const on = i === sugIdx;
+                    return (
+                      <div
+                        key={s.c.client_id}
+                        role="option"
+                        aria-selected={on}
+                        onMouseEnter={() => setSugIdx(i)}
+                        onMouseDown={(e) => {
+                          e.preventDefault();
+                          pickSuggestion(s.c);
+                        }}
+                        style={{ display: 'flex', alignItems: 'center', gap: '0.7rem', padding: '0.55rem 0.9rem', cursor: 'pointer', background: on ? '#eff6ff' : '#fff', borderTop: i ? '1px solid #f1f5f9' : 'none' }}
+                      >
+                        <span style={{ minWidth: 44, textAlign: 'center', fontSize: '0.75rem', fontWeight: 800, color: '#1d4ed8', background: '#e0e7ff', borderRadius: 999, padding: '0.15rem 0.45rem' }}>
+                          {highlight(String(s.c.client_number || '—'))}
+                        </span>
+                        <span style={{ flex: 1, minWidth: 0 }}>
+                          <span style={{ display: 'block', fontWeight: 700, fontSize: '0.86rem', color: '#0f172a', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                            {highlight(s.c.name || '—')}
+                          </span>
+                          {s.value !== s.c.name && s.value !== String(s.c.client_number) && (
+                            <span style={{ display: 'block', fontSize: '0.75rem', color: '#64748b', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                              {s.field}: {highlight(s.value)}
+                            </span>
+                          )}
+                        </span>
+                        {s.c.status === 'archiv' && (
+                          <span style={{ fontSize: '0.7rem', fontWeight: 700, color: '#92400e', background: '#fef3c7', borderRadius: 999, padding: '0.1rem 0.5rem' }}>{isDe ? 'Archiv' : 'Archived'}</span>
+                        )}
+                        <ChevronRight size={15} color="#94a3b8" />
+                      </div>
+                    );
+                  })}
+                  <div style={{ padding: '0.45rem 0.9rem', fontSize: '0.72rem', color: '#94a3b8', background: '#f8fafc', borderTop: '1px solid #f1f5f9' }}>
+                    {isDe ? '↑ ↓ wählen · Enter öffnen · Esc schließen' : '↑ ↓ choose · Enter open · Esc close'}
+                  </div>
+                </>
+              )}
+            </div>
+          )}
         </div>
 
         <div style={{ display: 'flex', gap: '0.35rem', flexWrap: 'wrap' }}>
