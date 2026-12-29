@@ -157,6 +157,9 @@ export const AdminCrmPanel: React.FC<{
     new Date(Date.now() + 2 * 86400000).toISOString().slice(0, 10)
   );
   const [formAssignee, setFormAssignee] = useState('M. Niazi');
+  // Email recipient: a contact id, or '__other__' for a typed address
+  const [formEmailRecipient, setFormEmailRecipient] = useState('');
+  const [formOtherEmail, setFormOtherEmail] = useState('');
 
   // Contact modal fields
   const [contactName, setContactName] = useState('');
@@ -291,6 +294,12 @@ export const AdminCrmPanel: React.FC<{
     setContactWaConsent(true);
     setApptTitle('');
     setApptDateConfirmed(false);
+    if (type === 'email') {
+      const withEmail = (detail?.contacts || []).filter((ct) => ct.email);
+      const pre = withEmail.find((ct) => ct.id === formContactId) || withEmail[0];
+      setFormEmailRecipient(pre ? pre.id : '__other__');
+      setFormOtherEmail('');
+    }
     setModalType(type);
   };
 
@@ -328,6 +337,28 @@ export const AdminCrmPanel: React.FC<{
           channel: apptChannel,
           assignee: formAssignee,
         };
+      } else if (modalType === 'email') {
+        const other = formEmailRecipient === '__other__';
+        const typed = formOtherEmail.split(/[,;\s]+/).map((x) => x.trim()).filter(Boolean);
+        if (other && (typed.length === 0 || typed.some((x) => !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(x)))) {
+          error(isDe ? 'Bitte eine gültige E-Mail-Adresse eingeben.' : 'Please enter a valid email address.');
+          setSubmitting(false);
+          return;
+        }
+        url = `${API_BASE}/admin/crm/${encodeURIComponent(detail.client_id)}/actions`;
+        body = {
+          channel: 'email',
+          send_email: true,
+          contact_id: other ? undefined : formEmailRecipient || undefined,
+          to: other ? typed.join(', ') : undefined,
+          direction: 'outgoing',
+          title: formTitle,
+          body: formBody || undefined,
+          actor: formAssignee,
+          follow_up: formFollowUpEnabled
+            ? { text: formFollowUpText || formTitle, due_date: formFollowUpDate, assignee: formAssignee }
+            : undefined,
+        };
       } else {
         url = `${API_BASE}/admin/crm/${encodeURIComponent(detail.client_id)}/actions`;
         body = {
@@ -364,8 +395,9 @@ export const AdminCrmPanel: React.FC<{
       }
 
       setDetail(data);
+      const wasEmail = modalType === 'email';
       setModalType(null);
-      success(isDe ? 'Gespeichert' : 'Saved to CRM');
+      success(wasEmail ? (isDe ? 'E-Mail gesendet ✓' : 'Email sent ✓') : (isDe ? 'Gespeichert' : 'Saved to CRM'));
       loadClientList(detail.client_id);
     } catch (err: any) {
       error(err?.message || 'Request failed');
@@ -1421,7 +1453,38 @@ export const AdminCrmPanel: React.FC<{
                 </>
               ) : (
                 <>
-                  {modalType !== 'note' && detail.contacts.length > 0 && (
+                  {modalType === 'email' && (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '0.45rem' }}>
+                      <label style={{ fontSize: '0.75rem', fontWeight: 700, color: '#475569' }}>{isDe ? 'An' : 'To'}</label>
+                      <select
+                        value={formEmailRecipient}
+                        onChange={(e) => setFormEmailRecipient(e.target.value)}
+                        style={{ padding: '0.55rem 0.75rem', borderRadius: 8, border: '1px solid #cbd5e1', fontSize: '0.84rem' }}
+                      >
+                        {detail.contacts.filter((ct) => ct.email).map((ct) => (
+                          <option key={ct.id} value={ct.id}>
+                            {ct.name} ({ct.role}) · {ct.email}
+                          </option>
+                        ))}
+                        <option value="__other__">{isDe ? '✏️ Andere E-Mail-Adresse …' : '✏️ Another email address …'}</option>
+                      </select>
+                      {formEmailRecipient === '__other__' && (
+                        <input
+                          type="text"
+                          inputMode="email"
+                          autoComplete="off"
+                          required
+                          autoFocus
+                          placeholder={isDe ? 'name@firma.de (mehrere mit Komma)' : 'name@company.com (several: comma)'}
+                          value={formOtherEmail}
+                          onChange={(e) => setFormOtherEmail(e.target.value)}
+                          style={{ padding: '0.55rem 0.75rem', borderRadius: 8, border: '1px solid #cbd5e1', fontSize: '0.84rem' }}
+                        />
+                      )}
+                    </div>
+                  )}
+
+                  {modalType !== 'note' && modalType !== 'email' && detail.contacts.length > 0 && (
                     <select value={formContactId} onChange={(e) => setFormContactId(e.target.value)} style={{ padding: '0.55rem 0.75rem', borderRadius: 8, border: '1px solid #cbd5e1', fontSize: '0.84rem' }}>
                       {detail.contacts.map((ct) => (
                         <option key={ct.id} value={ct.id}>
@@ -1466,7 +1529,7 @@ export const AdminCrmPanel: React.FC<{
 
                   {modalType === 'email' && (
                     <textarea
-                      rows={3}
+                      rows={6}
                       placeholder={isDe ? 'Nachricht...' : 'Email text...'}
                       value={formBody}
                       onChange={(e) => setFormBody(e.target.value)}
@@ -1521,7 +1584,11 @@ export const AdminCrmPanel: React.FC<{
                     cursor: waConsentBlocked ? 'not-allowed' : 'pointer',
                   }}
                 >
-                  {submitting ? '...' : (isDe ? 'Speichern' : 'Save')}
+                  {submitting
+                    ? '...'
+                    : modalType === 'email'
+                      ? (isDe ? 'Senden' : 'Send')
+                      : (isDe ? 'Speichern' : 'Save')}
                 </button>
               </div>
             </form>

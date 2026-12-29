@@ -35,6 +35,7 @@ import { tenantService, tenantContext } from './services/tenantService.js';
 import { staffAccessService } from './services/staffAccessService.js';
 import { clientTodoService } from './services/clientTodoService.js';
 import { clientCrmService } from './services/clientCrmService.js';
+import { smtpMailService } from './services/smtpMailService.js';
 import { clientCalendarService } from './services/clientCalendarService.js';
 import { googleCalendarService, GOOGLE_EVENT_PREFIX } from './services/googleCalendarService.js';
 import { driveDeletionWatcher } from './services/driveDeletionWatcher.js';
@@ -7409,7 +7410,42 @@ app.post('/api/admin/crm/:clientId/actions', async (req, res) => {
   try {
     const dossier = await clientOverviewService.getClientDossier(String(req.params.clientId || ''));
     if (!dossier) return res.status(404).json({ ok: false, error: 'Client not found' });
-    const result = await clientCrmService.logAction(dossier, req.body || {});
+    const input = { ...(req.body || {}) };
+    // CRM "Write email" with send_email: really send it (to the chosen contact or another address), then log it.
+    if (input.channel === 'email' && input.send_email) {
+      const subject = String(input.title || '').trim();
+      if (!subject) return res.status(400).json({ ok: false, error: 'Subject is required.' });
+      let recipients: string[] = [];
+      let contactName = '';
+      if (String(input.to || '').trim()) {
+        recipients = smtpMailService.parseEmailList(String(input.to));
+      } else {
+        const crm = await clientCrmService.getClientCrmDetail(dossier);
+        const ct = (crm.contacts || []).find((x: any) => x.id === input.contact_id);
+        if (ct?.email) {
+          recipients = [String(ct.email).trim().toLowerCase()];
+          contactName = ct.name;
+        } else if (!input.contact_id && dossier.email) {
+          recipients = [String(dossier.email).trim().toLowerCase()];
+        }
+      }
+      if (!recipients.length) return res.status(400).json({ ok: false, error: 'No recipient email. Choose a contact with an email or enter another address.' });
+      if (recipients.length > 10) return res.status(400).json({ ok: false, error: 'Max. 10 recipients.' });
+      const bad = recipients.find((r) => !smtpMailService.isValidEmail(r));
+      if (bad) return res.status(400).json({ ok: false, error: `Invalid email: ${bad}` });
+      const sent = await smtpMailService.sendMail({
+        to: recipients,
+        subject,
+        text: String(input.body || ''),
+        replyTo: String(process.env.SMTP_REPLY_TO || (req as any).user?.email || ''),
+      });
+      if (!sent.ok) return res.status(502).json({ ok: false, error: sent.error || 'Email could not be sent' });
+      input.direction = 'outgoing';
+      input.contact_name = contactName ? `${contactName} <${recipients.join(', ')}>` : recipients.join(', ');
+      delete input.to;
+      delete input.send_email;
+    }
+    const result = await clientCrmService.logAction(dossier, input);
     if (!result.ok) return res.status(400).json(result);
     const detail = await clientCrmService.getClientCrmDetail(dossier);
     return res.json(detail);
