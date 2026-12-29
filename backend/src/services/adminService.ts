@@ -4,6 +4,7 @@ import { authService } from './authService.js';
 import { googleDriveService } from './googleDriveService.js';
 import { clientFolderService } from './clientFolderService.js';
 import { revokeAllForUser } from './refreshTokenService.js';
+import { clientPasswordVault } from './clientPasswordVault.js';
 
 export interface UserRecord {
   id: string;
@@ -387,6 +388,7 @@ export const adminService = {
     );
 
     await this.recordAudit(userId, 'PASSWORD_CHANGED', 'AUTH', ip, { first_login: true });
+    await clientPasswordVault.forgetBecauseClientChanged(userId);
     await revokeAllForUser(userId, 'password_changed');
 
     return { success: true };
@@ -432,6 +434,7 @@ export const adminService = {
       [hashedNew, target.id]
     );
     await revokeAllForUser(target.id, 'password_reset_by_admin');
+    await clientPasswordVault.remember(target.id, cleanPass, actorId);
 
     await this.recordAudit(actorId, 'ADMIN_SET_CLIENT_PASSWORD', 'AUTH', ip, {
       target_user_id: target.id,
@@ -519,6 +522,7 @@ export const adminService = {
       [userId, email.trim().toLowerCase(), passHash, role, name.trim(), clientNum, withDrive, options.createdVia || null, currentTenantId()]
     );
     await tenantService.reload().catch(() => {});
+    if (normalizedRole === 'CLIENT') await clientPasswordVault.remember(userId, plainPass.trim(), adminId);
 
     // Record audit log
     await this.recordAudit(adminId, 'USER_CREATED', 'USERS', ip, {
@@ -590,6 +594,9 @@ export const adminService = {
     if (res.rows.length === 0) return null;
     if (updates.is_active === false || (updates.password && updates.password.trim()) || updates.role !== undefined || updates.email !== undefined) {
       await revokeAllForUser(id, 'user_updated');
+    }
+    if (updates.password && updates.password.trim() && res.rows[0].role === 'CLIENT') {
+      await clientPasswordVault.remember(id, updates.password.trim(), adminId);
     }
 
     await this.recordAudit(adminId, 'USER_UPDATED', 'USERS', ip, {

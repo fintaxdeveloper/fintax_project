@@ -270,6 +270,9 @@ export const AdminClientOverviewPanel: React.FC<{
   const [savingPassword, setSavingPassword] = useState(false);
   const [savedPasswordsByClient, setSavedPasswordsByClient] = useState<Record<string, string>>({});
   const [showLoginPassword, setShowLoginPassword] = useState(false);
+  useEffect(() => {
+    setShowLoginPassword(false);
+  }, [selectedClient?.client_id]);
 
   const loadOverview = async () => {
     setLoading(true);
@@ -1281,16 +1284,44 @@ export const AdminClientOverviewPanel: React.FC<{
                     </code>
                     <button
                       type="button"
-                      onClick={() => {
-                        if (!savedPasswordsByClient[c.client_id]) {
-                          error(
-                            isDe
-                              ? 'Das Passwort ist verschlüsselt gespeichert und kann nicht angezeigt werden. Über „Mandant bearbeiten" ein neues setzen – dann ist es hier sichtbar.'
-                              : 'The password is stored encrypted and cannot be shown. Set a new one via "Edit client" – then you can see it here.'
-                          );
+                      onClick={async () => {
+                        if (showLoginPassword) {
+                          setShowLoginPassword(false);
                           return;
                         }
-                        setShowLoginPassword((v) => !v);
+                        if (savedPasswordsByClient[c.client_id]) {
+                          setShowLoginPassword(true);
+                          return;
+                        }
+                        try {
+                          const res = await fetch(`${API_BASE}/admin/clients/${encodeURIComponent(c.client_id)}/password`, {
+                            headers: token ? { Authorization: `Bearer ${token}` } : {},
+                          });
+                          const data = await res.json().catch(() => ({}));
+                          if (res.ok && data.ok && data.password) {
+                            setSavedPasswordsByClient((prev) => ({ ...prev, [c.client_id]: data.password }));
+                            setShowLoginPassword(true);
+                            return;
+                          }
+                          const reason = String(data.reason || '');
+                          error(
+                            reason === 'client_changed'
+                              ? (isDe
+                                  ? 'Der Mandant hat sein eigenes Passwort gesetzt – dieses wird nicht lesbar gespeichert. Über „Mandant bearbeiten" können Sie ein neues setzen.'
+                                  : 'The client set his own password – it is not stored in readable form. You can set a new one via "Edit client".')
+                              : reason === 'no_key'
+                                ? (isDe
+                                    ? 'Passwort-Anzeige ist auf dem Server noch nicht eingerichtet (CLIENT_PASSWORD_KEY fehlt).'
+                                    : 'Password view is not set up on the server yet (CLIENT_PASSWORD_KEY missing).')
+                                : reason === 'not_stored'
+                                  ? (isDe
+                                      ? 'Für diesen Mandanten ist noch kein Passwort gespeichert (vor dieser Funktion gesetzt). Über „Mandant bearbeiten" ein neues setzen – danach ist es jederzeit sichtbar.'
+                                      : 'No password stored for this client yet (it was set before this feature). Set a new one via "Edit client" – after that you can always view it.')
+                                  : (data.error || (isDe ? 'Passwort konnte nicht geladen werden.' : 'Could not load the password.'))
+                          );
+                        } catch {
+                          error(isDe ? 'Verbindungsfehler' : 'Connection error');
+                        }
                       }}
                       aria-label={showLoginPassword ? (isDe ? 'Passwort verbergen' : 'Hide password') : (isDe ? 'Passwort anzeigen' : 'Show password')}
                       title={showLoginPassword ? (isDe ? 'Verbergen' : 'Hide') : (isDe ? 'Anzeigen' : 'Show')}

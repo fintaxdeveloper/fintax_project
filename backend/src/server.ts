@@ -36,6 +36,7 @@ import { staffAccessService } from './services/staffAccessService.js';
 import { clientTodoService } from './services/clientTodoService.js';
 import { clientCrmService } from './services/clientCrmService.js';
 import { smtpMailService } from './services/smtpMailService.js';
+import { clientPasswordVault } from './services/clientPasswordVault.js';
 import { clientCalendarService } from './services/clientCalendarService.js';
 import { googleCalendarService, GOOGLE_EVENT_PREFIX } from './services/googleCalendarService.js';
 import { driveDeletionWatcher } from './services/driveDeletionWatcher.js';
@@ -782,6 +783,28 @@ app.post('/api/auth/forgot-password/reset', (_req, res) => {
     success: false,
     error: 'Only your administrator can reset your password. Please contact FinTax.',
   });
+});
+
+// GET /api/admin/clients/:clientId/password - Admin-only: show the password the admin last set (encrypted vault, audit-logged)
+app.get('/api/admin/clients/:clientId/password', requireAuth, requireRole('ADMIN'), async (req: AuthenticatedRequest, res) => {
+  try {
+    const clientId = String(req.params.clientId || '').trim();
+    const dossier = await clientOverviewService.getClientDossier(clientId);
+    const u = await pool.query(
+      `SELECT id FROM users WHERE role = 'CLIENT' AND (id = $1 OR ($2 <> '' AND TRIM(COALESCE(client_number, '')) = $2)) LIMIT 1`,
+      [clientId, String(dossier?.client_number || '').trim()]
+    );
+    const userId = u.rows[0]?.id;
+    if (!userId) return res.status(404).json({ ok: false, reason: 'no_login', error: 'Client login not found.' });
+    const result = await clientPasswordVault.reveal(userId);
+    if (result.ok) {
+      const ip = req.ip || req.socket.remoteAddress || '127.0.0.1';
+      await adminService.recordAudit(req.user?.id || 'admin', 'CLIENT_PASSWORD_VIEWED', 'AUTH', ip, { target_user_id: userId });
+    }
+    return res.json(result);
+  } catch (err: any) {
+    return res.status(500).json({ ok: false, error: err?.message || 'Failed to read password' });
+  }
 });
 
 // POST /api/admin/clients/:clientId/password - Admin-only client password change

@@ -2,6 +2,7 @@ import crypto from 'crypto';
 import dotenv from 'dotenv';
 import { Request, Response, NextFunction } from 'express';
 import { pool } from './pgClient.js';
+import { clientPasswordVault } from './clientPasswordVault.js';
 
 dotenv.config();
 
@@ -504,6 +505,7 @@ export const authService = {
       'UPDATE users SET password_hash = $1, first_login_done = TRUE WHERE id = $2',
       [hashed, session.userId]
     );
+    await clientPasswordVault.forgetBecauseClientChanged(session.userId);
 
     try {
       await pool.query(
