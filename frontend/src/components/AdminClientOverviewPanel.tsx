@@ -261,7 +261,9 @@ export const AdminClientOverviewPanel: React.FC<{
   const [editForm, setEditForm] = useState({
     name: '', email: '', legal_form: '', industry: '', street: '', zip_city: '',
     phone: '', tax_office: '', tax_number: '', founded_date: '', team_member: '',
+    password: '',
   });
+  const [showEditPassword, setShowEditPassword] = useState(false);
   const [newClientPassword, setNewClientPassword] = useState('');
   const [savingPassword, setSavingPassword] = useState(false);
   const [savedPasswordsByClient, setSavedPasswordsByClient] = useState<Record<string, string>>({});
@@ -691,7 +693,9 @@ export const AdminClientOverviewPanel: React.FC<{
       tax_number: cl.tax_number || '',
       founded_date: cl.founded_date || '',
       team_member: cl.team_member || '',
+      password: '',
     });
+    setShowEditPassword(false);
     setEditOpen(true);
   };
 
@@ -703,6 +707,11 @@ export const AdminClientOverviewPanel: React.FC<{
     }
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(f.email.trim())) {
       error(isDe ? 'Bitte eine gültige E-Mail (Login) eingeben.' : 'Please enter a valid email (login).');
+      return;
+    }
+    const newPass = f.password.trim();
+    if (newPass && newPass.length < 6) {
+      error(isDe ? 'Neues Passwort: mindestens 6 Zeichen.' : 'New password: at least 6 characters.');
       return;
     }
     setSavingEdit(true);
@@ -726,8 +735,37 @@ export const AdminClientOverviewPanel: React.FC<{
       'edit_client',
       isDe ? 'Mandant gespeichert' : 'Client updated'
     );
+    if (!ok) {
+      setSavingEdit(false);
+      return;
+    }
+    if (newPass && selectedClient) {
+      const target = selectedClient;
+      try {
+        const res = await fetch(`${API_BASE}/admin/clients/${encodeURIComponent(target.client_id)}/password`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          },
+          body: JSON.stringify({ newPassword: newPass, clientNumber: target.client_number, email: f.email.trim() }),
+        });
+        const data = await res.json();
+        if (!res.ok || !data.ok) {
+          error(data.error || (isDe ? 'Passwort konnte nicht geändert werden' : 'Failed to update password'));
+          setSavingEdit(false);
+          return;
+        }
+        setSavedPasswordsByClient((prev) => ({ ...prev, [target.client_id]: newPass }));
+        success(isDe ? 'Passwort geändert' : 'Password updated');
+      } catch {
+        error(isDe ? 'Verbindungsfehler (Passwort)' : 'Connection error (password)');
+        setSavingEdit(false);
+        return;
+      }
+    }
     setSavingEdit(false);
-    if (ok) setEditOpen(false);
+    setEditOpen(false);
   };
 
   const handleDeleteClient = async () => {
@@ -851,6 +889,25 @@ export const AdminClientOverviewPanel: React.FC<{
                       </select></label>
                     <label><span style={lbl}>{isDe ? 'Mandanten-Nr.' : 'Client no.'}</span>
                       <input value={c.client_number} disabled style={{ ...inp, background: '#f1f5f9', color: '#64748b' }} /></label>
+                    <label style={{ gridColumn: '1 / -1' }}><span style={lbl}>{isDe ? 'Neues Passwort (optional, mind. 6 Zeichen)' : 'New password (optional, min. 6 characters)'}</span>
+                      <span style={{ position: 'relative', display: 'block' }}>
+                        <input
+                          type={showEditPassword ? 'text' : 'password'}
+                          value={editForm.password}
+                          onChange={set('password')}
+                          autoComplete="new-password"
+                          placeholder={isDe ? 'Leer lassen = Passwort bleibt gleich' : 'Leave empty to keep the current password'}
+                          style={{ ...inp, paddingRight: '2.4rem' }}
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowEditPassword((v) => !v)}
+                          aria-label={showEditPassword ? (isDe ? 'Verbergen' : 'Hide') : (isDe ? 'Anzeigen' : 'Show')}
+                          style={{ position: 'absolute', right: 6, top: '50%', transform: 'translateY(-50%)', border: 'none', background: 'transparent', cursor: 'pointer', fontSize: '0.9rem' }}
+                        >
+                          {showEditPassword ? '🙈' : '👁'}
+                        </button>
+                      </span></label>
                   </div>
                 );
               })()}
@@ -1220,27 +1277,6 @@ export const AdminClientOverviewPanel: React.FC<{
                       {savedPasswordsByClient[c.client_id] || '••••••••'}
                     </code>
                   </span>
-                  )}
-                  {isAdmin && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setPasswordTarget(c);
-                        setNewClientPassword('');
-                      }}
-                      style={{
-                        padding: '2px 8px',
-                        borderRadius: 6,
-                        border: '1px solid #cbd5e1',
-                        background: '#ffffff',
-                        color: '#1d4ed8',
-                        fontSize: '0.72rem',
-                        fontWeight: 800,
-                        cursor: 'pointer',
-                      }}
-                    >
-                      {isDe ? 'Passwort ändern' : 'Change password'}
-                    </button>
                   )}
                   {isAdmin && (
                     <button
