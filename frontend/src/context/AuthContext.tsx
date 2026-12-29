@@ -65,13 +65,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return localStorage.getItem('fintax_token');
   });
 
-  const [activePortal, setActivePortal] = useState<UserRole>(() => {
-    return (user?.role as UserRole) || 'STAFF';
-  });
+  // Staff work in the admin portal (same screens, only the clients assigned to them).
+  const portalOfRole = (role?: UserRole | null): UserRole => (role === 'STAFF' ? 'ADMIN' : (role as UserRole) || 'ADMIN');
+
+  const [activePortal, setActivePortal] = useState<UserRole>(() => portalOfRole(user?.role as UserRole));
 
   useEffect(() => {
     if (user?.role) {
-      setActivePortal(user.role);
+      setActivePortal(portalOfRole(user.role));
     }
   }, [user]);
 
@@ -106,7 +107,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       // Direct client login
       setUser(data.user);
       setToken(data.token);
-      setActivePortal(data.user.role);
+      setActivePortal(portalOfRole(data.user.role));
       storeSession({ token: data.token, refresh_token: data.refresh_token, user: data.user });
 
       return { success: true, requires2FA: false };
@@ -130,7 +131,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
       setUser(data.user);
       setToken(data.token);
-      setActivePortal(data.user.role);
+      setActivePortal(portalOfRole(data.user.role));
       storeSession({ token: data.token, refresh_token: data.refresh_token, user: data.user });
 
       return { success: true };
@@ -286,7 +287,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const switchPortal = (portal: UserRole) => {
-    setActivePortal(portal);
+    // the old staff console is gone: staff always land in the admin portal
+    setActivePortal(portal === 'STAFF' ? 'ADMIN' : portal);
   };
 
   return (

@@ -2277,7 +2277,27 @@ function MainAppContent() {
       {/* ── NATIVE-STYLE MOBILE BOTTOM NAVIGATION BAR (≤ 768px) ── */}
       {user && !clientAppMode && (
         <nav className="fintax-mobile-bottom-nav" aria-label="Mobile Navigation">
-          {activePortal === 'ADMIN' && (
+          {activePortal === 'ADMIN' && user.role === 'STAFF' && (
+            <>
+              <button
+                type="button"
+                className={`fintax-bottom-nav-item ${adminNavTab === 'CLIENT_OVERVIEW' ? 'active' : ''}`}
+                onClick={() => setAdminNavTab('CLIENT_OVERVIEW')}
+              >
+                <Users size={20} />
+                <span>{lang === 'de' ? 'Mandanten' : 'Clients'}</span>
+              </button>
+              <button
+                type="button"
+                className={`fintax-bottom-nav-item ${adminNavTab === 'FOLDERS' ? 'active' : ''}`}
+                onClick={() => setAdminNavTab('FOLDERS')}
+              >
+                <FolderTree size={20} />
+                <span>{lang === 'de' ? 'Ordner' : 'Folders'}</span>
+              </button>
+            </>
+          )}
+          {activePortal === 'ADMIN' && user.role !== 'STAFF' && (
             <>
               <button
                 type="button"

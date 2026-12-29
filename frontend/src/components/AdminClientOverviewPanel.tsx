@@ -617,6 +617,7 @@ export const AdminClientOverviewPanel: React.FC<{
           zip_city: newZipCity.trim(),
           tax_office: newTaxOffice.trim(),
           team_member: newTeam,
+          team_user_id: teamUsers.find((t) => t.name === newTeam)?.id || undefined,
           email: newEmail.trim(),
           password: newPassword,
         }),
@@ -1053,12 +1054,14 @@ export const AdminClientOverviewPanel: React.FC<{
                     <strong style={{ color: '#0f172a' }}>Email:</strong> {c.email || '—'}
                   </span>
                   <span style={{ color: '#cbd5e1' }}>•</span>
+                  {isAdmin && (
                   <span>
                     <strong style={{ color: '#0f172a' }}>{isDe ? 'Passwort:' : 'Password:'}</strong>{' '}
                     <code style={{ background: '#f1f5f9', padding: '1px 6px', borderRadius: 4, fontSize: '0.78rem' }}>
                       {savedPasswordsByClient[c.client_id] || '••••••••'}
                     </code>
                   </span>
+                  )}
                   {isAdmin && (
                     <button
                       type="button"
@@ -1269,6 +1272,7 @@ export const AdminClientOverviewPanel: React.FC<{
                 )}
               </button>
 
+              {isAdmin && (
               <div style={{ marginLeft: 'auto', display: 'inline-flex', alignItems: 'center', gap: '0.4rem' }}>
                 <span style={{ fontSize: '0.74rem', color: '#b45309', fontWeight: 700, display: 'inline-flex', alignItems: 'center', gap: 3 }}>
                   <Lock size={12} /> Admin:
@@ -1309,6 +1313,7 @@ export const AdminClientOverviewPanel: React.FC<{
                   {isDe ? 'Mandant löschen' : 'Delete client'}
                 </button>
               </div>
+              )}
             </div>
           </div>
         </div>
@@ -1915,6 +1920,7 @@ export const AdminClientOverviewPanel: React.FC<{
           <RefreshCw size={15} color="#475569" />
         </button>
 
+        {isAdmin && (
         <button
           type="button"
           onClick={() => setNewModalOpen(true)}
@@ -1935,6 +1941,7 @@ export const AdminClientOverviewPanel: React.FC<{
           <Plus size={16} />
           {isDe ? 'Neuer Mandant' : 'New client'}
         </button>
+        )}
       </div>
 
       {/* 3. Main 10-Column Matrix Table */}
@@ -2343,6 +2350,7 @@ export const AdminClientOverviewPanel: React.FC<{
                       ({ac.legal_form} · {ac.progress}%)
                     </span>
                   </div>
+                  {isAdmin && (
                   <button
                     type="button"
                     onClick={() => handleToggleArchive(ac, false)}
@@ -2363,6 +2371,7 @@ export const AdminClientOverviewPanel: React.FC<{
                     <RotateCcw size={13} />
                     {isDe ? 'Reaktivieren' : 'Reactivate'}
                   </button>
+                  )}
                 </div>
               ))
             )}

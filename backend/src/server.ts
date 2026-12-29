@@ -32,6 +32,7 @@ import { companyMasterDataService } from './services/companyMasterDataService.js
 import { clientOverviewService } from './services/clientOverviewService.js';
 import { clientImportService } from './services/clientImportService.js';
 import { tenantService, tenantContext } from './services/tenantService.js';
+import { staffAccessService } from './services/staffAccessService.js';
 import { clientTodoService } from './services/clientTodoService.js';
 import { clientCrmService } from './services/clientCrmService.js';
 import { clientCalendarService } from './services/clientCalendarService.js';
@@ -167,8 +168,32 @@ app.use('/api', (req: AuthenticatedRequest, res, next) => {
   return requireAuth(req, res, next);
 });
 
-// Admin RBAC Guard: all /api/admin/* endpoints require ADMIN role
-app.use('/api/admin', requireRole('ADMIN'));
+// Admin RBAC Guard: /api/admin/* is for ADMIN and STAFF. Staff work in the same portal as the admin,
+// but only on the clients assigned to them (see the access guard below) and without these admin tasks:
+app.use('/api/admin', requireRole('ADMIN', 'STAFF'));
+const ADMIN_ONLY_FOR_STAFF: Array<{ method?: string; re: RegExp }> = [
+  { re: /^\/users\/.+/ }, // user management (staff may only read the team list, see GET /api/admin/users)
+  { method: 'POST', re: /^\/users\/?$/ },
+  { method: 'PUT', re: /^\/users\/?$/ },
+  { method: 'PATCH', re: /^\/users\/?$/ },
+  { method: 'DELETE', re: /^\/users\/?$/ },
+  { re: /^\/assignments(\/|$)/ }, // who sees which client
+  { re: /^\/client-import(\/|$)/ }, // client import center
+  { method: 'POST', re: /^\/client-overview\/?$/ }, // + New client
+  { method: 'DELETE', re: /^\/client-overview\/[^/]+\/?$/ }, // delete client
+  { re: /^\/client-overview\/[^/]+\/archive\/?$/ }, // archive / restore client
+  { re: /^\/client-overview-settings(\/|$)/ },
+  { re: /^\/clients\/[^/]+\/password\/?$/ }, // client password
+  { re: /^\/deletion-requests(\/|$)/ },
+  { re: /^\/audit-logs(\/|$)/ },
+  { re: /^\/backups(\/|$)/ },
+];
+app.use('/api/admin', (req: AuthenticatedRequest, res, next) => {
+  if (req.user?.role !== 'STAFF') return next();
+  const blocked = ADMIN_ONLY_FOR_STAFF.some((r) => (!r.method || r.method === req.method) && r.re.test(req.path));
+  if (blocked) return res.status(403).json({ ok: false, error: 'Only the admin can do this.' });
+  next();
+});
 
 // Super admin: only its own portal (list / create admins) – never client data.
 app.use('/api', (req: AuthenticatedRequest, res, next) => {
@@ -187,7 +212,10 @@ const canAccessClient = (req: AuthenticatedRequest, targetClientId?: string | nu
   if (!req.user) return false;
   if (req.user.role === 'ADMIN' || req.user.role === 'STAFF') {
     if (!targetClientId) return true;
-    return tenantService.clientInTenant(requestTenant(req), String(targetClientId));
+    if (!tenantService.clientInTenant(requestTenant(req), String(targetClientId))) return false;
+    // staff: only the clients the admin assigned to them
+    if (req.user.role === 'STAFF') return staffAccessService.staffMaySee(req.user.id, String(targetClientId));
+    return true;
   }
   if (req.user.role === 'SUPERADMIN') return false;
   if (!targetClientId) return false;
@@ -202,16 +230,100 @@ app.use('/api', (req: AuthenticatedRequest, res, next) => {
   const named = [req.query?.client_id, req.query?.clientId, req.body?.client_id, req.body?.clientId]
     .map((v) => (typeof v === 'string' ? v.trim() : ''))
     .filter(Boolean);
+  const isStaff = role === 'STAFF';
   for (const cid of named) {
-    if (cid !== 'all' && !tenantService.clientInTenant(tenantId, cid)) {
+    if (cid === 'all') {
+      if (isStaff) return res.status(403).json({ error: 'Zugriff verweigert (only your assigned clients).' });
+      continue;
+    }
+    if (!tenantService.clientInTenant(tenantId, cid)) {
       return res.status(403).json({ error: 'Zugriff verweigert (client of another admin).' });
     }
+    if (isStaff && !staffAccessService.staffMaySee(req.user!.id, cid)) {
+      return res.status(403).json({ error: 'Zugriff verweigert (client not assigned to you).' });
+    }
   }
-  // Lists in the answer: drop entries of other admins' clients.
+  // Lists in the answer: drop entries of other admins' clients (staff: of clients not assigned to them).
   const originalJson = res.json.bind(res);
-  (res as any).json = (body: any) => originalJson(tenantService.scrub(tenantId, body));
+  if (isStaff) {
+    const staffId = req.user!.id;
+    const allowed = (cid: string) => tenantService.clientInTenant(tenantId, cid) && staffAccessService.staffMaySee(staffId, cid);
+    (res as any).json = (body: any) => {
+      // a single record of a client that is not assigned: answer "not found"
+      const one = body && typeof body === 'object' && !Array.isArray(body) ? body : null;
+      const inner = one && [one, one.item, one.data, one.record, one.event, one.letter, one.contract, one.client, one.invoice].find(
+        (x: any) => x && typeof x === 'object' && !Array.isArray(x) && (x.client_id || x.clientId)
+      );
+      const cid = inner ? String(inner.client_id || inner.clientId) : '';
+      if (cid && !allowed(cid)) {
+        res.status(404);
+        return originalJson({ ok: false, error: 'Not found.' });
+      }
+      return originalJson(tenantService.scrubWith(allowed, body));
+    };
+  } else {
+    (res as any).json = (body: any) => originalJson(tenantService.scrub(tenantId, body));
+  }
   // New accounts created in this request belong to this admin.
   tenantContext.run({ tenantId }, () => next());
+});
+
+// Staff: routes that name a record (not a client) – look up the record's client first.
+// Client-side routes that staff never need are closed for staff.
+const STAFF_CLOSED: RegExp[] = [
+  /^\/bank-statements\/[^/]+/,
+  /^\/bank-accounts\/[^/]+/,
+  /^\/bank\/questions\//,
+  /^\/master-data\/item\//,
+  /^\/payroll\/(employees|submissions|queries|payslip-files)\//,
+  /^\/contracts\/(queries\/)?[^/]+/,
+  /^\/assistant\/job\//,
+  /^\/cash-entries\/scan-job\//,
+];
+async function staffRecordClients(p: string): Promise<string[] | null> {
+  let m: RegExpMatchArray | null;
+  if ((m = p.match(/^\/admin\/contracts-queue\/([^/]+)/))) {
+    const item = (await adminContractsQueueService.loadAllItems()).find((x: any) => x.id === m![1]);
+    return item ? [String(item.client_id || '')] : [];
+  }
+  if ((m = p.match(/^\/admin\/correspondence-queue\/([^/]+)/)) || (m = p.match(/^\/correspondence\/([^/]+)/))) {
+    const id = m[1].startsWith('corr_real_') ? m[1].slice('corr_real_'.length) : m[1];
+    if (id === 'upload') return null; // POST /correspondence/upload names its client in the body
+    const letter: any = await correspondenceService.getById(id);
+    return letter ? [String(letter.client_id || '')] : [];
+  }
+  if ((m = p.match(/^\/admin\/calendar\/([^/]+)/))) {
+    const ev: any = (await clientCalendarService.loadAllEvents()).find((x: any) => x.id === m![1]);
+    if (!ev) return [];
+    const ids = [ev.client_id, ...((ev.clients || []) as any[]).map((c) => c?.client_id)].filter(Boolean).map(String);
+    return ids.length ? ids : null; // team appointment without a client: allowed
+  }
+  if ((m = p.match(/^\/admin\/payment-notices\/([^/]+)/))) {
+    const r = await pool.query(`SELECT client_id FROM fintax_payment_notices WHERE id = $1`, [m[1]]);
+    return r.rows[0] ? [String(r.rows[0].client_id || '')] : [];
+  }
+  return null;
+}
+app.use('/api', async (req: AuthenticatedRequest, res, next) => {
+  if (req.user?.role !== 'STAFF') return next();
+  try {
+    const p = req.path;
+    if (STAFF_CLOSED.some((re) => re.test(p))) return res.status(403).json({ error: 'Not available for staff.' });
+    // a cash entry is changed only together with its client
+    if (/^\/cash-entries\/[^/]+\/?$/.test(p) && !(req.query?.client_id || req.body?.client_id)) {
+      return res.status(400).json({ error: 'client_id is required.' });
+    }
+    const owners = await staffRecordClients(p);
+    if (owners !== null) {
+      if (!owners.length || owners.some((cid) => !cid || !canAccessClient(req, cid))) {
+        return res.status(404).json({ ok: false, error: 'Not found.' });
+      }
+    }
+  } catch (err: any) {
+    console.error('[StaffAccess] record check failed:', err?.message || err);
+    return res.status(500).json({ error: 'Access check failed.' });
+  }
+  next();
 });
 
 // Every route with :clientId checks the client belongs to the caller's admin.
@@ -750,6 +862,10 @@ app.post('/api/bank-statements/upload', upload.single('statement'), async (req, 
       return res.status(403).json({ error: 'Zugriff verweigert: fremde Mandanten-ID.' });
     }
     const clientId = authReq.user?.role === 'CLIENT' ? authReq.user.id : (requestedClientId || 'user_qa24_704');
+    if (authReq.user?.role !== 'CLIENT' && !canAccessClient(authReq, clientId)) {
+      if (req.file?.path) fs.promises.unlink(req.file.path).catch(() => {});
+      return res.status(403).json({ error: 'Zugriff verweigert (client not assigned to you).' });
+    }
     const docId = uuidv4();
 
     // Create document record
@@ -3335,6 +3451,10 @@ app.post('/api/documents/upload', upload.single('document'), async (req, res) =>
       return res.status(403).json({ error: 'Zugriff verweigert: fremde Mandanten-ID.' });
     }
     const clientId = authReq.user?.role === 'CLIENT' ? authReq.user.id : (requestedClientId || 'user_qa24_704');
+    if (authReq.user?.role !== 'CLIENT' && !canAccessClient(authReq, clientId)) {
+      if (req.file?.path) fs.promises.unlink(req.file.path).catch(() => {});
+      return res.status(403).json({ error: 'Zugriff verweigert (client not assigned to you).' });
+    }
     const category = (req.body.category || '01_FiBu') as any;
     const notes = req.body.notes || '';
     let subTypes: string[] = [];
@@ -4462,6 +4582,25 @@ app.post('/api/documents/upload', upload.single('document'), async (req, res) =>
 // --- CLIENT FOLDER STRUCTURE ENDPOINTS (Shared with me > _INBOX > 01_Clients) ---
 // GET /api/storage/clients - List all client folder names in 01_Clients
 // Which admin (tenant) a client folder in 01_Clients belongs to; unknown folders -> main admin.
+/** Folder name -> client user id (for the staff check). */
+async function folderClientMap(): Promise<Map<string, string>> {
+  const out = new Map<string, string>();
+  const map: Record<string, string> = (clientFolderService as any).clientIdToFolderName || {};
+  for (const [id, folder] of Object.entries(map)) out.set(String(folder), String(id));
+  try {
+    const r = await pool.query(`SELECT id, name, COALESCE(client_number, '') AS client_number FROM users WHERE role = 'CLIENT'`);
+    for (const u of r.rows) {
+      const clean = clientFolderService.sanitizeFolderName(String(u.name || ''));
+      const num = String(u.client_number || '').trim();
+      const folder = num && !clean.startsWith(`${num}_`) ? `${num}_${clean}` : clean;
+      if (folder && !out.has(folder)) out.set(folder, String(u.id));
+    }
+  } catch {
+    // DB not reachable: only the saved folder map is used
+  }
+  return out;
+}
+
 async function folderTenantMap(): Promise<Map<string, string | null>> {
   const out = new Map<string, string | null>();
   const map: Record<string, string> = (clientFolderService as any).clientIdToFolderName || {};
@@ -4495,6 +4634,13 @@ app.get('/api/storage/clients', async (req: AuthenticatedRequest, res) => {
       const main = tenantService.defaultTenant();
       clients = clients.filter((f) => (owners.has(f) ? owners.get(f) : main) === tenantId);
     }
+    if (req.user?.role === 'STAFF') {
+      const byFolder = await folderClientMap();
+      clients = clients.filter((f) => {
+        const cid = byFolder.get(f);
+        return Boolean(cid && canAccessClient(req, cid));
+      });
+    }
     res.json(clients);
   } catch (err: any) {
     res.status(500).json({ error: err.message });
@@ -4507,7 +4653,7 @@ app.get('/api/storage/inbox-tree', async (req: AuthenticatedRequest, res) => {
     const clientId = req.query.client_id as string | undefined;
     // the whole tree (all clients) only for the main admin's team; others name their client
     const treeTenant = requestTenant(req);
-    if (!clientId && treeTenant && treeTenant !== tenantService.defaultTenant()) {
+    if (!clientId && treeTenant && (treeTenant !== tenantService.defaultTenant() || req.user?.role === 'STAFF')) {
       return res.status(400).json({ error: 'client_id is required.' });
     }
     if (clientId && clientId.startsWith('user_')) {
@@ -4567,6 +4713,11 @@ app.get('/api/storage/download', async (req: AuthenticatedRequest, res) => {
         const owners = await folderTenantMap();
         const owner = owners.has(folder) ? owners.get(folder) : tenantService.defaultTenant();
         if (owner !== dlTenant) return res.status(403).json({ error: 'Zugriff verweigert: fremder Mandantenordner.' });
+      }
+      if (req.user?.role === 'STAFF') {
+        // staff: only files in the folder of an assigned client
+        const cid = folder ? (await folderClientMap()).get(folder) : undefined;
+        if (!cid || !canAccessClient(req, cid)) return res.status(403).json({ error: 'Zugriff verweigert: Mandant nicht zugewiesen.' });
       }
     }
     const vaultRoot = clientFolderService.getVaultRootDir();
@@ -6910,7 +7061,9 @@ app.get('/api/admin/client-overview', async (req, res) => {
     const filter = (req.query.filter ? String(req.query.filter) : 'all') as 'all' | 'complete' | 'in_progress' | 'open';
     const sortBy = (req.query.sortBy ? String(req.query.sortBy) : 'client_number') as 'client_number' | 'name' | 'progress';
     const sortDir = (req.query.sortDir ? String(req.query.sortDir) : 'asc') as 'asc' | 'desc';
-    const data = await clientOverviewService.getOverview({ search, filter, sortBy, sortDir, tenantId: requestTenant(req as AuthenticatedRequest) });
+    const ar = req as AuthenticatedRequest;
+    const allowClient = ar.user?.role === 'STAFF' ? (cid: string) => canAccessClient(ar, cid) : undefined;
+    const data = await clientOverviewService.getOverview({ search, filter, sortBy, sortDir, tenantId: requestTenant(ar), allowClient });
     return res.json(data);
   } catch (err: any) {
     console.error('[GET /api/admin/client-overview] Error:', err);
@@ -6925,6 +7078,21 @@ app.post('/api/admin/client-overview', async (req: AuthenticatedRequest, res) =>
     const result = await clientOverviewService.createNewClient(req.body || {}, { adminId: req.user?.id, ip });
     if (!result.ok) {
       return res.status(400).json(result);
+    }
+    // "Team" chosen in the form: a staff member of this office gets the new client assigned
+    const teamUserId = String(req.body?.team_user_id || '').trim();
+    const newClientId = String((result as any).client?.client_id || (result as any).client_id || '').trim();
+    if (teamUserId && newClientId) {
+      try {
+        await tenantService.reload();
+        const mine = tenantService.usersOfTenant(requestTenant(req));
+        if (mine.has(teamUserId) && tenantService.roleOf(teamUserId) === 'STAFF' && mine.has(newClientId)) {
+          await adminService.assignStaff(teamUserId, newClientId, req.user?.id || 'admin', ip);
+          await staffAccessService.reload();
+        }
+      } catch (assignErr: any) {
+        console.warn('[New client] staff assignment failed:', assignErr?.message || assignErr);
+      }
     }
     return res.status(201).json(result);
   } catch (err: any) {
@@ -8478,6 +8646,14 @@ app.get('/api/admin/users', async (req: AuthenticatedRequest, res) => {
   try {
     const mine = tenantService.usersOfTenant(requestTenant(req));
     const users = (await adminService.listUsers()).filter((u: any) => mine.has(String(u.id)));
+    if (req.user?.role === 'STAFF') {
+      // staff: only the team (for "assigned to" lists), no client accounts, no login details
+      return res.json(
+        users
+          .filter((u: any) => String(u.role || '').toUpperCase() !== 'CLIENT')
+          .map((u: any) => ({ id: u.id, name: u.name, email: u.email, role: u.role, is_active: u.is_active, created_via: u.created_via }))
+      );
+    }
     return res.json(users);
   } catch (err: any) {
     return res.status(500).json({ error: err.message });
@@ -8599,9 +8775,12 @@ app.delete('/api/admin/users/:id', async (req: AuthenticatedRequest, res) => {
 });
 
 // GET /api/admin/assignments - Staff to Client assignment matrix
-app.get('/api/admin/assignments', async (_req, res) => {
+app.get('/api/admin/assignments', async (req: AuthenticatedRequest, res) => {
   try {
-    const assignments = await adminService.listStaffAssignments();
+    const mine = tenantService.usersOfTenant(requestTenant(req));
+    const assignments = (await adminService.listStaffAssignments()).filter(
+      (a: any) => mine.has(String(a.staff_user_id)) && mine.has(String(a.client_user_id))
+    );
     return res.json(assignments);
   } catch (err: any) {
     return res.status(500).json({ error: err.message });
@@ -8609,14 +8788,22 @@ app.get('/api/admin/assignments', async (_req, res) => {
 });
 
 // POST /api/admin/assignments - Assign client to staff accountant
-app.post('/api/admin/assignments', async (req, res) => {
+app.post('/api/admin/assignments', async (req: AuthenticatedRequest, res) => {
   try {
     const { staff_user_id, client_user_id } = req.body;
     if (!staff_user_id || !client_user_id) {
       return res.status(400).json({ error: 'staff_user_id und client_user_id erforderlich.' });
     }
+    const mine = tenantService.usersOfTenant(requestTenant(req));
+    if (!mine.has(String(staff_user_id)) || tenantService.roleOf(String(staff_user_id)) !== 'STAFF') {
+      return res.status(400).json({ error: 'Only a staff member of your office can be assigned.' });
+    }
+    if (!mine.has(String(client_user_id)) || tenantService.roleOf(String(client_user_id)) !== 'CLIENT') {
+      return res.status(400).json({ error: 'Client not found.' });
+    }
     const ip = req.ip || req.socket.remoteAddress || '127.0.0.1';
-    const asgn = await adminService.assignStaff(staff_user_id, client_user_id, 'user_admin_1', ip);
+    const asgn = await adminService.assignStaff(staff_user_id, client_user_id, req.user?.id || 'admin', ip);
+    await staffAccessService.reload();
     return res.status(201).json({
       message: 'Mandant erfolgreich zugewiesen (Client assigned to accountant).',
       assignment: asgn,
@@ -8627,11 +8814,14 @@ app.post('/api/admin/assignments', async (req, res) => {
 });
 
 // DELETE /api/admin/assignments - Remove staff assignment
-app.delete('/api/admin/assignments', async (req, res) => {
+app.delete('/api/admin/assignments', async (req: AuthenticatedRequest, res) => {
   try {
     const { staff_user_id, client_user_id } = req.body;
+    const mine = tenantService.usersOfTenant(requestTenant(req));
+    if (!mine.has(String(staff_user_id || ''))) return res.status(400).json({ error: 'Staff member not found.' });
     const ip = req.ip || req.socket.remoteAddress || '127.0.0.1';
-    const ok = await adminService.removeStaffAssignment(staff_user_id, client_user_id, 'user_admin_1', ip);
+    const ok = await adminService.removeStaffAssignment(staff_user_id, client_user_id, req.user?.id || 'admin', ip);
+    await staffAccessService.reload();
     return res.json({ message: ok ? 'Zuweisung entfernt (Assignment removed).' : 'Keine Zuweisung gefunden.' });
   } catch (err: any) {
     return res.status(500).json({ error: err.message });
@@ -9372,6 +9562,7 @@ app.listen(PORT, async () => {
   // admin separation (tenant) must be ready before staff/admin requests are answered
   await adminService.initTables().catch(() => {});
   await tenantService.init();
+  await staffAccessService.init();
   console.log(`===============================================`);
   if (isLocalTestMode()) {
     console.log(`MODE: LOCAL TEST - Drive OFF - DB storage_local`);

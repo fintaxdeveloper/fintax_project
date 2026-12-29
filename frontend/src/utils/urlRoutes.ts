@@ -78,7 +78,10 @@ export function parseRoute(pathname: string): ParsedRoute | null {
     return { portal: 'CLIENT', clientTab: (tabSlug && CLIENT_BY_SLUG[tabSlug]) || 'OVERVIEW' };
   }
   if (portalSlug === PORTAL_SLUG.STAFF) {
-    return { portal: 'STAFF', staffTab: (tabSlug && STAFF_BY_SLUG[tabSlug]) || 'INVOICES' };
+    // old staff console links: open the matching admin-portal screen (staff use the admin portal now)
+    const old: Record<string, AdminTabType> = { invoices: 'BOOKKEEPING', bank: 'BOOKKEEPING', correspondence: 'CORRESPONDENCE', payroll: 'PAYROLL', vault: 'CLIENT_OVERVIEW' };
+    void STAFF_BY_SLUG;
+    return { portal: 'ADMIN', adminTab: (tabSlug && (old[tabSlug] || ADMIN_BY_SLUG[tabSlug])) || 'CLIENT_OVERVIEW', detail };
   }
   if (portalSlug === PORTAL_SLUG.SUPERADMIN) {
     return { portal: 'SUPERADMIN' };
@@ -108,6 +111,7 @@ export function canOpenPortal(role: UserRole | undefined, portal: UserRole): boo
   // super admin: only its own portal (admin list); admins never open the super admin portal
   if (role === 'SUPERADMIN' || portal === 'SUPERADMIN') return role === 'SUPERADMIN' && portal === 'SUPERADMIN';
   if (role === 'ADMIN') return true;
-  if (role === 'STAFF') return portal === 'STAFF' || portal === 'CLIENT';
+  // staff: the admin portal (only assigned clients; admin-only screens are hidden and closed on the server)
+  if (role === 'STAFF') return portal === 'ADMIN' || portal === 'STAFF' || portal === 'CLIENT';
   return portal === 'CLIENT';
 }

@@ -117,6 +117,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
   if (!user) return null;
 
+  // staff use the admin portal, without the admin tasks (users, client import, folder templates, audit)
+  const isStaff = user.role === 'STAFF';
+
   const roleBadgeInfo = {
     ADMIN: { label: 'Administrator', bg: '#eff6ff', text: '#1d4ed8', border: '#bfdbfe' },
     STAFF: { label: lang === 'de' ? 'Kanzlei / Prüfer' : 'Staff / Auditor', bg: '#eff6ff', text: '#1d4ed8', border: '#bfdbfe' },
@@ -289,7 +292,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
             }}
           >
             {activePortal === 'ADMIN'
-              ? (lang === 'de' ? 'Administration' : 'Administration')
+              ? isStaff
+                ? (lang === 'de' ? 'Meine Mandanten' : 'My clients')
+                : (lang === 'de' ? 'Administration' : 'Administration')
               : activePortal === 'STAFF'
               ? (lang === 'de' ? 'Kanzlei Module' : 'Staff Modules')
               : (lang === 'de' ? 'Mein Mandant' : 'Client Modules')}
@@ -306,13 +311,15 @@ export const Sidebar: React.FC<SidebarProps> = ({
               collapsed={collapsed}
               onClick={() => handleAdminTab('CLIENT_OVERVIEW')}
             />
-            <NavItem
-              icon={<Upload size={18} />}
-              label={lang === 'de' ? 'Mandanten-Import-Center' : 'Client Import Center'}
-              active={adminTab === 'CLIENT_IMPORT'}
-              collapsed={collapsed}
-              onClick={() => handleAdminTab('CLIENT_IMPORT')}
-            />
+            {!isStaff && (
+              <NavItem
+                icon={<Upload size={18} />}
+                label={lang === 'de' ? 'Mandanten-Import-Center' : 'Client Import Center'}
+                active={adminTab === 'CLIENT_IMPORT'}
+                collapsed={collapsed}
+                onClick={() => handleAdminTab('CLIENT_IMPORT')}
+              />
+            )}
             <NavItem
               icon={<CalendarClock size={18} />}
               label={lang === 'de' ? 'To-dos & Fristen' : 'To-dos & deadlines'}
@@ -334,16 +341,18 @@ export const Sidebar: React.FC<SidebarProps> = ({
               collapsed={collapsed}
               onClick={() => handleAdminTab('CALENDAR')}
             />
-            <NavItem
-              icon={<Users size={18} />}
-              label={lang === 'de' ? 'Benutzerverwaltung' : 'User Management'}
-              active={adminTab === 'USERS'}
-              collapsed={collapsed}
-              onClick={() => handleAdminTab('USERS')}
-            />
+            {!isStaff && (
+              <NavItem
+                icon={<Users size={18} />}
+                label={lang === 'de' ? 'Benutzerverwaltung' : 'User Management'}
+                active={adminTab === 'USERS'}
+                collapsed={collapsed}
+                onClick={() => handleAdminTab('USERS')}
+              />
+            )}
             <NavItem
               icon={<FolderTree size={18} />}
-              label={lang === 'de' ? 'Ordner-Struktur' : 'Folder Templates'}
+              label={isStaff ? (lang === 'de' ? 'Mandantenordner' : 'Client folders') : lang === 'de' ? 'Ordner-Struktur' : 'Folder Templates'}
               active={adminTab === 'FOLDERS'}
               collapsed={collapsed}
               onClick={() => handleAdminTab('FOLDERS')}
@@ -385,13 +394,15 @@ export const Sidebar: React.FC<SidebarProps> = ({
               collapsed={collapsed}
               onClick={() => handleAdminTab('INVOICES')}
             />
-            <NavItem
-              icon={<FileCheck2 size={18} />}
-              label={lang === 'de' ? 'DSGVO Audit-Log' : 'Audit Trail'}
-              active={adminTab === 'AUDIT'}
-              collapsed={collapsed}
-              onClick={() => handleAdminTab('AUDIT')}
-            />
+            {!isStaff && (
+              <NavItem
+                icon={<FileCheck2 size={18} />}
+                label={lang === 'de' ? 'DSGVO Audit-Log' : 'Audit Trail'}
+                active={adminTab === 'AUDIT'}
+                collapsed={collapsed}
+                onClick={() => handleAdminTab('AUDIT')}
+              />
+            )}
           </>
         )}
 

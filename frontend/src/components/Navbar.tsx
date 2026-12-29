@@ -125,7 +125,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                   textOverflow: 'ellipsis',
                 }}
               >
-                {activePortal === 'ADMIN' ? 'Administrator Portal' : activePortal === 'STAFF' ? 'Kanzlei & Prüfer Portal' : 'Mandantenportal'}
+                {activePortal === 'ADMIN' ? (user?.role === 'STAFF' ? 'Kanzlei & Prüfer Portal' : 'Administrator Portal') : activePortal === 'STAFF' ? 'Kanzlei & Prüfer Portal' : 'Mandantenportal'}
               </span>
             </div>
           )}

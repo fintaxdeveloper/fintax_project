@@ -296,7 +296,7 @@ export function registerMessageRoutes(
   });
 
   // Admin: every active client (so a chat can also be started), with last message and unread count.
-  app.get('/api/admin/messages/threads', async (_req: AuthenticatedRequest, res) => {
+  app.get('/api/admin/messages/threads', async (req: AuthenticatedRequest, res) => {
     try {
       const all = load();
       const byClient = new Map<string, ChatMessage[]>();
@@ -314,6 +314,8 @@ export function registerMessageRoutes(
         console.warn('[Messages] client list from DB not available:', dbErr?.message || dbErr);
       }
       for (const id of byClient.keys()) if (!clients.has(id)) clients.set(id, { name: id, client_number: '' });
+      // only clients the caller may see (other admins' clients; for staff: clients not assigned)
+      for (const id of Array.from(clients.keys())) if (!canAccessClient(req, id)) clients.delete(id);
 
       const threads = Array.from(clients.entries()).map(([id, c]) => {
         const msgs = (byClient.get(id) || []).slice().sort((a, b) => a.created_at.localeCompare(b.created_at));

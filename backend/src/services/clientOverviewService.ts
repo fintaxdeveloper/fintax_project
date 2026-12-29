@@ -734,16 +734,18 @@ export const clientOverviewService = {
     sortDir?: 'asc' | 'desc';
     /** only the clients of this admin (tenant); undefined = all */
     tenantId?: string | null;
+    /** staff: only these clients (assigned ones); key figures are counted on them too */
+    allowClient?: (clientId: string) => boolean;
   } = {}): Promise<ClientOverviewSummaryResponse> {
     const fullStore = await this.loadAllRecords();
-    const store: Record<string, ClientDossierRecord> =
-      filters.tenantId === undefined
-        ? fullStore
-        : Object.fromEntries(
-            Object.entries(fullStore).filter(([, r]: [string, any]) =>
-              tenantService.clientInTenant(filters.tenantId ?? null, String(r?.client_id || ''))
-            )
-          );
+    const store: Record<string, ClientDossierRecord> = Object.fromEntries(
+      Object.entries(fullStore).filter(([, r]: [string, any]) => {
+        const cid = String(r?.client_id || '');
+        if (filters.tenantId !== undefined && !tenantService.clientInTenant(filters.tenantId ?? null, cid)) return false;
+        if (filters.allowClient && !filters.allowClient(cid)) return false;
+        return true;
+      })
+    );
     const todoStore = await clientTodoService.loadAllTodoRecords();
     const crmStore = await clientCrmService.loadAllCrmRecords();
     const contractQueue = await adminContractsQueueService.loadAllItems();

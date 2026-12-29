@@ -126,6 +126,14 @@ export const tenantService = {
     return u.tenant_id || (u.role === 'ADMIN' ? u.id : defaultTenantId);
   },
 
+  /** User id of a client given by id or client number (null when it is not a known client). */
+  clientUserIdOf(clientIdOrNumber?: string | null): string | null {
+    const key = String(clientIdOrNumber || '').trim();
+    if (!key) return null;
+    const u = byId.get(key) || byClientNumber.get(key);
+    return u && u.role === 'CLIENT' ? u.id : null;
+  },
+
   roleOf(userId?: string | null): Role | null {
     return userId ? byId.get(String(userId))?.role || null : null;
   },
@@ -175,12 +183,18 @@ export const tenantService = {
    * (`client_id` / `clientId` fields). Entries without a client field are kept.
    */
   scrub(tenantId: string | null, body: any): any {
-    if (!tenantId || body == null) return body;
+    if (!tenantId) return body;
+    return this.scrubWith((cid) => this.clientInTenant(tenantId, cid), body);
+  },
+
+  /** Like scrub(), with any rule for which clients may stay (used for staff: only assigned clients). */
+  scrubWith(allowed: (clientId: string) => boolean, body: any): any {
+    if (body == null) return body;
     const keep = (item: any) => {
       if (!item || typeof item !== 'object' || Array.isArray(item)) return true;
       const cid = item.client_id ?? item.clientId;
       if (cid === undefined || cid === null || cid === '') return true;
-      return this.clientInTenant(tenantId, String(cid));
+      return allowed(String(cid));
     };
     const filterArr = (arr: any[]) => arr.filter(keep);
     if (Array.isArray(body)) return filterArr(body);

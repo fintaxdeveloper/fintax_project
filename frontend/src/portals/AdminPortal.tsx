@@ -7,6 +7,7 @@ import { AdminClientWorkspace } from '../components/AdminClientWorkspace';
 import { AdminCompanyDetailsPanel } from '../components/AdminCompanyDetailsPanel';
 import { AdminClientOverviewPanel } from '../components/AdminClientOverviewPanel';
 import { AdminClientImportPanel } from '../components/AdminClientImportPanel';
+import { StaffClientsDialog } from '../components/StaffClientsDialog';
 import { AdminTodosPanel } from '../components/AdminTodosPanel';
 import { AdminCrmPanel } from '../components/AdminCrmPanel';
 import { AdminCalendarPanel } from '../components/AdminCalendarPanel';
@@ -126,7 +127,11 @@ export const AdminPortal: React.FC<{
   const { user: currentAdmin, token } = useAuth();
   const { success, error, info } = useSnackbar();
   const [internalTab, setInternalTab] = useState<AdminTabType>('CLIENT_OVERVIEW');
-  const activeTab = externalTab || internalTab;
+  // Staff use this portal too: only their assigned clients (the server enforces it) and without these admin screens.
+  const isStaff = currentAdmin?.role === 'STAFF';
+  const STAFF_HIDDEN_TABS: AdminTabType[] = ['CLIENT_IMPORT', 'USERS', 'ASSIGNMENTS', 'DELETIONS', 'AUDIT'];
+  const requestedTab = externalTab || internalTab;
+  const activeTab: AdminTabType = isStaff && STAFF_HIDDEN_TABS.includes(requestedTab) ? 'CLIENT_OVERVIEW' : requestedTab;
   const setActiveTab = (t: AdminTabType) => {
     setInternalTab(t);
     if (onTabChange) onTabChange(t);
@@ -148,7 +153,12 @@ export const AdminPortal: React.FC<{
   const managedUsers = users.filter((u) => u.created_via !== 'NEW_CLIENT');
   // Number of clients per team member (team dropdown in "+ New client"), keyed by lower-case name
   const [teamClientCounts, setTeamClientCounts] = useState<Record<string, number>>({});
-  const clientCountFor = (u: UserItem) => teamClientCounts[String(u.name || '').trim().toLowerCase()] || 0;
+  // staff: the clients assigned to them (what they can see); others: clients with them as team member
+  const clientCountFor = (u: UserItem) =>
+    u.role === 'STAFF'
+      ? assignments.filter((a) => a.staff_user_id === u.id).length
+      : teamClientCounts[String(u.name || '').trim().toLowerCase()] || 0;
+  const [assignUser, setAssignUser] = useState<UserItem | null>(null);
   const [allDocuments, setAllDocuments] = useState<ClientDocItem[]>([]);
   const [logs, setLogs] = useState<AuditItem[]>([]);
   const [assignments, setAssignments] = useState<StaffAssignment[]>([]);
@@ -237,11 +247,14 @@ export const AdminPortal: React.FC<{
       const headers: Record<string, string> = {};
       if (token) headers['Authorization'] = `Bearer ${token}`;
 
+      // staff: no audit log / assignments / deletion requests (admin only)
+      const skip = Promise.reject(new Error('admin only'));
+      skip.catch(() => {});
       const [uRes, lRes, aRes, dRes, cRes, docRes] = await Promise.allSettled([
         fetchWithTimeout(`${API_BASE}/admin/users`, headers),
-        fetchWithTimeout(`${API_BASE}/admin/audit-logs`, headers),
-        fetchWithTimeout(`${API_BASE}/admin/assignments`, headers),
-        fetchWithTimeout(`${API_BASE}/admin/deletion-requests`, headers),
+        isStaff ? skip : fetchWithTimeout(`${API_BASE}/admin/audit-logs`, headers),
+        isStaff ? skip : fetchWithTimeout(`${API_BASE}/admin/assignments`, headers),
+        isStaff ? skip : fetchWithTimeout(`${API_BASE}/admin/deletion-requests`, headers),
         fetchWithTimeout(`${API_BASE}/storage/clients`, headers),
         fetchWithTimeout(`${API_BASE}/documents`, headers),
       ]);
@@ -1920,6 +1933,20 @@ export const AdminPortal: React.FC<{
             </div>
           )}
 
+          {assignUser && !isStaff && (
+            <StaffClientsDialog
+              isDe={isDe}
+              apiBase={API_BASE}
+              token={token}
+              staff={{ id: assignUser.id, name: assignUser.name, email: assignUser.email }}
+              assignments={assignments}
+              onClose={() => setAssignUser(null)}
+              onSaved={(msg) => {
+                if (msg) success(msg);
+                fetchData();
+              }}
+            />
+          )}
           {pwUser && (
             <div
               onClick={() => { if (!pwSaving) { setPwUser(null); setPwValue(''); } }}
@@ -2074,6 +2101,28 @@ export const AdminPortal: React.FC<{
                           >
                             ✎ {isDe ? 'Bearbeiten' : 'Edit'}
                           </button>
+                          {u.role === 'STAFF' && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setAssignUser(u);
+                              }}
+                              style={{
+                                background: '#ecfdf5',
+                                border: '1px solid #a7f3d0',
+                                padding: '0.35rem 0.6rem',
+                                borderRadius: '0.375rem',
+                                fontSize: '0.75rem',
+                                cursor: 'pointer',
+                                color: '#047857',
+                                fontWeight: 700,
+                                whiteSpace: 'nowrap',
+                              }}
+                            >
+                              👥 {isDe ? 'Mandanten' : 'Clients'} ({clientCountFor(u)})
+                            </button>
+                          )}
                           {(u.role === 'STAFF' || u.role === 'ADMIN') && (
                             <button
                               type="button"
@@ -2256,6 +2305,27 @@ export const AdminPortal: React.FC<{
                     >
                       ✎ {isDe ? 'Bearbeiten' : 'Edit'}
                     </button>
+                    {u.role === 'STAFF' && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setAssignUser(u);
+                        }}
+                        style={{
+                          background: '#ecfdf5',
+                          border: '1px solid #a7f3d0',
+                          padding: '8px 10px',
+                          borderRadius: '8px',
+                          fontSize: '0.78rem',
+                          cursor: 'pointer',
+                          color: '#047857',
+                          fontWeight: 700,
+                        }}
+                      >
+                        👥 {isDe ? 'Mandanten' : 'Clients'} ({clientCountFor(u)})
+                      </button>
+                    )}
                     {(u.role === 'STAFF' || u.role === 'ADMIN') && (
                       <button
                         type="button"
