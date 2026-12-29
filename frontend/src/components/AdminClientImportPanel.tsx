@@ -200,6 +200,21 @@ const SAMPLE_CSV = [
   'Beispiel UG,902,info@beispiel-ug.de,,UG,Gastro,Hauptstrasse 12,65183 Wiesbaden,+49 611 987654,Finanzamt Wiesbaden,,M. Niazi,',
 ].join('\n');
 
+/**
+ * Read a CSV/JSON as text. Excel on German Windows saves CSV as Windows-1252, not UTF-8,
+ * so ä/ö/ü/ß would turn into "\uFFFD". Try strict UTF-8 first, else fall back to Windows-1252.
+ */
+async function readTextSmart(file: File): Promise<string> {
+  const buf = await file.arrayBuffer();
+  let text: string;
+  try {
+    text = new TextDecoder('utf-8', { fatal: true }).decode(buf);
+  } catch {
+    text = new TextDecoder('windows-1252').decode(buf);
+  }
+  return text.replace(/^\uFEFF/, '');
+}
+
 export const AdminClientImportPanel: React.FC<{
   lang: Language;
   onOpenClientOverview?: () => void;
@@ -267,7 +282,7 @@ export const AdminClientImportPanel: React.FC<{
       return;
     }
     try {
-      const text = await file.text();
+      const text = await readTextSmart(file);
       const parsed = ext === 'json' ? parseJson(text) : parseCsv(text);
       if (parsed.length === 0) {
         error(

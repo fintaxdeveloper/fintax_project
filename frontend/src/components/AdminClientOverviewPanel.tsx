@@ -9,6 +9,8 @@ import {
   ChevronDown,
   ChevronRight,
   ExternalLink,
+  Eye,
+  EyeOff,
   FileText,
   Lock,
   Paperclip,
@@ -267,6 +269,7 @@ export const AdminClientOverviewPanel: React.FC<{
   const [newClientPassword, setNewClientPassword] = useState('');
   const [savingPassword, setSavingPassword] = useState(false);
   const [savedPasswordsByClient, setSavedPasswordsByClient] = useState<Record<string, string>>({});
+  const [showLoginPassword, setShowLoginPassword] = useState(false);
 
   const loadOverview = async () => {
     setLoading(true);
@@ -1274,8 +1277,27 @@ export const AdminClientOverviewPanel: React.FC<{
                   <span>
                     <strong style={{ color: '#0f172a' }}>{isDe ? 'Passwort:' : 'Password:'}</strong>{' '}
                     <code style={{ background: '#f1f5f9', padding: '1px 6px', borderRadius: 4, fontSize: '0.78rem' }}>
-                      {savedPasswordsByClient[c.client_id] || '••••••••'}
+                      {showLoginPassword && savedPasswordsByClient[c.client_id] ? savedPasswordsByClient[c.client_id] : '••••••••'}
                     </code>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (!savedPasswordsByClient[c.client_id]) {
+                          error(
+                            isDe
+                              ? 'Das Passwort ist verschlüsselt gespeichert und kann nicht angezeigt werden. Über „Mandant bearbeiten" ein neues setzen – dann ist es hier sichtbar.'
+                              : 'The password is stored encrypted and cannot be shown. Set a new one via "Edit client" – then you can see it here.'
+                          );
+                          return;
+                        }
+                        setShowLoginPassword((v) => !v);
+                      }}
+                      aria-label={showLoginPassword ? (isDe ? 'Passwort verbergen' : 'Hide password') : (isDe ? 'Passwort anzeigen' : 'Show password')}
+                      title={showLoginPassword ? (isDe ? 'Verbergen' : 'Hide') : (isDe ? 'Anzeigen' : 'Show')}
+                      style={{ marginLeft: 4, padding: 2, border: 'none', background: 'transparent', color: '#475569', cursor: 'pointer', verticalAlign: 'middle', display: 'inline-flex' }}
+                    >
+                      {showLoginPassword && savedPasswordsByClient[c.client_id] ? <EyeOff size={15} /> : <Eye size={15} />}
+                    </button>
                   </span>
                   )}
                   {isAdmin && (
