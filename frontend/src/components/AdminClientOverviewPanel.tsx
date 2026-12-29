@@ -12,6 +12,7 @@ import {
   FileText,
   Lock,
   Paperclip,
+  Pencil,
   Plus,
   RefreshCw,
   RotateCcw,
@@ -254,6 +255,13 @@ export const AdminClientOverviewPanel: React.FC<{
   const [deletingClient, setDeletingClient] = useState(false);
 
   const [passwordTarget, setPasswordTarget] = useState<ClientOverviewRow | null>(null);
+  // "Edit client" dialog (admin only)
+  const [editOpen, setEditOpen] = useState(false);
+  const [savingEdit, setSavingEdit] = useState(false);
+  const [editForm, setEditForm] = useState({
+    name: '', email: '', legal_form: '', industry: '', street: '', zip_city: '',
+    phone: '', tax_office: '', tax_number: '', founded_date: '', team_member: '',
+  });
   const [newClientPassword, setNewClientPassword] = useState('');
   const [savingPassword, setSavingPassword] = useState(false);
   const [savedPasswordsByClient, setSavedPasswordsByClient] = useState<Record<string, string>>({});
@@ -475,8 +483,8 @@ export const AdminClientOverviewPanel: React.FC<{
     }
   };
 
-  const patchClient = async (payload: Record<string, any>, busyKey: string, successToast?: string) => {
-    if (!selectedClient) return;
+  const patchClient = async (payload: Record<string, any>, busyKey: string, successToast?: string): Promise<boolean> => {
+    if (!selectedClient) return false;
     setUpdatingKey(busyKey);
     try {
       const res = await fetch(`${API_BASE}/admin/client-overview/${selectedClient.client_id}`, {
@@ -490,7 +498,7 @@ export const AdminClientOverviewPanel: React.FC<{
       const data = await res.json();
       if (!res.ok || !data.ok) {
         error(data.error || 'Update failed');
-        return;
+        return false;
       }
       if (data.client) {
         setSelectedClient(data.client);
@@ -498,8 +506,10 @@ export const AdminClientOverviewPanel: React.FC<{
       }
       if (successToast) success(successToast);
       loadOverview();
+      return true;
     } catch (e: any) {
       error(e?.message || 'Update failed');
+      return false;
     } finally {
       setUpdatingKey(null);
     }
@@ -668,6 +678,58 @@ export const AdminClientOverviewPanel: React.FC<{
   // ============================================================================
   // VIEW 2: SINGLE CLIENT PAGE ("Screen: client")
   // ============================================================================
+  const openEditClient = (cl: ClientOverviewRow) => {
+    setEditForm({
+      name: cl.name || '',
+      email: cl.email || '',
+      legal_form: cl.legal_form || '',
+      industry: cl.industry || '',
+      street: cl.street || '',
+      zip_city: cl.zip_city || '',
+      phone: cl.phone || '',
+      tax_office: cl.tax_office || '',
+      tax_number: cl.tax_number || '',
+      founded_date: cl.founded_date || '',
+      team_member: cl.team_member || '',
+    });
+    setEditOpen(true);
+  };
+
+  const saveEditClient = async () => {
+    const f = editForm;
+    if (!f.name.trim()) {
+      error(isDe ? 'Name ist erforderlich.' : 'Name is required.');
+      return;
+    }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(f.email.trim())) {
+      error(isDe ? 'Bitte eine gültige E-Mail (Login) eingeben.' : 'Please enter a valid email (login).');
+      return;
+    }
+    setSavingEdit(true);
+    const ok = await patchClient(
+      {
+        info: {
+          name: f.name.trim(),
+          legal_form: f.legal_form,
+          industry: f.industry.trim(),
+          founded_date: f.founded_date.trim(),
+          team_member: f.team_member,
+        },
+        contact: {
+          email: f.email.trim(),
+          street: f.street.trim(),
+          zip_city: f.zip_city.trim(),
+          phone: f.phone.trim(),
+        },
+        tax_info: { tax_office: f.tax_office.trim(), tax_number: f.tax_number.trim() },
+      },
+      'edit_client',
+      isDe ? 'Mandant gespeichert' : 'Client updated'
+    );
+    setSavingEdit(false);
+    if (ok) setEditOpen(false);
+  };
+
   const handleDeleteClient = async () => {
     if (!deleteTarget) return;
     if (deleteConfirmNo.trim() !== String(deleteTarget.client_number).trim()) {
@@ -721,6 +783,103 @@ export const AdminClientOverviewPanel: React.FC<{
 
     return (
       <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
+        {/* Edit client modal (admin only) */}
+        {editOpen && isAdmin && (
+          <div
+            style={{
+              position: 'fixed',
+              inset: 0,
+              background: 'rgba(15, 23, 42, 0.55)',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              zIndex: 9999,
+              padding: '1rem',
+            }}
+          >
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-label={isDe ? 'Mandant bearbeiten' : 'Edit client'}
+              style={{ background: '#ffffff', borderRadius: 14, width: '100%', maxWidth: 560, maxHeight: '90vh', overflowY: 'auto', padding: '1.25rem', boxShadow: '0 20px 50px rgba(0,0,0,0.25)' }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '0.75rem' }}>
+                <h3 style={{ margin: 0, fontSize: '1rem', fontWeight: 900, color: '#0f172a' }}>
+                  {isDe ? 'Mandant bearbeiten' : 'Edit client'} · KdNr {c.client_number}
+                </h3>
+                <button type="button" aria-label={isDe ? 'Schließen' : 'Close'} onClick={() => setEditOpen(false)} style={{ border: 'none', background: 'none', cursor: 'pointer', color: '#64748b' }}>
+                  <X size={18} />
+                </button>
+              </div>
+              {(() => {
+                const lbl: React.CSSProperties = { display: 'block', fontSize: '0.75rem', fontWeight: 700, color: '#475569', marginBottom: 3 };
+                const inp: React.CSSProperties = { width: '100%', padding: '0.5rem 0.7rem', borderRadius: 8, border: '1px solid #cbd5e1', fontSize: '0.85rem', boxSizing: 'border-box' };
+                const set = (k: keyof typeof editForm) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) =>
+                  setEditForm((prev) => ({ ...prev, [k]: e.target.value }));
+                const forms = ['GmbH', 'UG', 'EU', 'GbR'];
+                if (editForm.legal_form && !forms.includes(editForm.legal_form)) forms.push(editForm.legal_form);
+                const team = teamUsers.map((t) => t.name);
+                if (editForm.team_member && !team.includes(editForm.team_member)) team.unshift(editForm.team_member);
+                return (
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '0.7rem' }}>
+                    <label><span style={lbl}>{isDe ? 'Firmenname *' : 'Company name *'}</span>
+                      <input value={editForm.name} onChange={set('name')} style={inp} autoFocus /></label>
+                    <label><span style={lbl}>{isDe ? 'E-Mail (Login) *' : 'Email (login) *'}</span>
+                      <input type="email" value={editForm.email} onChange={set('email')} style={inp} autoComplete="off" /></label>
+                    <label><span style={lbl}>{isDe ? 'Rechtsform' : 'Legal form'}</span>
+                      <select value={editForm.legal_form} onChange={set('legal_form')} style={inp}>
+                        {forms.map((f) => <option key={f} value={f}>{f === 'EU' ? 'EU (Einzelunternehmen)' : f === 'GbR' ? 'GbR / KG' : f}</option>)}
+                      </select></label>
+                    <label><span style={lbl}>{isDe ? 'Branche' : 'Industry'}</span>
+                      <input value={editForm.industry} onChange={set('industry')} style={inp} /></label>
+                    <label><span style={lbl}>{isDe ? 'Straße & Nr.' : 'Street & No.'}</span>
+                      <input value={editForm.street} onChange={set('street')} style={inp} /></label>
+                    <label><span style={lbl}>{isDe ? 'PLZ & Ort' : 'ZIP & City'}</span>
+                      <input value={editForm.zip_city} onChange={set('zip_city')} style={inp} /></label>
+                    <label><span style={lbl}>{isDe ? 'Telefon' : 'Phone'}</span>
+                      <input value={editForm.phone} onChange={set('phone')} style={inp} /></label>
+                    <label><span style={lbl}>{isDe ? 'Gründungsdatum' : 'Founded'}</span>
+                      <input value={editForm.founded_date} onChange={set('founded_date')} placeholder="TT.MM.JJJJ" style={inp} /></label>
+                    <label><span style={lbl}>{isDe ? 'Finanzamt' : 'Tax office'}</span>
+                      <input value={editForm.tax_office} onChange={set('tax_office')} style={inp} /></label>
+                    <label><span style={lbl}>{isDe ? 'Steuernummer' : 'Tax number'}</span>
+                      <input value={editForm.tax_number} onChange={set('tax_number')} style={inp} /></label>
+                    <label><span style={lbl}>{isDe ? 'Zuständig (Team)' : 'Team member'}</span>
+                      <select value={editForm.team_member} onChange={set('team_member')} style={inp}>
+                        <option value="">—</option>
+                        {team.map((t) => <option key={t} value={t}>{t}</option>)}
+                      </select></label>
+                    <label><span style={lbl}>{isDe ? 'Mandanten-Nr.' : 'Client no.'}</span>
+                      <input value={c.client_number} disabled style={{ ...inp, background: '#f1f5f9', color: '#64748b' }} /></label>
+                  </div>
+                );
+              })()}
+              <p style={{ margin: '0.75rem 0 0', fontSize: '0.75rem', color: '#64748b' }}>
+                {isDe
+                  ? 'Die E-Mail ist auch der Login des Mandanten. Die Mandanten-Nr. kann nicht geändert werden (Ordner & DATEV).'
+                  : "The email is also the client's login. The client no. can't be changed (folders & DATEV)."}
+              </p>
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.5rem', marginTop: '0.9rem' }}>
+                <button
+                  type="button"
+                  onClick={() => setEditOpen(false)}
+                  style={{ padding: '0.45rem 0.9rem', borderRadius: 8, border: '1px solid #cbd5e1', background: '#ffffff', fontWeight: 700, cursor: 'pointer' }}
+                >
+                  {isDe ? 'Abbrechen' : 'Cancel'}
+                </button>
+                <button
+                  type="button"
+                  disabled={savingEdit}
+                  onClick={saveEditClient}
+                  style={{ padding: '0.45rem 1rem', borderRadius: 8, border: 'none', background: '#1d4ed8', color: '#ffffff', fontWeight: 800, cursor: savingEdit ? 'not-allowed' : 'pointer' }}
+                >
+                  {savingEdit ? '...' : (isDe ? 'Speichern' : 'Save')}
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
         {/* Change client password modal */}
         {passwordTarget && (
           <div
@@ -1081,6 +1240,28 @@ export const AdminClientOverviewPanel: React.FC<{
                       }}
                     >
                       {isDe ? 'Passwort ändern' : 'Change password'}
+                    </button>
+                  )}
+                  {isAdmin && (
+                    <button
+                      type="button"
+                      onClick={() => openEditClient(c)}
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: 4,
+                        padding: '2px 8px',
+                        borderRadius: 6,
+                        border: '1px solid #cbd5e1',
+                        background: '#ffffff',
+                        color: '#0f172a',
+                        fontSize: '0.72rem',
+                        fontWeight: 800,
+                        cursor: 'pointer',
+                      }}
+                    >
+                      <Pencil size={12} />
+                      {isDe ? 'Mandant bearbeiten' : 'Edit client'}
                     </button>
                   )}
                 </div>

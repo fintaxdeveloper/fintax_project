@@ -884,12 +884,34 @@ export const clientOverviewService = {
       comment?: string;
       contact?: { street?: string; zip_city?: string; email?: string; phone?: string };
       tax_info?: { tax_office?: string; tax_number?: string };
-      info?: { founded_date?: string; team_member?: string; legal_form?: string; industry?: string };
+      info?: { name?: string; founded_date?: string; team_member?: string; legal_form?: string; industry?: string };
     }
   ): Promise<{ ok: boolean; error?: string; client?: ClientOverviewRowView }> {
     const store = await this.loadAllRecords();
     const rec = store[clientId];
     if (!rec) return { ok: false, error: 'Client not found' };
+
+    // "Edit client": validate name + login email before anything is changed.
+    let newName: string | null = null;
+    if (payload.info?.name !== undefined) {
+      newName = String(payload.info.name || '').trim();
+      if (!newName) return { ok: false, error: 'Client name is required.' };
+    }
+    let newLoginEmail: string | null = null;
+    if (payload.contact?.email !== undefined) {
+      const em = String(payload.contact.email || '').trim().toLowerCase();
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(em)) {
+        return { ok: false, error: 'A valid email is required (client login).' };
+      }
+      payload.contact.email = em;
+      const cur = await pool.query('SELECT email FROM users WHERE id = $1 LIMIT 1', [clientId]);
+      const curEmail = String(cur.rows[0]?.email || '').trim().toLowerCase();
+      if (cur.rows.length && em !== curEmail) {
+        const dup = await pool.query('SELECT 1 FROM users WHERE LOWER(email) = $1 AND id <> $2 LIMIT 1', [em, clientId]);
+        if (dup.rows.length) return { ok: false, error: 'This email is already used by another login.' };
+        newLoginEmail = em;
+      }
+    }
 
     // 1. Document Toggle + Two-Way Linking
     if (payload.toggle_doc) {
@@ -1002,6 +1024,7 @@ export const clientOverviewService = {
       }
     }
     if (payload.info) {
+      if (newName) rec.name = newName;
       if (payload.info.founded_date !== undefined) rec.founded_date = payload.info.founded_date;
       if (payload.info.team_member !== undefined) rec.team_member = payload.info.team_member;
       if (payload.info.legal_form !== undefined) rec.legal_form = payload.info.legal_form;
@@ -1009,6 +1032,16 @@ export const clientOverviewService = {
     }
 
     await this.persistRecord(rec);
+    // Keep the client's login (users table) in step with the edited name / email.
+    if (newName || newLoginEmail) {
+      try {
+        if (newName) await pool.query(`UPDATE users SET name = $1 WHERE id = $2 AND role = 'CLIENT'`, [newName, clientId]);
+        if (newLoginEmail) await pool.query(`UPDATE users SET email = $1 WHERE id = $2 AND role = 'CLIENT'`, [newLoginEmail, clientId]);
+      } catch (err: any) {
+        console.warn('[ClientOverview] login update failed:', err?.message || err);
+        return { ok: false, error: 'Saved in the dossier, but the login could not be updated: ' + (err?.message || 'error') };
+      }
+    }
     const enriched = await this.enrichWithLiveInvoices(rec);
     return { ok: true, client: computeOverviewView(enriched, dunningThresholdSetting) };
   },

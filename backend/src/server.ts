@@ -7118,6 +7118,11 @@ app.get('/api/admin/client-overview/:clientId', async (req, res) => {
 // PATCH /api/admin/client-overview/:clientId - save_one (two-way doc/task toggles, values, contact, comment)
 app.patch('/api/admin/client-overview/:clientId', async (req, res) => {
   try {
+    // Name and login email may only be changed by an ADMIN (staff can still tick documents/tasks).
+    const body = req.body || {};
+    if ((req as any).user?.role === 'STAFF' && (body.info?.name !== undefined || body.contact?.email !== undefined)) {
+      return res.status(403).json({ ok: false, error: 'Only an administrator can change the client name or login email.' });
+    }
     const result = await clientOverviewService.updateClientDossier(String(req.params.clientId || ''), req.body || {});
     if (!result.ok) {
       return res.status(400).json(result);
