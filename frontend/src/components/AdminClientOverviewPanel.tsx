@@ -928,7 +928,7 @@ export const AdminClientOverviewPanel: React.FC<{
                 const forms = ['GmbH', 'UG', 'EU', 'GbR'];
                 if (editForm.legal_form && !forms.includes(editForm.legal_form)) forms.push(editForm.legal_form);
                 const team = teamUsers.map((t) => t.name);
-                if (editForm.team_member && !team.includes(editForm.team_member)) team.unshift(editForm.team_member);
+                const legacyTeam = editForm.team_member && !team.includes(editForm.team_member) ? editForm.team_member : '';
                 return (
                   <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '0.7rem' }}>
                     <label><span style={lbl}>{isDe ? 'Firmenname *' : 'Company name *'}</span>
@@ -954,10 +954,35 @@ export const AdminClientOverviewPanel: React.FC<{
                     <label><span style={lbl}>{isDe ? 'Steuernummer' : 'Tax number'}</span>
                       <input value={editForm.tax_number} onChange={set('tax_number')} style={inp} /></label>
                     <label><span style={lbl}>{isDe ? 'Zuständig (Team)' : 'Team member'}</span>
-                      <select value={editForm.team_member} onChange={set('team_member')} style={inp}>
-                        <option value="">—</option>
-                        {team.map((t) => <option key={t} value={t}>{t}</option>)}
-                      </select></label>
+                      <select
+                        value={editForm.team_member}
+                        onChange={(e) => {
+                          const name = e.target.value;
+                          setEditForm((prev) => ({ ...prev, team_member: name }));
+                          // choosing a staff member also gives him access to this client
+                          const u = teamUsers.find((t) => t.name === name);
+                          if (u && u.role === 'STAFF') setEditAssigned((prev) => (prev.includes(u.id) ? prev : [...prev, u.id]));
+                        }}
+                        style={inp}
+                      >
+                        <option value="">{editAssignLoading ? (isDe ? 'Lädt …' : 'Loading …') : '—'}</option>
+                        {legacyTeam && <option value={legacyTeam}>{legacyTeam} {isDe ? '(alt)' : '(old)'}</option>}
+                        {teamUsers.some((t) => t.role === 'STAFF') && (
+                          <optgroup label={isDe ? 'Mitarbeiter (Staff)' : 'Staff'}>
+                            {teamUsers.filter((t) => t.role === 'STAFF').map((t) => <option key={t.id} value={t.name}>{t.name}</option>)}
+                          </optgroup>
+                        )}
+                        {teamUsers.some((t) => t.role !== 'STAFF') && (
+                          <optgroup label={isDe ? 'Administratoren' : 'Admins'}>
+                            {teamUsers.filter((t) => t.role !== 'STAFF').map((t) => <option key={t.id} value={t.name}>{t.name}</option>)}
+                          </optgroup>
+                        )}
+                      </select>
+                      {!editAssignLoading && teamUsers.length === 0 && (
+                        <span style={{ display: 'block', fontSize: '0.72rem', color: '#b45309', marginTop: 3 }}>
+                          {isDe ? 'Keine Benutzer gefunden – in der Benutzerverwaltung anlegen.' : 'No users found – create them in User Management.'}
+                        </span>
+                      )}</label>
                     <label><span style={lbl}>{isDe ? 'Mandanten-Nr.' : 'Client no.'}</span>
                       <input value={c.client_number} disabled style={{ ...inp, background: '#f1f5f9', color: '#64748b' }} /></label>
                     <div style={{ gridColumn: '1 / -1' }}>
