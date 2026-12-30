@@ -22,6 +22,8 @@ export interface RawClientImportRow {
 export interface ClientImportOptions {
   defaultPassword?: string;
   autoGeneratePasswords?: boolean;
+  /** Rows without a client number get the next free number (highest existing number + 1, ...). */
+  autoAssignNumbers?: boolean;
 }
 
 export type ClientImportPreviewStatus = 'ready' | 'duplicate' | 'invalid';
@@ -95,7 +97,7 @@ function normalizeRow(raw: RawClientImportRow) {
   };
 }
 
-async function loadExistingKeys(): Promise<{ numbers: Set<string>; emails: Set<string> }> {
+async function loadExistingKeys(): Promise<{ numbers: Set<string>; emails: Set<string>; loginNumbers: Set<string> }> {
   const [store, usersRes] = await Promise.all([
     clientOverviewService.loadAllRecords(),
     pool.query(`SELECT LOWER(email) AS email, client_number FROM users`),
@@ -110,11 +112,14 @@ async function loadExistingKeys(): Promise<{ numbers: Set<string>; emails: Set<s
     const em = cleanStr(c.email).toLowerCase();
     if (em) emails.add(em);
   }
+  const loginNumbers = new Set<string>();
   for (const u of usersRes.rows || []) {
     const em = cleanStr(u.email).toLowerCase();
     if (em) emails.add(em);
+    const no = cleanClientNumber(u.client_number).toLowerCase();
+    if (no) loginNumbers.add(no);
   }
-  return { numbers, emails };
+  return { numbers, emails, loginNumbers };
 }
 
 async function validateRows(
@@ -150,14 +155,43 @@ async function validateRows(
   const seenNumbers = new Set<string>();
   const seenEmails = new Set<string>();
 
+  // Auto-assign: next free number after the highest numeric client number (existing + in file).
+  const assigned: Record<number, string> = {};
+  if (options.autoAssignNumbers) {
+    const taken = new Set<string>([...existing.numbers, ...existing.loginNumbers]);
+    for (const r of rawRows) {
+      const no = cleanClientNumber((r as any)?.client_number).toLowerCase();
+      if (no) taken.add(no);
+    }
+    let next = 0;
+    for (const n of taken) {
+      if (/^\d+$/.test(n)) next = Math.max(next, Number(n));
+    }
+    rawRows.forEach((r, i) => {
+      if (cleanClientNumber((r as any)?.client_number)) return;
+      do {
+        next += 1;
+      } while (taken.has(String(next)));
+      taken.add(String(next));
+      assigned[i] = String(next);
+    });
+  }
+
   const preview: ClientImportPreviewRow[] = rawRows.map((raw, i) => {
     const data = normalizeRow(raw);
     const errors: string[] = [];
     const warnings: string[] = [];
     let isDuplicate = false;
 
+    if (!data.client_number && assigned[i]) {
+      data.client_number = assigned[i];
+      warnings.push(`Client number ${assigned[i]} will be assigned automatically.`);
+    }
+
     if (!data.name) errors.push('Client name is required.');
-    if (!data.client_number) errors.push('Client number is required.');
+    if (!data.client_number) {
+      errors.push('Client number is required (add a client_number column or enable "Auto-assign client numbers").');
+    }
     if (!data.email) {
       errors.push('Email is required.');
     } else if (!EMAIL_RE.test(data.email)) {
@@ -254,6 +288,7 @@ export const clientImportService = {
     for (let i = 0; i < validation.rows.length; i++) {
       const checked = validation.rows[i];
       const raw = normalizeRow(rawRows[i] || {});
+      if (!raw.client_number && checked.data.client_number) raw.client_number = checked.data.client_number;
 
       if (checked.status !== 'ready') {
         results.push({

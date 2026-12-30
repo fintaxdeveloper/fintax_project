@@ -7258,6 +7258,7 @@ app.post('/api/admin/client-import/preview', async (req, res) => {
     const result = await clientImportService.preview(req.body?.rows, {
       defaultPassword: req.body?.defaultPassword,
       autoGeneratePasswords: Boolean(req.body?.autoGeneratePasswords),
+      autoAssignNumbers: Boolean(req.body?.autoAssignNumbers),
     });
     if (!result.ok) return res.status(400).json(result);
     return res.json(result);
@@ -7275,6 +7276,7 @@ app.post('/api/admin/client-import/commit', async (req: AuthenticatedRequest, re
       {
         defaultPassword: req.body?.defaultPassword,
         autoGeneratePasswords: Boolean(req.body?.autoGeneratePasswords),
+        autoAssignNumbers: Boolean(req.body?.autoAssignNumbers),
       },
       { adminId: req.user?.id, ip }
     );

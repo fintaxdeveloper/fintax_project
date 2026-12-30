@@ -66,15 +66,15 @@ interface CommitResultRow {
 }
 
 const HEADER_ALIASES: Record<keyof RawImportRow, string[]> = {
-  name: ['name', 'client_name', 'company', 'company_name', 'mandant', 'firma'],
-  client_number: ['client_number', 'client_no', 'kdnr', 'kd_nr', 'mandantennummer', 'number', 'no'],
-  email: ['email', 'e_mail', 'mail', 'login_email'],
+  name: ['name', 'full_name', 'fullname', 'client_name', 'customer_name', 'company', 'company_name', 'mandant', 'mandantenname', 'firma', 'firmenname', 'kunde', 'kundenname', 'vor_und_nachname'],
+  client_number: ['client_number', 'client_no', 'kdnr', 'kd_nr', 'mandantennummer', 'mandanten_nr', 'mandant_nr', 'kundennummer', 'number', 'no'],
+  email: ['email', 'e_mail', 'mail', 'login_email', 'email_address', 'e_mail_address', 'emailaddress', 'email_adresse', 'e_mail_adresse', 'emailadresse'],
   password: ['password', 'passwort', 'pw'],
   legal_form: ['legal_form', 'rechtsform', 'form'],
   industry: ['industry', 'branche', 'sector'],
   street: ['street', 'strasse', 'straße', 'address'],
   zip_city: ['zip_city', 'plz_ort', 'city', 'ort'],
-  phone: ['phone', 'telefon', 'tel'],
+  phone: ['phone', 'phone_number', 'telefon', 'telefonnummer', 'tel', 'mobile', 'mobil', 'handy'],
   tax_office: ['tax_office', 'finanzamt'],
   tax_number: ['tax_number', 'steuernummer', 'stnr'],
   team_member: ['team_member', 'assignee', 'bearbeiter', 'team'],
@@ -231,6 +231,7 @@ export const AdminClientImportPanel: React.FC<{
   const [statusFilter, setStatusFilter] = useState<'all' | ImportRowStatus>('all');
   const [defaultPassword, setDefaultPassword] = useState('');
   const [autoGeneratePasswords, setAutoGeneratePasswords] = useState(true);
+  const [autoAssignNumbers, setAutoAssignNumbers] = useState(false);
   const [previewing, setPreviewing] = useState(false);
   const [committing, setCommitting] = useState(false);
   const [commitResult, setCommitResult] = useState<{
@@ -246,7 +247,7 @@ export const AdminClientImportPanel: React.FC<{
 
   const runPreview = async (
     rowsToCheck: RawImportRow[],
-    opts?: { defaultPassword?: string; autoGeneratePasswords?: boolean }
+    opts?: { defaultPassword?: string; autoGeneratePasswords?: boolean; autoAssignNumbers?: boolean }
   ) => {
     if (rowsToCheck.length === 0) return;
     setPreviewing(true);
@@ -259,6 +260,7 @@ export const AdminClientImportPanel: React.FC<{
           rows: rowsToCheck,
           defaultPassword: opts?.defaultPassword ?? defaultPassword,
           autoGeneratePasswords: opts?.autoGeneratePasswords ?? autoGeneratePasswords,
+          autoAssignNumbers: opts?.autoAssignNumbers ?? autoAssignNumbers,
         }),
       });
       const data = await res.json();
@@ -320,6 +322,7 @@ export const AdminClientImportPanel: React.FC<{
           rows: rawRows,
           defaultPassword,
           autoGeneratePasswords,
+          autoAssignNumbers,
         }),
       });
       const data = await res.json();
@@ -544,6 +547,23 @@ export const AdminClientImportPanel: React.FC<{
             {isDe
               ? 'Sichere Passwörter automatisch erzeugen (wenn leer)'
               : 'Auto-generate secure passwords for rows without one'}
+          </label>
+          <label
+            title={isDe ? 'Nächste freie Nummer nach der höchsten vorhandenen Mandanten-Nr.' : 'Next free number after the highest existing client number'}
+            style={{ display: 'inline-flex', alignItems: 'center', gap: 8, fontSize: '0.84rem', color: '#334155', fontWeight: 600, paddingBottom: 8, cursor: 'pointer' }}
+          >
+            <input
+              type="checkbox"
+              checked={autoAssignNumbers}
+              onChange={(e) => {
+                const v = e.target.checked;
+                setAutoAssignNumbers(v);
+                if (rawRows.length > 0) runPreview(rawRows, { autoAssignNumbers: v });
+              }}
+            />
+            {isDe
+              ? 'Mandanten-Nr. automatisch vergeben (wenn leer)'
+              : 'Auto-assign client numbers for rows without one'}
           </label>
           {rawRows.length > 0 && (
             <button
