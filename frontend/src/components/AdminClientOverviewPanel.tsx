@@ -266,6 +266,10 @@ export const AdminClientOverviewPanel: React.FC<{
     password: '',
   });
   const [showEditPassword, setShowEditPassword] = useState(false);
+  // staff assigned to the client being edited (ids of STAFF users)
+  const [editAssigned, setEditAssigned] = useState<string[]>([]);
+  const [editAssignedOrig, setEditAssignedOrig] = useState<string[]>([]);
+  const [editAssignLoading, setEditAssignLoading] = useState(false);
   const [newClientPassword, setNewClientPassword] = useState('');
   const [savingPassword, setSavingPassword] = useState(false);
   const [savedPasswordsByClient, setSavedPasswordsByClient] = useState<Record<string, string>>({});
@@ -702,7 +706,40 @@ export const AdminClientOverviewPanel: React.FC<{
       password: '',
     });
     setShowEditPassword(false);
+    setEditAssigned([]);
+    setEditAssignedOrig([]);
     setEditOpen(true);
+    // team list + current staff assignments of this client
+    setEditAssignLoading(true);
+    const auth: Record<string, string> = token ? { Authorization: `Bearer ${token}` } : {};
+    (async () => {
+      try {
+        const [uRes, aRes] = await Promise.all([
+          fetch(`${API_BASE}/admin/users`, { headers: auth }),
+          fetch(`${API_BASE}/admin/assignments`, { headers: auth }),
+        ]);
+        if (uRes.ok) {
+          const list = await uRes.json();
+          setTeamUsers(
+            (Array.isArray(list) ? list : [])
+              .filter((u: any) => u && u.role !== 'CLIENT' && u.is_active !== false && String(u.name || '').trim())
+              .map((u: any) => ({ id: String(u.id), name: String(u.name).trim(), role: String(u.role) }))
+          );
+        }
+        if (aRes.ok) {
+          const rows = await aRes.json();
+          const ids = (Array.isArray(rows) ? rows : [])
+            .filter((a: any) => String(a.client_user_id) === String(cl.client_id))
+            .map((a: any) => String(a.staff_user_id));
+          setEditAssigned(ids);
+          setEditAssignedOrig(ids);
+        }
+      } catch {
+        /* list stays empty */
+      } finally {
+        setEditAssignLoading(false);
+      }
+    })();
   };
 
   const saveEditClient = async () => {
@@ -768,6 +805,34 @@ export const AdminClientOverviewPanel: React.FC<{
         error(isDe ? 'Verbindungsfehler (Passwort)' : 'Connection error (password)');
         setSavingEdit(false);
         return;
+      }
+    }
+    // staff assignments: add new ticks, remove un-ticked ones
+    if (selectedClient) {
+      const clientUserId = selectedClient.client_id;
+      const added = editAssigned.filter((id) => !editAssignedOrig.includes(id));
+      const removed = editAssignedOrig.filter((id) => !editAssigned.includes(id));
+      const failed: string[] = [];
+      for (const [method, list] of [['POST', added], ['DELETE', removed]] as const) {
+        for (const staffId of list) {
+          const r = await fetch(`${API_BASE}/admin/assignments`, {
+            method,
+            headers: {
+              'Content-Type': 'application/json',
+              ...(token ? { Authorization: `Bearer ${token}` } : {}),
+            },
+            body: JSON.stringify({ staff_user_id: staffId, client_user_id: clientUserId }),
+          }).catch(() => null);
+          if (!r || !r.ok) failed.push(teamUsers.find((t) => t.id === staffId)?.name || staffId);
+        }
+      }
+      if (failed.length) {
+        error((isDe ? 'Zuweisung nicht gespeichert: ' : 'Assignment not saved: ') + failed.join(', '));
+        setSavingEdit(false);
+        return;
+      }
+      if (added.length || removed.length) {
+        success(isDe ? 'Mitarbeiter-Zuweisung gespeichert' : 'Staff assignment saved');
       }
     }
     setSavingEdit(false);
@@ -895,6 +960,41 @@ export const AdminClientOverviewPanel: React.FC<{
                       </select></label>
                     <label><span style={lbl}>{isDe ? 'Mandanten-Nr.' : 'Client no.'}</span>
                       <input value={c.client_number} disabled style={{ ...inp, background: '#f1f5f9', color: '#64748b' }} /></label>
+                    <div style={{ gridColumn: '1 / -1' }}>
+                      <span style={lbl}>{isDe ? 'Zugewiesene Mitarbeiter (sehen diesen Mandanten im Staff-Portal)' : 'Assigned staff (see this client in the staff portal)'}</span>
+                      {editAssignLoading ? (
+                        <div style={{ fontSize: '0.8rem', color: '#64748b', padding: '0.4rem 0' }}>{isDe ? 'Lädt …' : 'Loading …'}</div>
+                      ) : teamUsers.filter((t) => t.role === 'STAFF').length === 0 ? (
+                        <div style={{ fontSize: '0.8rem', color: '#64748b', padding: '0.4rem 0' }}>
+                          {isDe ? 'Noch keine Mitarbeiter – in der Benutzerverwaltung anlegen.' : 'No staff yet – create them in User Management.'}
+                        </div>
+                      ) : (
+                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.45rem', maxHeight: 132, overflowY: 'auto', border: '1px solid #e2e8f0', borderRadius: 8, padding: '0.5rem' }}>
+                          {teamUsers.filter((t) => t.role === 'STAFF').map((t) => {
+                            const on = editAssigned.includes(t.id);
+                            return (
+                              <label
+                                key={t.id}
+                                style={{
+                                  display: 'inline-flex', alignItems: 'center', gap: 6, padding: '0.3rem 0.6rem', borderRadius: 999,
+                                  border: on ? '1px solid #1d4ed8' : '1px solid #cbd5e1', background: on ? '#eff6ff' : '#ffffff',
+                                  color: on ? '#1d4ed8' : '#0f172a', fontSize: '0.8rem', fontWeight: 700, cursor: 'pointer',
+                                }}
+                              >
+                                <input
+                                  type="checkbox"
+                                  checked={on}
+                                  onChange={(e) =>
+                                    setEditAssigned((prev) => (e.target.checked ? [...prev, t.id] : prev.filter((x) => x !== t.id)))
+                                  }
+                                />
+                                {t.name}
+                              </label>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
                     <label style={{ gridColumn: '1 / -1' }}><span style={lbl}>{isDe ? 'Neues Passwort (optional, mind. 6 Zeichen)' : 'New password (optional, min. 6 characters)'}</span>
                       <span style={{ position: 'relative', display: 'block' }}>
                         <input
