@@ -37,6 +37,7 @@ import { clientTodoService } from './services/clientTodoService.js';
 import { clientCrmService } from './services/clientCrmService.js';
 import { smtpMailService } from './services/smtpMailService.js';
 import { clientPasswordVault } from './services/clientPasswordVault.js';
+import { totpService } from './services/totpService.js';
 import { clientCalendarService } from './services/clientCalendarService.js';
 import { googleCalendarService, GOOGLE_EVENT_PREFIX } from './services/googleCalendarService.js';
 import { driveDeletionWatcher } from './services/driveDeletionWatcher.js';
@@ -55,7 +56,7 @@ import { adminPayrollService } from './services/adminPayrollService.js';
 import { correspondenceService } from './services/correspondenceService.js';
 import { payrollService } from './services/payrollService.js';
 import { payslipService } from './services/payslipService.js';
-import { adminService } from './services/adminService.js';
+import { adminService, teamPasswordProblem } from './services/adminService.js';
 import { clientFolderService } from './services/clientFolderService.js';
 import { deletionApprovalService } from './services/deletionApprovalService.js';
 import { backupService } from './services/backupService.js';
@@ -270,6 +271,35 @@ app.use('/api', (req: AuthenticatedRequest, res, next) => {
   tenantContext.run({ tenantId }, () => next());
 });
 
+// CLIENT: may only name itself, and never receives another client's records.
+app.use('/api', (req: AuthenticatedRequest, res, next) => {
+  if (req.user?.role !== 'CLIENT') return next();
+  const me = req.user.id;
+  const isOther = (cid: string): boolean => {
+    const key = String(cid || '').trim();
+    if (!key || key === me) return false;
+    const owner = tenantService.clientUserIdOf(key);
+    return owner !== null ? owner !== me : key === 'all';
+  };
+  const named = [req.query?.client_id, req.query?.clientId, req.body?.client_id, req.body?.clientId]
+    .map((v) => (typeof v === 'string' ? v.trim() : ''))
+    .filter(Boolean);
+  if (named.some(isOther)) return res.status(403).json({ error: 'Zugriff verweigert: fremde Mandanten-ID.' });
+  const originalJson = res.json.bind(res);
+  (res as any).json = (body: any) => {
+    const one = body && typeof body === 'object' && !Array.isArray(body) ? body : null;
+    const inner = one && [one, one.item, one.data, one.record, one.statement, one.letter, one.contract, one.client, one.invoice].find(
+      (x: any) => x && typeof x === 'object' && !Array.isArray(x) && (x.client_id || x.clientId)
+    );
+    if (inner && isOther(String(inner.client_id || inner.clientId))) {
+      res.status(404);
+      return originalJson({ ok: false, error: 'Not found.' });
+    }
+    return originalJson(tenantService.scrubWith((cid) => !isOther(cid), body));
+  };
+  next();
+});
+
 // Staff: routes that name a record (not a client) – look up the record's client first.
 // Client-side routes that staff never need are closed for staff.
 const STAFF_CLOSED: RegExp[] = [
@@ -384,7 +414,8 @@ app.post('/api/public/signup-checkout', async (req: AuthenticatedRequest, res) =
     if (!plan) return res.status(400).json({ ok: false, error: 'Please choose a plan.' });
     if (!name || !company) return res.status(400).json({ ok: false, error: 'Name and company are required.' });
     if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return res.status(400).json({ ok: false, error: 'Please enter a valid email.' });
-    if (password.length < 8) return res.status(400).json({ ok: false, error: 'Password must have at least 8 characters.' });
+    const weakPw = teamPasswordProblem(password);
+    if (weakPw) return res.status(400).json({ ok: false, error: weakPw });
     if (req.body?.accept_terms !== true) return res.status(400).json({ ok: false, error: 'Please accept the terms and the privacy policy.' });
 
     const taken = await pool.query('SELECT 1 FROM users WHERE LOWER(TRIM(email)) = $1 LIMIT 1', [email]);
@@ -548,6 +579,7 @@ app.post('/api/auth/login', async (req, res) => {
         user: result.user,
         maskedEmail: result.maskedEmail,
         demoOtp: result.demoOtp,
+        method: result.method || 'email',
         message: result.message,
       });
     }
@@ -575,7 +607,7 @@ app.post('/api/auth/verify-otp', async (req, res) => {
     }
 
     const ip = req.ip || req.socket.remoteAddress || '127.0.0.1';
-    const result = authService.verifyOtp(tempToken, otp, ip);
+    const result = await authService.verifyOtp(tempToken, otp, ip);
     if (!result.success) {
       return res.status(401).json({ error: result.error });
     }
@@ -592,14 +624,60 @@ app.post('/api/auth/verify-otp', async (req, res) => {
 });
 
 // POST /api/auth/resend-otp
-app.post('/api/auth/resend-otp', (req, res) => {
+app.post('/api/auth/resend-otp', async (req, res) => {
   const { tempToken } = req.body;
   if (!tempToken) {
     return res.status(400).json({ error: 'Sitzungstoken erforderlich.' });
   }
 
-  const result = authService.resendOtp(tempToken);
+  const result = await authService.resendOtp(tempToken);
   return res.json(result);
+});
+
+// Authenticator app (TOTP) for admin / staff: status, setup, confirm, switch off
+const teamOnly = (req: AuthenticatedRequest, res: any): boolean => {
+  if (['ADMIN', 'STAFF', 'SUPERADMIN'].includes(String(req.user?.role || ''))) return true;
+  res.status(403).json({ ok: false, error: 'Only for admin and staff logins.' });
+  return false;
+};
+app.get('/api/auth/totp', async (req: AuthenticatedRequest, res) => {
+  if (!teamOnly(req, res)) return;
+  return res.json({ ok: true, enabled: await totpService.isEnabled(req.user!.id), available: totpService.available() });
+});
+app.post('/api/auth/totp/setup', async (req: AuthenticatedRequest, res) => {
+  if (!teamOnly(req, res)) return;
+  try {
+    const r = await totpService.startSetup(req.user!.id, req.user!.email || req.user!.id);
+    return res.status(r.ok ? 200 : 400).json(r);
+  } catch (err: any) {
+    return res.status(500).json({ ok: false, error: err?.message || 'Setup failed' });
+  }
+});
+app.post('/api/auth/totp/confirm', async (req: AuthenticatedRequest, res) => {
+  if (!teamOnly(req, res)) return;
+  try {
+    const r = await totpService.confirmSetup(req.user!.id, String(req.body?.code || ''));
+    if (r.ok) {
+      const ip = req.ip || req.socket.remoteAddress || '127.0.0.1';
+      await adminService.recordAudit(req.user!.id, 'TOTP_ENABLED', 'AUTH_2FA', ip, {});
+    }
+    return res.status(r.ok ? 200 : 400).json(r);
+  } catch (err: any) {
+    return res.status(500).json({ ok: false, error: err?.message || 'Confirm failed' });
+  }
+});
+app.post('/api/auth/totp/disable', async (req: AuthenticatedRequest, res) => {
+  if (!teamOnly(req, res)) return;
+  try {
+    const r = await totpService.disable(req.user!.id, String(req.body?.code || ''));
+    if (r.ok) {
+      const ip = req.ip || req.socket.remoteAddress || '127.0.0.1';
+      await adminService.recordAudit(req.user!.id, 'TOTP_DISABLED', 'AUTH_2FA', ip, {});
+    }
+    return res.status(r.ok ? 200 : 400).json(r);
+  } catch (err: any) {
+    return res.status(500).json({ ok: false, error: err?.message || 'Failed' });
+  }
 });
 
 // POST /api/auth/refresh - new access token from the refresh token (cookie or body); rotates the refresh token
@@ -850,9 +928,14 @@ app.post('/api/auth/accept-privacy', async (req, res) => {
 
 // --- BANK STATEMENT TRACKING & RECONCILIATION ENDPOINTS (PDF Page 8) ---
 // GET /api/bank-statements - List all statements
-app.get('/api/bank-statements', async (_req, res) => {
+app.get('/api/bank-statements', async (req: AuthenticatedRequest, res) => {
   try {
-    const list = await bankStatementService.getAllStatements();
+    // only statements of clients the caller may see (a client: only its own)
+    const list = (await bankStatementService.getAllStatements()).filter((row: any) => {
+      const cid = row?.document_id ? dbService.getById(String(row.document_id))?.client_id : null;
+      if (!cid) return req.user?.role === 'ADMIN' && canAccessClient(req, null);
+      return canAccessClient(req, String(cid));
+    });
     res.json(list);
   } catch (err: any) {
     res.status(500).json({ error: err.message });
@@ -860,10 +943,12 @@ app.get('/api/bank-statements', async (_req, res) => {
 });
 
 // GET /api/bank-statements/:id - Get statement details and reconciled transactions
-app.get('/api/bank-statements/:id', async (req, res) => {
+app.get('/api/bank-statements/:id', async (req: AuthenticatedRequest, res) => {
   try {
-    const statement = await bankStatementService.getStatementById(req.params.id);
-    if (!statement) {
+    const statement: any = await bankStatementService.getStatementById(String(req.params.id));
+    const ownerId = statement?.document_id ? dbService.getById(String(statement.document_id))?.client_id : null;
+    const mayOpen = ownerId ? canAccessClient(req, String(ownerId)) : req.user?.role === 'ADMIN';
+    if (!statement || !mayOpen) {
       return res.status(404).json({ error: 'Kontoauszug nicht gefunden (Statement not found).' });
     }
     res.json(statement);
@@ -8729,7 +8814,10 @@ app.get('/api/admin/users', async (req: AuthenticatedRequest, res) => {
 // POST /api/admin/users - Create new Client, Staff, or Admin account
 app.post('/api/admin/users', async (req, res) => {
   try {
-    const { email, name, role, password = 'password123', client_number } = req.body;
+    const { email, name, role, password, client_number } = req.body;
+    if (!password || !String(password).trim()) {
+      return res.status(400).json({ error: 'Passwort erforderlich (Password required).' });
+    }
     if (!email || !name || !role) {
       return res.status(400).json({ error: 'E-Mail, Name und Rolle erforderlich (Email, name, and role required).' });
     }

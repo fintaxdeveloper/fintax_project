@@ -549,7 +549,7 @@ function stepD(inp: RuleInput, lower: string): RuleDecision | null {
         reviewKind: 'MISSING_BELEG_INCOMING',
         question: isDeposit
           ? 'Kunden-Anzahlung ohne zugeordnete Rechnung — auf 1718 (Erhaltene Anzahlungen) buchen oder Rechnung hochladen?'
-          : 'Für diesen Geldeingang wurde keine QA24-Rechnung gefunden. Bitte Beleg hochladen oder Konto bestätigen.',
+          : 'Für diesen Geldeingang wurde keine passende eigene Ausgangsrechnung gefunden. Bitte Beleg hochladen oder Konto bestätigen.',
         reason: isDeposit
           ? 'incoming customer deposit (Anzahlung) with no QA24 invoice → suggest 1718'
           : 'incoming bank payment with no QA24 invoice or VIN → Beleg fehlt question',
@@ -621,7 +621,7 @@ export function decideAccount(inp: RuleInput): RuleDecision {
             ? 'MISSING_BELEG_INCOMING'
             : 'UNKNOWN',
         ...(inp.sh === 'S' && inp.konto === '1200' && !inp.beleg && !hasVin(txt) && inp.amount >= 500
-          ? { question: isCarDealer ? 'Für diesen Geldeingang wurde keine QA24-Rechnung gefunden. Bitte Beleg hochladen oder Konto bestätigen.' : 'Für diesen Geldeingang wurde kein Beleg gefunden. Bitte Beleg hochladen oder Konto bestätigen.' }
+          ? { question: isCarDealer ? 'Für diesen Geldeingang wurde keine passende eigene Ausgangsrechnung gefunden. Bitte Beleg hochladen oder Konto bestätigen.' : 'Für diesen Geldeingang wurde kein Beleg gefunden. Bitte Beleg hochladen oder Konto bestätigen.' }
           : {}),
         reason: 'no rule matched → review question',
       };

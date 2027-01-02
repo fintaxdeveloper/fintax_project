@@ -1,6 +1,7 @@
 import React, { useState, useRef } from 'react';
 import { X, Camera, User as UserIcon, Phone, MapPin, Save, CheckCircle2 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { AuthenticatorSetup } from './AuthenticatorSetup';
 import type { Language } from '../translations';
 
 interface ProfileEditModalProps {
@@ -346,6 +347,7 @@ export const ProfileEditModal: React.FC<ProfileEditModalProps> = ({ lang, onClos
             </button>
           </div>
         </form>
+        {['ADMIN', 'STAFF', 'SUPERADMIN'].includes(String(user.role || '')) && <AuthenticatorSetup isDe={isDe} />}
       </div>
     </div>
   );

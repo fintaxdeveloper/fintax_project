@@ -3,6 +3,30 @@ import dotenv from 'dotenv';
 import { Request, Response, NextFunction } from 'express';
 import { pool } from './pgClient.js';
 import { clientPasswordVault } from './clientPasswordVault.js';
+import { smtpMailService } from './smtpMailService.js';
+import { totpService } from './totpService.js';
+
+/** Only for a local test machine: OTP_SHOW_ON_SCREEN=true shows the login code on screen. Never on the live server. */
+const showOtpOnScreen = (): boolean =>
+  String(process.env.OTP_SHOW_ON_SCREEN || '').toLowerCase() === 'true' && process.env.NODE_ENV !== 'production';
+
+/** Send the login code by email. If that fails, the code is written to the server log only (root access), never to the browser. */
+async function deliverLoginCode(email: string, name: string, otp: string): Promise<boolean> {
+  const sent = await smtpMailService.sendMail({
+    to: [email],
+    subject: `FinTax Anmeldecode: ${otp}`,
+    text:
+      `Hallo ${name || ''},\n\n` +
+      `Ihr Anmeldecode für FinTax lautet: ${otp}\n` +
+      `Er ist 10 Minuten gültig.\n\n` +
+      `Wenn Sie sich nicht anmelden wollten, ignorieren Sie diese E-Mail und ändern Sie Ihr Passwort.\n\n` +
+      `Your FinTax login code: ${otp} (valid for 10 minutes).\n`,
+  });
+  if (!sent.ok) {
+    console.warn(`[FinTax 2FA] Email to ${maskEmail(email)} failed (${sent.error}). Code for emergency login: [ ${otp} ]`);
+  }
+  return sent.ok;
+}
 
 dotenv.config();
 
@@ -177,6 +201,7 @@ export const authService = {
     user?: AuthUser;
     maskedEmail?: string;
     demoOtp?: string; // provided for development & testing convenience
+    method?: 'email' | 'totp';
     message: string;
   } | null> {
     const cleanId = identifier.trim().toLowerCase().replace(/^kdnr\s+/i, '');
@@ -265,13 +290,16 @@ export const authService = {
       const tempToken = `otp_sess_${crypto.randomBytes(16).toString('hex')}`;
       const expiresAt = Date.now() + 10 * 60 * 1000; // 10 minutes
 
+      // Authenticator app switched on → the code comes from the app, no email.
+      const useApp = await totpService.isEnabled(authUser.id);
       pendingOtpSessions.set(tempToken, {
         tempToken,
         user: authUser,
         otp,
         expiresAt,
         createdAt: Date.now(),
-      });
+        method: useApp ? 'totp' : 'email',
+      } as any);
 
       // Audit Log for 2FA generation
       pool.query(
@@ -287,15 +315,28 @@ export const authService = {
         ]
       ).catch(() => {});
 
-      console.log(`[FinTax 2FA Security] Email OTP for ${authUser.email} (${authUser.role}): [ ${otp} ] (Valid for 10 min)`);
+      if (useApp) {
+        return {
+          requires2FA: true,
+          tempToken,
+          user: authUser,
+          method: 'totp',
+          maskedEmail: maskEmail(authUser.email),
+          message: 'Bitte den Code aus Ihrer Authenticator-App eingeben.',
+        };
+      }
+      const mailed = await deliverLoginCode(authUser.email, authUser.name, otp);
 
       return {
         requires2FA: true,
         tempToken,
         user: authUser,
+        method: 'email',
         maskedEmail: maskEmail(authUser.email),
-        demoOtp: otp,
-        message: `Einmalcode (OTP) an ${maskEmail(authUser.email)} generiert.`,
+        demoOtp: showOtpOnScreen() ? otp : undefined,
+        message: mailed
+          ? `Einmalcode an ${maskEmail(authUser.email)} gesendet.`
+          : `Einmalcode konnte nicht per E-Mail gesendet werden. Bitte Administrator kontaktieren.`,
       };
     }
 
@@ -326,11 +367,11 @@ export const authService = {
   /**
    * PDF Requirement: Verifies the 6-digit One-Time Code for Staff/Admin
    */
-  verifyOtp(
+  async verifyOtp(
     tempToken: string,
     enteredOtp: string,
     ipAddress = '127.0.0.1'
-  ): { success: boolean; token?: string; user?: AuthUser; error?: string } {
+  ): Promise<{ success: boolean; token?: string; user?: AuthUser; error?: string }> {
     const session = pendingOtpSessions.get(tempToken);
     if (!session) {
       return { success: false, error: 'Sitzung abgelaufen oder ungültig. Bitte erneut anmelden.' };
@@ -341,7 +382,18 @@ export const authService = {
       return { success: false, error: 'Der Einmalcode ist abgelaufen (Gültigkeit 10 Minuten). Bitte neuen Code anfordern.' };
     }
 
-    if (session.otp !== enteredOtp.trim()) {
+    const codeOk =
+      (session as any).method === 'totp'
+        ? await totpService.verify(session.user.id, String(enteredOtp || '').trim())
+        : session.otp === String(enteredOtp || '').trim();
+    if (!codeOk) {
+      // max. 5 wrong tries per code, then the login must start again (no guessing through 1,000,000 codes)
+      const tries = ((session as any).failedTries || 0) + 1;
+      (session as any).failedTries = tries;
+      if (tries >= 5) {
+        pendingOtpSessions.delete(tempToken);
+        return { success: false, error: 'Zu viele falsche Codes. Bitte erneut anmelden.' };
+      }
       return { success: false, error: 'Ungültiger Einmalcode. Bitte überprüfen Sie die E-Mail.' };
     }
 
@@ -379,7 +431,7 @@ export const authService = {
   /**
    * Resend a fresh OTP
    */
-  resendOtp(tempToken: string): { success: boolean; demoOtp?: string; message: string } {
+  async resendOtp(tempToken: string): Promise<{ success: boolean; demoOtp?: string; message: string }> {
     const session = pendingOtpSessions.get(tempToken);
     if (!session) {
       return { success: false, message: 'Ungültige Sitzung.' };
@@ -387,15 +439,19 @@ export const authService = {
 
     const newOtp = Math.floor(100000 + Math.random() * 900000).toString();
     session.otp = newOtp;
+    (session as any).failedTries = 0;
+    (session as any).method = 'email'; // "send code by email" = backup when the phone is not at hand
     session.expiresAt = Date.now() + 10 * 60 * 1000;
     pendingOtpSessions.set(tempToken, session);
 
-    console.log(`[FinTax 2FA Security] Resent OTP for ${session.user.email}: [ ${newOtp} ]`);
+    const mailed = await deliverLoginCode(session.user.email, session.user.name, newOtp);
 
     return {
       success: true,
-      demoOtp: newOtp,
-      message: `Neuer Einmalcode an ${maskEmail(session.user.email)} generiert.`,
+      demoOtp: showOtpOnScreen() ? newOtp : undefined,
+      message: mailed
+        ? `Neuer Einmalcode an ${maskEmail(session.user.email)} gesendet.`
+        : `Einmalcode konnte nicht per E-Mail gesendet werden. Bitte Administrator kontaktieren.`,
     };
   },
 
@@ -440,11 +496,11 @@ export const authService = {
       expiresAt: Date.now() + 10 * 60 * 1000,
     });
 
-    console.log(`[FinTax Password Reset] Email OTP for ${userRow.email}: [ ${otp} ] (Valid for 10 min)`);
+    // (The public forgot-password routes are switched off in server.ts; only an admin sets client passwords.)
     return {
       success: true,
       maskedEmail: maskEmail(userRow.email),
-      demoOtp: otp,
+      demoOtp: showOtpOnScreen() ? otp : undefined,
       message: `OTP-Code an ${maskEmail(userRow.email)} gesendet (OTP code sent to ${maskEmail(userRow.email)}).`,
     };
   },

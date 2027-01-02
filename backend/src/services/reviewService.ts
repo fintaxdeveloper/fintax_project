@@ -1320,7 +1320,7 @@ Return ONLY JSON: { "results": [ { "id": 0, "gegenkonto": "....", "confidence": 
           title: isDeposit ? 'Beleg fehlt: Erhaltene Anzahlung ohne Rechnung' : 'Beleg fehlt: Geldeingang ohne Rechnung',
           question:
             it.reviewHint.question ||
-            'Für diesen Geldeingang wurde keine QA24-Rechnung gefunden. Bitte Beleg hochladen oder passendes Konto wählen:',
+            'Für diesen Geldeingang wurde keine passende eigene Ausgangsrechnung gefunden. Bitte Beleg hochladen oder passendes Konto wählen:',
           details: `Eingang ${amt.toFixed(2)} € • keine passende Ausgangsrechnung im Beleg-Index`,
           options: [
             ...INCOME_OPTIONS.map((o) => (isDeposit && o.gegenkonto === '1718' ? { ...o, recommended: true } : o)),
@@ -2751,7 +2751,7 @@ Return ONLY JSON: { "results": [ { "id": 0, "gegenkonto": "....", "confidence": 
               ? 'rule:unclassified_vendor'
               : 'rule:wrong_account_proposed',
           cause: isMissingIncomingAnswered
-            ? `Incoming payment had no matched QA24 invoice (system ${prop.gegenkonto}, user ${t.item.gegenkonto})`
+            ? `Incoming payment had no matched own sales invoice (system ${prop.gegenkonto}, user ${t.item.gegenkonto})`
             : isUnclassified
               ? 'No vendor/keyword rule matched (provisional 4900 changed by user)'
               : `Rule proposed ${prop.konto}->${prop.gegenkonto}, user changed to ${t.item.konto}->${t.item.gegenkonto}`,

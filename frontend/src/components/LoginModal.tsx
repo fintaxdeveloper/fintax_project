@@ -62,6 +62,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({ lang, onClose }) => {
   const [step, setStep] = useState<'CREDENTIALS' | 'OTP' | 'FORGOT_EMAIL' | 'FORGOT_OTP' | 'FORGOT_NEW_PASSWORD'>('CREDENTIALS');
   const [tempToken, setTempToken] = useState<string>('');
   const [maskedEmail, setMaskedEmail] = useState<string>('');
+  const [otpMethod, setOtpMethod] = useState<'email' | 'totp'>('email');
   const [demoOtp, setDemoOtp] = useState<string>('');
   const [otpInput, setOtpInput] = useState<string>('');
   const [resending, setResending] = useState(false);
@@ -135,7 +136,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({ lang, onClose }) => {
               ✓
             </div>
             <span style={{ fontSize: '0.75rem', fontWeight: 700, color: '#065f46' }}>
-              99.8% KI-Genauigkeit
+              KI-Vorschlag, Sie prüfen
             </span>
           </div>
 
@@ -487,8 +488,9 @@ export const LoginModal: React.FC<LoginModalProps> = ({ lang, onClose }) => {
       setStep('OTP');
       setTempToken(res.tempToken);
       setMaskedEmail(res.maskedEmail || '');
+      setOtpMethod(res.method === 'totp' ? 'totp' : 'email');
       setDemoOtp(res.demoOtp || '');
-      setOtpInput(res.demoOtp || ''); // prefill for easy test
+      setOtpInput(res.demoOtp || ''); // only on a local test machine (OTP_SHOW_ON_SCREEN)
     } else {
       if (onClose) onClose();
     }
@@ -520,6 +522,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({ lang, onClose }) => {
     setResending(true);
     const res = await resendOtp(tempToken);
     setResending(false);
+    if (res.success) setOtpMethod('email'); // backup: code by email
     if (res.success && res.demoOtp) {
       setDemoOtp(res.demoOtp);
       setOtpInput(res.demoOtp);
@@ -758,7 +761,9 @@ export const LoginModal: React.FC<LoginModalProps> = ({ lang, onClose }) => {
               }}
             >
               {step === 'OTP'
-                ? (lang === 'de' ? `6-stelligen Code an ${maskedEmail} gesendet` : `One-time code sent to ${maskedEmail}`)
+                ? otpMethod === 'totp'
+                  ? (lang === 'de' ? 'Code aus Ihrer Authenticator-App eingeben' : 'Enter the code from your authenticator app')
+                  : (lang === 'de' ? `6-stelligen Code an ${maskedEmail} gesendet` : `One-time code sent to ${maskedEmail}`)
                 : step === 'FORGOT_EMAIL'
                 ? (lang === 'de' ? 'Geben Sie Ihre E-Mail-Adresse ein, um einen OTP-Code zu erhalten.' : 'Enter your email address to receive a one-time OTP code.')
                 : step === 'FORGOT_OTP'
@@ -1013,7 +1018,11 @@ export const LoginModal: React.FC<LoginModalProps> = ({ lang, onClose }) => {
                       <strong style={{ letterSpacing: '0.25em', fontSize: '1.15rem', color: '#14532d' }}>{demoOtp}</strong>
                     </div>
                   ) : (
-                    <span>{lang === 'de' ? 'Einmalcode generiert' : 'Security code generated'}</span>
+                    <span>
+                      {otpMethod === 'totp'
+                        ? (lang === 'de' ? 'Google / Microsoft Authenticator öffnen' : 'Open Google / Microsoft Authenticator')
+                        : (lang === 'de' ? 'Bitte E-Mail prüfen (auch Spam)' : 'Please check your email (also spam)')}
+                    </span>
                   )}
                 </div>
               </div>
@@ -1083,7 +1092,9 @@ export const LoginModal: React.FC<LoginModalProps> = ({ lang, onClose }) => {
                   style={{ background: 'none', border: 'none', color: '#2563eb', cursor: 'pointer', fontWeight: 600 }}
                 >
                   <RefreshCw size={12} className={resending ? 'animate-spin' : ''} style={{ display: 'inline', marginRight: 4 }} />
-                  {lang === 'de' ? 'Code erneut senden' : 'Resend code'}
+                  {otpMethod === 'totp'
+                    ? (lang === 'de' ? 'Code per E-Mail senden' : 'Send code by email')
+                    : (lang === 'de' ? 'Code erneut senden' : 'Resend code')}
                 </button>
               </div>
             </form>
@@ -1305,7 +1316,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({ lang, onClose }) => {
             }}
           >
             <ShieldCheck size={14} color="#10b981" />
-            <span>GoBD & DSGVO zertifiziert • Serverstandort Frankfurt (DE)</span>
+            <span>GoBD-konform aufgebaut • Server in der EU (DSGVO)</span>
           </div>
         </div>
 

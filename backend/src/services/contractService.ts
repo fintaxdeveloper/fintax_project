@@ -171,6 +171,10 @@ class ContractService {
 
   public async seedDemoContractsIfEmpty(clientId: string): Promise<void> {
     if (!pool) return;
+    // Demo contracts only on a local test machine – a real client must never see contracts he did not enter.
+    const demo =
+      process.env.NODE_ENV === 'development' || String(process.env.SEED_DEMO_ACCOUNTS || '').toLowerCase() === 'true';
+    if (!demo) return;
     try {
       const countRes = await pool.query('SELECT COUNT(*) FROM client_contracts WHERE client_id = $1', [clientId]);
       if (parseInt(countRes.rows[0].count, 10) > 0) return;
@@ -285,10 +289,10 @@ class ContractService {
   public async getSummaryForClient(clientId: string): Promise<ContractsSummaryView> {
     if (!pool) {
       return {
-        running_costs_per_month: 2190.9,
-        active_contracts_count: 4,
-        ended_contracts_count: 1,
-        action_needed_count: 1,
+        running_costs_per_month: 0,
+        active_contracts_count: 0,
+        ended_contracts_count: 0,
+        action_needed_count: 0,
         action_needed: [],
         active_contracts: [],
         ended_contracts: [],

@@ -1468,7 +1468,7 @@ export const ClientPortal: React.FC<ClientPortalProps> = ({
                   </div>
                   <div style={{ marginTop: 6 }}>
                     <span style={{ fontSize: '0.7rem', fontWeight: 700, color: '#6d28d9', background: '#f5f3ff', padding: '2px 8px', borderRadius: 6 }}>
-                      {isDe ? 'DSGVO Frankfurt' : 'GoBD Certified'}
+                      {isDe ? 'DSGVO · EU-Server' : 'GDPR · EU server'}
                     </span>
                   </div>
                 </div>

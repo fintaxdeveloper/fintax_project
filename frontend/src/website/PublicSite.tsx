@@ -1345,7 +1345,7 @@ export function PublicSite({ lang, onLangChange, onLogin }: { lang: Language; on
     { i: <ShieldCheck size={20} />, t: 'SKR03' },
     { i: <FileCheck size={20} />, t: 'Agenda' },
     { i: <Lock size={20} />, t: 'GoBD' },
-    { i: <Landmark size={20} />, t: T(de, 'GDPR · Frankfurt', 'DSGVO · Frankfurt') },
+    { i: <Landmark size={20} />, t: T(de, 'GDPR · EU server', 'DSGVO · EU-Server') },
     { i: <Bot size={20} />, t: T(de, 'AI model', 'KI-Modell') },
     { i: <FolderSync size={20} />, t: 'Google Drive' },
     { i: <CalendarDays size={20} />, t: 'Google Calendar' },
@@ -1381,7 +1381,7 @@ export function PublicSite({ lang, onLangChange, onLogin }: { lang: Language; on
 
   const faqs = [
     { q: T(de, 'Does the AI book on its own?', 'Bucht die KI selbstständig?'), a: T(de, 'No. The AI reads documents and makes suggestions. Accounts are chosen by clear SKR03 rules, and anything unsure waits in the review list for you. Nothing from the AI is applied without your OK.', 'Nein. Die KI liest Dokumente und macht Vorschläge. Konten werden nach klaren SKR03-Regeln gewählt, Unsicheres wartet in der Prüfliste auf Sie. Nichts von der KI wird ohne Ihr OK übernommen.') },
-    { q: T(de, 'Where is the data stored – and where does the AI run?', 'Wo liegen die Daten – und wo läuft die KI?'), a: T(de, 'On our server in Frankfurt, Germany (GDPR). The AI (Ollama with Qwen models) runs on our own infrastructure – documents are not sent to outside AI services.', 'Auf unserem Server in Frankfurt (DSGVO). Die KI (Ollama mit Qwen-Modellen) läuft auf unserer eigenen Infrastruktur – Dokumente gehen nicht an externe KI-Dienste.') },
+    { q: T(de, 'Where is the data stored – and where does the AI run?', 'Wo liegen die Daten – und wo läuft die KI?'), a: T(de, 'On our server in the EU (GDPR). The AI (Ollama with Qwen models) runs on our own infrastructure – documents are not sent to outside AI services.', 'Auf unserem Server in der EU (DSGVO). Die KI (Ollama mit Qwen-Modellen) läuft auf unserer eigenen Infrastruktur – Dokumente gehen nicht an externe KI-Dienste.') },
     { q: T(de, 'Does it work with Agenda?', 'Funktioniert es mit Agenda?'), a: T(de, 'Yes. FinTax creates DATEV EXTF Buchungsstapel files (SKR03) that Agenda imports. Always test the first import in a test Mandant.', 'Ja. FinTax erstellt DATEV-EXTF-Buchungsstapel (SKR03), die Agenda importiert. Den ersten Import immer in einem Test-Mandanten prüfen.') },
     { q: T(de, 'Are the original documents changed?', 'Werden die Originalbelege verändert?'), a: T(de, 'Never. Uploaded originals are kept unchanged (GoBD). FinTax only reads them.', 'Nie. Hochgeladene Originale bleiben unverändert (GoBD). FinTax liest sie nur.') },
     { q: T(de, 'Is the payment real?', 'Ist die Zahlung echt?'), a: T(de, 'Not yet. The checkout is a test payment: no money is charged and no card data is asked for. Your account and subscription are created right away.', 'Noch nicht. Der Checkout ist eine Testzahlung: Es wird nichts abgebucht und keine Kartendaten abgefragt. Konto und Abo werden sofort angelegt.') },
@@ -1495,7 +1495,7 @@ export function PublicSite({ lang, onLangChange, onLogin }: { lang: Language; on
         <div className="fx-wrap" style={{ display: 'flex', alignItems: 'center', gap: 14, flexWrap: 'wrap', marginBottom: 18 }}>
           <span className="fx-eyebrow" style={{ fontSize: 17, color: INK }}>{T(de, 'Built for German accounting standards', 'Gebaut für deutsche Buchhaltungsstandards')}</span>
           <div style={{ flex: 1 }} />
-          <span style={{ fontWeight: 600, color: '#475569' }}>{T(de, 'Hosted in Frankfurt', 'Gehostet in Frankfurt')}</span>
+          <span style={{ fontWeight: 600, color: '#475569' }}>{T(de, 'Hosted in the EU', 'Gehostet in der EU')}</span>
         </div>
         <div className="fx-marquee">
           <div className="fx-track">
@@ -1864,7 +1864,7 @@ export function PublicSite({ lang, onLangChange, onLogin }: { lang: Language; on
           <span>© {new Date().getFullYear()} FinTax Consulting</span>
           <div style={{ flex: 1 }} />
           <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-            <Lock size={14} /> {T(de, 'Hosted in Frankfurt (GDPR)', 'Gehostet in Frankfurt (DSGVO)')}
+            <Lock size={14} /> {T(de, 'Hosted in the EU (GDPR)', 'Gehostet in der EU (DSGVO)')}
           </span>
           <button type="button" onClick={onLogin} style={{ border: 'none', background: 'none', color: CYAN, fontWeight: 700, cursor: 'pointer', fontFamily: 'inherit', fontSize: 14 }}>
             {T(de, 'Log in', 'Anmelden')}

@@ -22,6 +22,7 @@ export interface LoginResult {
   tempToken?: string;
   maskedEmail?: string;
   demoOtp?: string;
+  method?: 'email' | 'totp';
   error?: string;
 }
 
@@ -101,6 +102,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           tempToken: data.tempToken,
           maskedEmail: data.maskedEmail,
           demoOtp: data.demoOtp,
+          method: data.method === 'totp' ? 'totp' : 'email',
         };
       }
 

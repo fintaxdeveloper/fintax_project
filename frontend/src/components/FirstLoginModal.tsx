@@ -525,8 +525,8 @@ export const FirstLoginModal: React.FC<FirstLoginModalProps> = ({ lang, onComple
                 </div>
                 <p style={{ margin: '0 0 0.75rem 0' }}>
                   {lang === 'de'
-                    ? 'Alle von Ihnen hochgeladenen Rechnungen, Quittungen und Lohnunterlagen werden unveränderbar, revisionssicher und mit lückenlosem Prüfprotokoll für die gesetzliche Frist von 10 Jahren in zertifizierten Rechenzentren in Frankfurt am Main (Deutschland) archiviert.'
-                    : 'All invoices, receipts, and payroll documents uploaded by you are stored immutably and audit-proof for the statutory 10-year period in certified data centers located in Frankfurt, Germany.'}
+                    ? 'Alle von Ihnen hochgeladenen Rechnungen, Quittungen und Lohnunterlagen werden unveränderbar, revisionssicher und mit lückenlosem Prüfprotokoll für die gesetzliche Frist von 10 Jahren auf Servern in der EU archiviert.'
+                    : 'All invoices, receipts, and payroll documents uploaded by you are stored immutably and audit-proof for the statutory 10-year period on servers in the EU.'}
                 </p>
 
                 <div style={{ fontWeight: 800, color: '#0f172a', marginBottom: '0.5rem' }}>

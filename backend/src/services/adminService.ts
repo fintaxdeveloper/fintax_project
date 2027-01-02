@@ -5,6 +5,20 @@ import { googleDriveService } from './googleDriveService.js';
 import { clientFolderService } from './clientFolderService.js';
 import { revokeAllForUser } from './refreshTokenService.js';
 import { clientPasswordVault } from './clientPasswordVault.js';
+import crypto from 'crypto';
+
+/** Admin / staff logins open every client: their passwords must be hard to guess. null = ok. */
+export function teamPasswordProblem(pw: string): string | null {
+  const p = String(pw || '');
+  if (p.length < 12) return 'Admin/staff passwords need at least 12 characters (Admin/Mitarbeiter: mind. 12 Zeichen).';
+  if (!/[A-Za-z]/.test(p) || !/\d/.test(p)) return 'Use letters and numbers (Buchstaben und Zahlen verwenden).';
+  const low = p.toLowerCase();
+  if (['admin', 'staff', 'password', 'passwort', 'fintax', 'qwerty', '123456', '111111'].some((w) => low.includes(w))) {
+    return 'This password is too easy to guess (Passwort zu leicht zu erraten).';
+  }
+  return null;
+}
+const isTeamRole = (r: any) => ['ADMIN', 'STAFF', 'SUPERADMIN'].includes(String(r || '').toUpperCase());
 
 export interface UserRecord {
   id: string;
@@ -163,6 +177,26 @@ export const adminService = {
   },
 
   async seedInitialAccounts() {
+    // Demo logins (admin123 / staff123 / client123) only on a local test machine.
+    // On the live server nothing is created or re-activated here; only if there is no admin at all,
+    // one admin with a random one-time password is created (shown once in the server log).
+    const demo =
+      process.env.NODE_ENV === 'development' || String(process.env.SEED_DEMO_ACCOUNTS || '').toLowerCase() === 'true';
+    if (!demo) {
+      const admins = await pool.query(`SELECT 1 FROM users WHERE role = 'ADMIN' LIMIT 1`);
+      if (!admins.rows.length) {
+        const pw = crypto.randomBytes(12).toString('base64url');
+        await pool.query(
+          `INSERT INTO users (id, email, password_hash, role, name, is_active, first_login_done)
+           VALUES ('user_admin_1', 'admin@fintax.de', $1, 'ADMIN', 'FinTax Admin', TRUE, TRUE)
+           ON CONFLICT (id) DO NOTHING`,
+          [authService.hashPassword(pw)]
+        );
+        await pool.query(`UPDATE users SET tenant_id = id WHERE id = 'user_admin_1' AND tenant_id IS NULL`).catch(() => {});
+        console.warn(`[Setup] No admin found – created admin@fintax.de with one-time password ${pw} – change it after the first login.`);
+      }
+      return;
+    }
     const defaultUsers = [
       {
         id: 'user_admin_1',
@@ -380,6 +414,11 @@ export const adminService = {
     if (newPassword.length < 8) {
       return { success: false, error: 'Neues Passwort muss mindestens 8 Zeichen lang sein (Minimum 8 characters).' };
     }
+    const roleRes = await pool.query('SELECT role FROM users WHERE id = $1', [userId]);
+    if (isTeamRole(roleRes.rows[0]?.role)) {
+      const problem = teamPasswordProblem(newPassword);
+      if (problem) return { success: false, error: problem };
+    }
 
     const hashedNew = auth.hashPassword(newPassword);
     await pool.query(
@@ -455,9 +494,8 @@ export const adminService = {
     const cleanId = String(userId || '').trim();
     const cleanPass = String(newPassword || '');
     if (!cleanId) return { success: false, error: 'User id required.' };
-    if (cleanPass.length < 8) {
-      return { success: false, error: 'Password must be at least 8 characters.' };
-    }
+    const weak = teamPasswordProblem(cleanPass);
+    if (weak) return { success: false, error: weak };
     const userRes = await pool.query(
       `SELECT id, email, role FROM users WHERE id = $1 AND role IN ('STAFF', 'ADMIN') LIMIT 1`,
       [cleanId]
@@ -507,6 +545,10 @@ export const adminService = {
     await this.initTables();
     if (!plainPass || !plainPass.trim()) {
       throw new Error('Passwort darf nicht leer sein.');
+    }
+    if (isTeamRole(role)) {
+      const weak = teamPasswordProblem(plainPass.trim());
+      if (weak) throw new Error(weak);
     }
     const userId = `user_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
     const passHash = authService.hashPassword(plainPass.trim());
@@ -582,6 +624,11 @@ export const adminService = {
       values.push(updates.is_active);
     }
     if (updates.password && updates.password.trim()) {
+      const cur = await pool.query('SELECT role FROM users WHERE id = $1', [id]);
+      if (isTeamRole(updates.role ?? cur.rows[0]?.role)) {
+        const weak = teamPasswordProblem(updates.password.trim());
+        if (weak) throw new Error(weak);
+      }
       fields.push(`password_hash = $${idx++}`);
       values.push(authService.hashPassword(updates.password.trim()));
     }

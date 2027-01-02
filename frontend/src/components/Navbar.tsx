@@ -157,7 +157,7 @@ export const Navbar: React.FC<NavbarProps> = ({
               background: '#10b981',
               boxShadow: '0 0 6px rgba(16, 185, 129, 0.8)',
             }} />
-            <span className="fintax-server-text">Server: Frankfurt (DSGVO)</span>
+            <span className="fintax-server-text">Server: EU (DSGVO)</span>
           </div>
 
           {/* ── Language Toggle (EN, DE, FA, AR) ── */}
