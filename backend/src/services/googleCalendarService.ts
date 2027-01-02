@@ -355,7 +355,7 @@ async function listWindow(conn: GoogleCalendarConnection): Promise<any[]> {
     timeMax: new Date(now + PULL_FUTURE_DAYS * 86400000).toISOString(),
     singleEvents: 'true',
     showDeleted: 'true',
-    maxResults: '2500',
+    maxResults: '2000', // page size; more pages follow via nextPageToken
   });
   const items: any[] = [];
   for (let page = 0; page < 10; page++) {
