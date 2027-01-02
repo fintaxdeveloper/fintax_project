@@ -61,7 +61,7 @@ class AdminSystemStatusCard extends StatelessWidget {
           const Divider(height: 18, color: AppColors.borderLight),
           _buildStatusRow(
             label: Tr.get('gobdVaultLabel'),
-            value: isDe ? 'Verschlüsselt & GoBD-konform' : 'Encrypted & GoBD Certified',
+            value: isDe ? 'Verschlüsselt & GoBD-konform' : 'Encrypted & GoBD-compliant',
             statusBadge: 'VERIFIED',
             isSuccess: true,
           ),

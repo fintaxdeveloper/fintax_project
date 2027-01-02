@@ -727,6 +727,17 @@ export const exportService = {
 
     clientRulesService.checkRulesFreshness();
 
+    // Cash receipts scanned as a PDF (Kassenbuch scan) whose rows were saved as cash entries are booked by the
+    // Kassenbuch (1000). Their Beleg-index copy must not be booked a second time (audit #4: 108.85 became 217.70).
+    const isBookedCashScanRecord = (r: any): boolean => {
+      const parent = allDocs.find(
+        (d) =>
+          (r?.document_id && d.id === r.document_id) ||
+          (!r?.document_id && r?.source_checksum && d.file_checksum === r.source_checksum && d.client_id === doc.client_id)
+      );
+      return Boolean((parent?.extracted_data as any)?.cash_entries_saved);
+    };
+
     const now = new Date();
     const datePart = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}${String(now.getDate()).padStart(2, '0')}`;
     const timePart = `${String(now.getHours()).padStart(2, '0')}${String(now.getMinutes()).padStart(2, '0')}${String(now.getSeconds()).padStart(2, '0')}`;
@@ -1316,7 +1327,7 @@ export const exportService = {
           };
 
           // Track 3: Strict direction-aware, exclusive (1 bank line -> 1 doc), multi-line payment matching & genuine Kassenbelege booking
-          const clientRecords = belegIndexService.getClientIndex(doc.client_id, yearNum, monthNum, 0);
+          const clientRecords = belegIndexService.getClientIndex(doc.client_id, yearNum, monthNum, 0).filter((r) => !isBookedCashScanRecord(r));
           allClientRecords = clientRecords;
 
           const extractBankInvLoc = (b: BookingItem): string => {
@@ -2419,7 +2430,7 @@ export const exportService = {
       }
 
       // Merge cross-month OCR Beleg Index (multi-page PDFs grouped by invoice/contract/receipt)
-      const indexedBelege = belegIndexService.getClientIndex(doc.client_id, yearNum, monthNum, 6);
+      const indexedBelege = belegIndexService.getClientIndex(doc.client_id, yearNum, monthNum, 6).filter((r) => !isBookedCashScanRecord(r));
       for (const r of indexedBelege) {
         let idxAcc: '8193' | '8400' | '8125' | undefined;
         if (r.taxClause === 'EU' || r.skr03Account === '8125' || (r.partner && clientRulesService.isEuDealer(doc.client_id, r.partner))) {
@@ -2683,7 +2694,7 @@ export const exportService = {
         }
       };
 
-      const allLookbackRecords = belegIndexService.getClientIndex(doc.client_id, yearNum, monthNum, 99);
+      const allLookbackRecords = belegIndexService.getClientIndex(doc.client_id, yearNum, monthNum, 99).filter((r) => !isBookedCashScanRecord(r));
       const priorPeriodsMap = new Map<string, { year: number; month: number }>();
       const addPriorPeriod = (y: number, m: number) => {
         if (!Number.isFinite(y) || !Number.isFinite(m) || m < 1 || m > 12) return;

@@ -1536,7 +1536,32 @@ app.post('/api/bank/classify-upload', upload.single('file'), async (req, res) =>
 // --- CASH REGISTER (KASSE) ENTRIES ENDPOINTS ---
 const syncedCashMonthsCache = new Set<string>();
 
+/**
+ * Marks a PDF cash-receipt scan (POST /api/cash-entries/scan-receipt) as "booked by the Kassenbuch" when cash entries
+ * point to it (receipt_document_id). The export then skips its Beleg-index copy, so the receipts are not booked twice.
+ * Also clears the mark again when all its cash entries were deleted. Never touches the file itself.
+ */
+async function markCashScanDocsBooked(clientId?: string): Promise<void> {
+  try {
+    const r = await pool.query(
+      `SELECT DISTINCT receipt_document_id AS id FROM cash_entries WHERE receipt_document_id IS NOT NULL AND receipt_document_id <> ''${clientId ? ' AND client_id = $1' : ''}`,
+      clientId ? [clientId] : []
+    );
+    const used = new Set<string>(r.rows.map((row: any) => String(row.id)));
+    for (const d of dbService.getAll()) {
+      if (clientId && d.client_id !== clientId) continue;
+      if (d.staff_notes !== 'Kassenbeleg / Kassenbuch Scan' || !d.extracted_data) continue;
+      const want = used.has(d.id);
+      if (Boolean((d.extracted_data as any).cash_entries_saved) === want) continue;
+      dbService.update(d.id, { extracted_data: { ...d.extracted_data, cash_entries_saved: want } as any });
+    }
+  } catch (err: any) {
+    console.warn('[Cash scan] could not update booked marks:', err?.message || err);
+  }
+}
+
 async function syncMonthlyKassebelegeDocument(clientId: string, month: number, year: number): Promise<DocumentRecord | null> {
+  await markCashScanDocsBooked(clientId);
   try {
     if (!clientId || !(month >= 1 && month <= 12) || !(year >= 2000 && year <= 2100)) return null;
     const monthPadded = String(month).padStart(2, '0');
@@ -1691,6 +1716,7 @@ async function syncMonthlyKassebelegeDocument(clientId: string, month: number, y
 }
 
 async function ensureAllCashBookMonthsSynced(clientId?: string): Promise<void> {
+  await markCashScanDocsBooked(clientId);
   try {
     const distinct = await cashEntryService.listDistinctMonths(clientId);
     const allDocs = dbService.getAll();
@@ -9735,6 +9761,7 @@ app.listen(PORT, async () => {
   await adminService.initTables();
   await bankAccountService.initTables();
   await cashEntryService.initTables();
+  await markCashScanDocsBooked();
   await companyMasterDataService.initTables();
   await clientOverviewService.initTables();
   await clientTodoService.initTables();

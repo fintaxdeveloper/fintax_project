@@ -35,7 +35,7 @@ class AppTranslations {
       'invalidCredentials': 'Invalid credentials.',
       'connectionError': 'Connection error',
       'complianceNote': 'GDPR & GoBD compliant • Server in Germany',
-      'splashCompliance': 'GDPR & GoBD Certified • Frankfurt (DE)',
+      'splashCompliance': 'GoBD-compliant design • EU servers (GDPR)',
       'yourFinancesTitle': 'Your finances,\nalways in order.',
       'loginSubtitle':
           'Upload documents. Track tasks. Stay in touch with FinTax.',
@@ -53,7 +53,7 @@ class AppTranslations {
       'firstLoginTitle': 'First Login & Privacy',
       'privacyNoticeTitle': 'Privacy Notice (GoBD & GDPR)',
       'privacyNoticeBody':
-          'Your data and receipts are stored encrypted on certified servers in Germany. External AI models are never trained on your data. Please set a new personal password for your client account.',
+          'Your data and receipts are stored encrypted on servers in the EU. External AI models are never trained on your data. Please set a new personal password for your client account.',
       'privacyConsentText':
           'I confirm that I have read and acknowledged the privacy policy of FinTax Consulting.',
       'errAcceptPrivacy': 'Please confirm the privacy policy.',
@@ -280,7 +280,7 @@ class AppTranslations {
       'changePassword': 'Change Password',
       'lastChanged30Days': 'Last changed 30 days ago',
       'gobdGdpr': 'GoBD & GDPR Compliance',
-      'serverFrankfurt': 'Server Location: Frankfurt am Main (DE)',
+      'serverFrankfurt': 'Server location: EU (GDPR)',
       'pushNotifications': 'Push Notifications',
       'deadlineReminders': 'Deadline reminders & status updates',
       'notificationsEnabled': 'Notifications enabled',
@@ -292,7 +292,7 @@ class AppTranslations {
       'contactSupport': 'Contact FinTax Support',
       'confirmLogout': 'Are you sure you want to log out from FinTax App?',
       'cancel': 'Cancel',
-      'frankfurt': 'Frankfurt (DE)',
+      'frankfurt': 'EU server',
 
       // Additional UI Keys (English)
       'invoicesFromFinTax': 'Invoices from FinTax',
@@ -573,7 +573,7 @@ class AppTranslations {
       'invalidCredentials': 'Ungültige Anmeldedaten.',
       'connectionError': 'Verbindungsfehler',
       'complianceNote': 'DSGVO & GoBD-konform • Server in Deutschland',
-      'splashCompliance': 'GoBD & DSGVO Zertifiziert • Frankfurt (DE)',
+      'splashCompliance': 'GoBD-konform aufgebaut • EU-Server (DSGVO)',
       'yourFinancesTitle': 'Ihre Finanzen,\nimmer im Blick.',
       'loginSubtitle':
           'Belege hochladen. Aufgaben verfolgen. In Kontakt mit FinTax bleiben.',
@@ -592,7 +592,7 @@ class AppTranslations {
       'firstLoginTitle': 'Erstanmeldung & Datenschutz',
       'privacyNoticeTitle': 'Datenschutzhinweis (GoBD & DSGVO)',
       'privacyNoticeBody':
-          'Ihre Daten und Belege werden verschlüsselt auf zertifizierten Servern in Deutschland gespeichert. Es erfolgt kein Training externer KI-Modelle mit Ihren Daten. Bitte vergeben Sie ein neues persönliches Passwort für Ihr Mandantenkonto.',
+          'Ihre Daten und Belege werden verschlüsselt auf Servern in der EU gespeichert. Es erfolgt kein Training externer KI-Modelle mit Ihren Daten. Bitte vergeben Sie ein neues persönliches Passwort für Ihr Mandantenkonto.',
       'privacyConsentText':
           'Ich bestätige die Kenntnisnahme der Datenschutzerklärung von FinTax Consulting.',
       'errAcceptPrivacy': 'Bitte Datenschutzerklärung bestätigen.',
@@ -824,7 +824,7 @@ class AppTranslations {
       'changePassword': 'Passwort ändern',
       'lastChanged30Days': 'Letzte Änderung vor 30 Tagen',
       'gobdGdpr': 'GoBD & DSGVO Konformität',
-      'serverFrankfurt': 'Serverstandort: Frankfurt am Main (DE)',
+      'serverFrankfurt': 'Serverstandort: EU (DSGVO)',
       'pushNotifications': 'Push-Benachrichtigungen',
       'deadlineReminders': 'Frist-Erinnerungen & Status-Updates',
       'notificationsEnabled': 'Benachrichtigungen aktiviert',
@@ -837,7 +837,7 @@ class AppTranslations {
       'confirmLogout':
           'Möchten Sie sich wirklich von der FinTax App abmelden?',
       'cancel': 'Abbrechen',
-      'frankfurt': 'Frankfurt (DE)',
+      'frankfurt': 'EU-Server',
 
       // Additional UI Keys (German)
       'invoicesFromFinTax': 'Rechnungen von FinTax',

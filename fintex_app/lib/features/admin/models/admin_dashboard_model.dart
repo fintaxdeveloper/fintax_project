@@ -114,7 +114,7 @@ class AdminSystemHealth {
       databaseName: json['database_name']?.toString() ?? 'PostgreSQL 17',
       gobdVault: json['gobd_vault']?.toString() ?? 'ENCRYPTED & COMPLIANT',
       aiEngine: json['ai_engine']?.toString() ?? 'OLLAMA (Qwen / OCR)',
-      serverLocation: json['server_location']?.toString() ?? 'Frankfurt am Main (DE)',
+      serverLocation: json['server_location']?.toString() ?? 'EU (DSGVO)',
     );
   }
 }
