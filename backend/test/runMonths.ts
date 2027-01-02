@@ -28,9 +28,10 @@ function runCashCategoryDeterminismTest() {
 
   const configMap = loadCashCategoriesMap();
   const list = getCashCategories();
-  if (list.length !== Object.keys(expectedMapping).length) {
+  // New categories may be added to cash_categories.json; the fixed ones below must always stay exactly as they are.
+  if (list.length < Object.keys(expectedMapping).length) {
     throw new Error(
-      `[CashCategories Test] Expected ${Object.keys(expectedMapping).length} categories in cash_categories.json, got ${list.length}`
+      `[CashCategories Test] Expected at least ${Object.keys(expectedMapping).length} categories in cash_categories.json, got ${list.length}`
     );
   }
 
@@ -107,7 +108,7 @@ function runCashCategoryDeterminismTest() {
     }
   }
 
-  console.log('[CashCategories] PASS: all 11 categories deterministic (fixed SKR03 account + BU, 400 on unknown) ✅');
+  console.log('[CashCategories] PASS: all 11 fixed categories deterministic (fixed SKR03 account + BU, 400 on unknown) ✅');
 }
 
 /**
